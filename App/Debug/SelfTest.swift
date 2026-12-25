@@ -372,6 +372,21 @@ enum SelfTest {
         check(result?["inside"] as? Bool == true, "the first station's focus ring stays inside the figure")
     }
 
+    /// A figure without steps has no step text, so VoiceOver reads the nodes on show.
+    private static func checkFlowStillLabel(web: WKWebView, check: (Bool, String) -> Void) async {
+        guard let scene = try? FlowScene(source: "a: Client\nb: API\nc: Redis\na -> b -> c") else {
+            check(false, "the still-figure fixture parses")
+            return
+        }
+        web.loadHTMLString(DiagramTemplate.flowDocument(scene), baseURL: nil)
+        for _ in 0..<100 {
+            if (try? await web.evaluateJavaScript("!!window.flotion && document.getElementById('scene').textContent.includes('Redis')") as? Bool) == true { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let label = try? await web.evaluateJavaScript("document.getElementById('stage').getAttribute('aria-label')") as? String
+        check(label == "Figure: Client, API, Redis", "a figure without steps is labelled by its nodes, got \(String(describing: label))")
+    }
+
     static func run(model: AppModel, output: URL) async {
         try? FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         var failures: [String] = []
@@ -733,6 +748,7 @@ enum SelfTest {
                 await checkFlowEdgeTypes(web: web, check: check)
                 await checkFlowTypedJourneys(web: web, check: check)
                 await checkFlowStations(web: web, check: check)
+                await checkFlowStillLabel(web: web, check: check)
                 if let scene = try? FlowScene(source: source) {
                     web.loadHTMLString(DiagramTemplate.flowDocument(scene), baseURL: nil)
                     await pause(300)

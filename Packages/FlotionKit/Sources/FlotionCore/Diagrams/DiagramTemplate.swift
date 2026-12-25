@@ -453,7 +453,10 @@ public enum DiagramTemplate {
             const step = S.steps[index];
             transitionDuration = animate ? M.text : 0;
             updateCaption(step, animate, direction);
-            stage.setAttribute('aria-label', [step.title, step.caption].filter(Boolean).join('. '));
+            // Without step text, VoiceOver reads the nodes on show.
+            const shown = step.nodes.filter(s => s.on && s.label).map(s => s.label);
+            stage.setAttribute('aria-label', [step.title, step.caption].filter(Boolean).join('. ') ||
+                               (shown.length ? 'Figure: ' + shown.join(', ') : 'Figure'));
             if (activeTokens) {
               // Invalidating the group also cancels pending arrivals, so a rapid seek cannot
               // apply an old step's labels or status to the new picture.
