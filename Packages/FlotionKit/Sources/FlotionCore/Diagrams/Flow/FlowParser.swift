@@ -251,11 +251,8 @@ private struct Reader {
     }
 
     private func edge(matching a: String, kind: FlowEdgeKind?, to b: String) -> Int? {
-        guard let kind else {
-            // plain `a -> b` matches an edge pointing a -> b first, then a symmetric edge
-            if let index = diagram.edges.firstIndex(where: { $0.points(from: a, to: b) }) { return index }
-            return diagram.edges.firstIndex { $0.kind.isSymmetric && $0.connects(a, b) }
-        }
+        // plain `a -> b` resolves like `send`, so old notes that name an edge backwards still read
+        guard let kind else { return edge(from: a, to: b)?.index }
         if kind.isSymmetric {
             return diagram.edges.firstIndex { $0.kind == kind && $0.connects(a, b) }
         }

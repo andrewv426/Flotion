@@ -260,13 +260,13 @@ private let growth = """
         #expect(revIssues.isEmpty, "\(revIssues)")
         #expect(rev.steps[0].ops == [.hide([.edge(0)])])
 
-        // mismatched direction/type, unknown edge target attributes, legacy operators, or edges passed to node-only verbs fail
+        // typed targets with the wrong direction/type, unknown edge target attributes, legacy operators, or edges passed to node-only verbs fail
         let bad = FlowParser.parse("""
             a: A
             b: B
             a -> b
             step "Bad"
-              hide b -> a
+              hide b -> a {type: forward}
               hide a -> b {type: backward}
               hide a -> b {type: undirected}
               hide a -> b {style: dashed}
@@ -277,6 +277,48 @@ private let growth = """
         #expect(bad[3].message.contains("edge targets take `type`"))
         #expect(bad[4].message.contains("{type: backward}"))
         #expect(bad[5].message.contains("not edges"))
+    }
+
+    @Test func plainShowAndHideStillMatchAReversedEdgeFromSavedNotes() {
+        // saved notes from before edge types wrote `hide b -> a` for a declared `a -> b`
+        let (old, oldIssues) = FlowParser.parse("""
+            flow right
+            a: A
+            b: B
+            a -> b
+            step "S"
+              hide b -> a
+            step "T"
+              show b -> a
+            """)
+        #expect(oldIssues.isEmpty, "\(oldIssues)")
+        #expect(old.steps[0].ops == [.hide([.edge(0)])])
+        #expect(old.steps[1].ops == [.show([.edge(0)])])
+
+        // with both directions declared, each plain target picks the edge pointing that way
+        let (both, bothIssues) = FlowParser.parse("""
+            a: A
+            b: B
+            a -> b
+            a -> b {type: backward}
+            step "Hide"
+              hide a -> b
+              hide b -> a
+            """)
+        #expect(bothIssues.isEmpty, "\(bothIssues)")
+        #expect(both.steps[0].ops == [.hide([.edge(0)]), .hide([.edge(1)])])
+
+        // a typed target stays strict
+        let strict = FlowParser.parse("""
+            a: A
+            b: B
+            a -> b
+            step "Strict"
+              hide b -> a {type: forward}
+              hide a -> b {type: backward}
+            """).issues
+        #expect(strict.map(\.line) == [5, 6], "\(strict)")
+        #expect(strict[0].message.contains("no edge `b -> a {type: forward}`"))
     }
 
     @Test func sendResolvesNaturalThenSymmetricThenOppositeEdge() {
