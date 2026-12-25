@@ -137,7 +137,7 @@ struct SlashMenuView: View {
     /// Section titles and the index of each section's first row. Only shown before filtering.
     static func sections(for session: SlashMenuSession) -> [(title: String, start: Int)] {
         guard session.query.isEmpty else { return [] }
-        let blocksStart = session.matches.firstIndex { $0.action != .askAI } ?? session.matches.count
+        let blocksStart = session.matches.firstIndex { $0.action != .askAI && $0.action != .figure } ?? session.matches.count
         var result: [(String, Int)] = []
         if blocksStart > 0 { result.append(("Assistant", 0)) }
         if blocksStart < session.matches.count { result.append(("Basic blocks", blocksStart)) }
@@ -245,6 +245,8 @@ private struct SlashMenuRow: View {
             switch command.action {
             case .askAI:
                 Image(systemName: "text.cursor").font(.system(size: 13))
+            case .figure:
+                Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 13))
             case .turnInto(let type):
                 switch type {
                 case .heading1: badge("H1")

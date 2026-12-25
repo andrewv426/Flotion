@@ -89,7 +89,7 @@ final class AppModel {
         ai.send(text, context: pageContext())
     }
 
-    /// Opens the panel and sends (used by "Turn into a diagram").
+    /// Opens the panel and sends (used by "Turn into a figure").
     func askChat(_ text: String) {
         ai?.isPanelOpen = true
         Task { await sendChat(text) }
@@ -271,7 +271,7 @@ final class AppModel {
             ## Connect an AI
 
             - [ ] Open Settings and connect an Assistant model
-            - [ ] Ask it to add a figure to a page
+            - [ ] Ask it to add a figure to a page, or type `/figure`
 
             ---
 

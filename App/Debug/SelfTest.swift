@@ -895,7 +895,8 @@ enum SelfTest {
             type("/")
             check(model.editor?.blocks.first?.plainText == "/", "an edit reaches the page after another text view is freed")
             check(controller.slashMenu != nil, "typing / on an empty line opens the slash menu")
-            check(controller.slashMenu?.session.matches.count == SlashMenu.blockCommands.count + 1, "the menu lists Ask AI and every block type")
+            check(controller.slashMenu?.session.matches.count == SlashMenu.blockCommands.count + 2,
+                  "the menu lists Ask AI, Figure and every block type")
             check(responder() === tv, "the caret stays in the line while the menu is open")
             await pause(300)
             if let view = controller.slashMenu?.window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {

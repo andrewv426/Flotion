@@ -144,6 +144,7 @@ struct AIPanelView: View {
             .strokeBorder(Color(nsColor: composerFocused ? Theme.accent : Theme.rule), lineWidth: 1))
         .padding(12)
         .onAppear { focusComposer() }
+        .onChange(of: ai.composeRequest) { focusComposer() }
     }
 
     /// Focuses the composer with the caret after the text, not the whole draft selected, so typing

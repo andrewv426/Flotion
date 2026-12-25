@@ -457,11 +457,22 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     func diagramMenu(for id: String) -> NSMenu? {
         guard selectDiagram(id) else { return nil }
         let menu = NSMenu()
+        if let ai, ai.provider.supportsWorkspaceTools {
+            let change = NSMenuItem(title: "Change with assistant", action: #selector(changeDiagramWithAssistant(_:)), keyEquivalent: "")
+            change.target = self
+            change.representedObject = id
+            menu.addItem(change)
+        }
         let delete = NSMenuItem(title: "Delete figure", action: #selector(deleteDiagramFromMenu(_:)), keyEquivalent: "")
         delete.target = self
         delete.representedObject = id
         menu.addItem(delete)
         return menu
+    }
+
+    @objc private func changeDiagramWithAssistant(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        ai?.compose("Change Fig. \(figureNumber(of: id)) so that ")
     }
 
     /// The diagram's place among the page's diagrams, from the top.
@@ -976,7 +987,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     // MARK: Slash menu
 
     private func openSlashMenu(in tv: BlockTextView, anchor: Int) {
-        var session = SlashMenuSession(blockID: tv.blockID, anchor: anchor, commands: SlashMenu.commands(includingAI: ai != nil))
+        var session = SlashMenuSession(blockID: tv.blockID, anchor: anchor, commands: SlashMenu.commands(includingAI: ai != nil, figure: ai?.provider.supportsWorkspaceTools == true))
         guard session.update(text: tv.string, caret: tv.selectedRange().location) else { return }
         let menu = SlashMenuPresenter(session: session, textView: tv) { [weak self, weak tv] command in
             guard let self, let tv else { return }
@@ -1029,7 +1040,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         }
     }
 
-    /// Removes the typed "/query", then turns the block into the chosen type or opens the AI prompt.
+    /// Removes the typed "/query", then turns the block into the chosen type or hands over to the assistant.
     func chooseSlashCommand(_ command: SlashCommand, in tv: BlockTextView) {
         guard let menu = slashMenu, let state else { return }
         let typed = menu.session.typedRange
@@ -1042,6 +1053,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         switch command.action {
         case .askAI:
             beginInlineEdit(blockID: id, range: NSRange(location: typed.lowerBound, length: 0), text: "")
+        case .figure:
+            ai?.compose("Add a figure to this page that shows ")
         case .turnInto(let type):
             if type == .divider, !state.blocks[i].runs.isEmpty {
                 // A line with text keeps it; the divider goes below.

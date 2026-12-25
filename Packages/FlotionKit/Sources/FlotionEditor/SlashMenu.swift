@@ -5,6 +5,8 @@ import Foundation
 public enum SlashAction: Equatable, Sendable {
     /// Open the inline AI prompt at the slash.
     case askAI
+    /// Open the assistant with a request for a figure, to finish and send.
+    case figure
     /// Turn the block into this type (or, for a divider in a line that has text, add one below).
     case turnInto(BlockType)
 }
@@ -34,6 +36,9 @@ public enum SlashMenu {
     public static let askAI = SlashCommand(title: "Ask AI to write", detail: "Draft new text here with Claude",
                                            keywords: ["ai", "claude", "write", "generate"], action: .askAI)
 
+    public static let figure = SlashCommand(title: "Figure", detail: "Ask the assistant to draw one",
+                                            keywords: ["fig", "diagram"], action: .figure)
+
     public static let blockCommands: [SlashCommand] = [
         SlashCommand(title: "Text", detail: "Plain paragraph", keywords: ["paragraph", "plain"], action: .turnInto(.paragraph)),
         SlashCommand(title: "Heading 1", detail: "Large section heading", keywords: ["h1", "title"], shortcut: "# ", action: .turnInto(.heading1)),
@@ -47,9 +52,10 @@ public enum SlashMenu {
         SlashCommand(title: "Divider", detail: "Line between blocks", keywords: ["hr", "rule", "separator", "line"], shortcut: "---", action: .turnInto(.divider)),
     ]
 
-    /// The entries offered, with "Ask AI" first when an assistant is available.
-    public static func commands(includingAI: Bool) -> [SlashCommand] {
-        includingAI ? [askAI] + blockCommands : blockCommands
+    /// The entries offered, with "Ask AI" first when an assistant is available, then "Figure" when
+    /// it can also edit pages.
+    public static func commands(includingAI: Bool, figure: Bool = false) -> [SlashCommand] {
+        (includingAI ? [askAI] : []) + (includingAI && figure ? [Self.figure] : []) + blockCommands
     }
 
     /// True when a "/" just typed at `location` (UTF-16) should open the menu: it must start

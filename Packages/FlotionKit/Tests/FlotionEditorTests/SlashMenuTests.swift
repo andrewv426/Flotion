@@ -26,6 +26,16 @@ import FlotionEditor
         #expect(session(ai: false).matches.first?.title == "Text")
     }
 
+    @Test func figureIsOfferedOnlyWhenTheAssistantCanEditPages() {
+        var s = SlashMenuSession(blockID: "b", anchor: 0, commands: SlashMenu.commands(includingAI: true, figure: true))
+        #expect(s.matches.map(\.action).prefix(2) == [.askAI, .figure])
+        for query in ["/fig", "/diagram"] {
+            _ = s.update(text: query, caret: (query as NSString).length)
+            #expect(s.selectedCommand?.action == .figure, "\(query) finds the figure")
+        }
+        #expect(!SlashMenu.commands(includingAI: true).contains { $0.action == .figure })
+    }
+
     @Test func filterRanksTitlePrefixThenWordThenKeyword() {
         #expect(session("/head").matches.map(\.title) == ["Heading 1", "Heading 2", "Heading 3"])
         #expect(session("/heading 2").matches.map(\.title) == ["Heading 2"])
