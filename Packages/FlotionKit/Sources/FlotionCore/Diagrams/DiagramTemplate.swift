@@ -180,8 +180,12 @@ public enum DiagramTemplate {
             """
     }
 
+    /// How far a Flow figure's web view reaches past the text column on each side. The figure itself keeps
+    /// to the column; the margin is room for what draws just outside it, such as a focus ring.
+    public static let flowBleed = 4.0
+
     static let flowStyle = #"""
-        body { overflow: hidden; }
+        body { overflow: hidden; padding: 0 \#(Int(flowBleed))px; }
         .fig { outline: none; height: 100%; display: flex; flex-direction: column; --motion-ease: cubic-bezier(.2,.7,.2,1); }
         .stage { flex: none; display: block; margin: 0 auto; width: 100%; height: auto; overflow: visible; }
         .stage.no-anim, .stage.no-anim * { transition: none !important; }
@@ -346,7 +350,8 @@ public enum DiagramTemplate {
             const dot = stations.appendChild(document.createElement('button'));
             dot.className = 'dot';
             dot.setAttribute('aria-label', 'Step ' + (i + 1) + (step.title ? ': ' + step.title : ''));
-            for (const [name, text] of [['title', step.title], ['num', String(i + 1)]]) {
+            // A step without a title is known by its number.
+            for (const [name, text] of [['title', step.title || String(i + 1)], ['num', String(i + 1)]]) {
               const span = dot.appendChild(document.createElement('span'));
               span.className = name;
               span.textContent = text;

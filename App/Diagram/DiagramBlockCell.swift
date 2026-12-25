@@ -183,6 +183,7 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         titleLabel.frame = NSRect(x: titleX, y: baseline - titleLabel.firstBaselineOffsetFromTop,
                                   width: max(0, x + width - titleX), height: titleLabel.frame.height)
         frameView.frame = NSRect(x: x, y: Self.top + Self.caption, width: width, height: bounds.height - Self.top - Self.caption - Self.bottom)
+            .insetBy(dx: frameless ? -DiagramTemplate.flowBleed : 0, dy: 0)
         selectionView.frame = NSRect(x: x, y: captionY, width: width, height: frameView.frame.maxY - captionY)
             .insetBy(dx: -Self.selectionOutset.width, dy: -Self.selectionOutset.height)
         actionsButton.frame = NSRect(x: selectionView.frame.minX - 28, y: captionY - 2, width: 24, height: 22)

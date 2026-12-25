@@ -342,6 +342,36 @@ enum SelfTest {
               "messages on forward, backward and flipped loop edges start at the sender and land at the receiver, got \(String(describing: result))")
     }
 
+    /// The step line: an untitled step is shown by its number, and a station's focus ring stays inside the view.
+    private static func checkFlowStations(web: WKWebView, check: (Bool, String) -> Void) async {
+        // Flow source always titles its steps; a diagram built some other way may not.
+        var diagram = FlowParser.parse("a: A\nb: B\na -> b\nstep \"Ask\": a\nstep \"Wait\": b\nstep \"Done\": c").diagram
+        guard diagram.steps.count == 3 else {
+            check(false, "the stations fixture parses")
+            return
+        }
+        diagram.steps[1].title = ""
+        let scene = FlowScene(diagram: diagram)
+        let originalFrame = web.frame
+        web.setFrameSize(NSSize(width: 720 + 2 * DiagramTemplate.flowBleed, height: scene.displayHeight(forWidth: 720)))
+        defer { web.frame = originalFrame }
+        web.loadHTMLString(DiagramTemplate.flowDocument(scene), baseURL: nil)
+        for _ in 0..<100 {
+            if (try? await web.evaluateJavaScript("document.querySelector('.dot .title')?.textContent === 'Ask'") as? Bool) == true { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let result = try? await web.evaluateJavaScript("""
+            (() => {
+              const titles = [...document.querySelectorAll('.dot .title')].map(s => s.textContent);
+              const ring = parseFloat(getComputedStyle(document.querySelector('.dot span')).outlineOffset) + 2;
+              const span = [...document.querySelectorAll('.dot span')].find(s => s.getClientRects().length);
+              return { titles: titles.join('|'), inside: span.getBoundingClientRect().left - ring >= 0 };
+            })()
+            """) as? [String: Any]
+        check(result?["titles"] as? String == "Ask|2|Done", "a step without a title shows its number, got \(String(describing: result?["titles"]))")
+        check(result?["inside"] as? Bool == true, "the first station's focus ring stays inside the figure")
+    }
+
     static func run(model: AppModel, output: URL) async {
         try? FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         var failures: [String] = []
@@ -702,6 +732,7 @@ enum SelfTest {
                 await checkFlowSequence(web: web, output: output, check: check)
                 await checkFlowEdgeTypes(web: web, check: check)
                 await checkFlowTypedJourneys(web: web, check: check)
+                await checkFlowStations(web: web, check: check)
                 if let scene = try? FlowScene(source: source) {
                     web.loadHTMLString(DiagramTemplate.flowDocument(scene), baseURL: nil)
                     await pause(300)
