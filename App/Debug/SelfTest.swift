@@ -835,15 +835,44 @@ enum SelfTest {
         } else {
             check(true, "a test run does not restore or save the window")
         }
+        do {
+            let settings = AppDelegate.ReopenWindow(
+                identifier: "com_apple_SwiftUI_Settings_window", canBecomeMain: true, isVisible: true
+            )
+            let closedMain = AppDelegate.ReopenWindow(
+                identifier: "main-1", canBecomeMain: false, isVisible: false
+            )
+            let minimizedMain = AppDelegate.ReopenWindow(
+                identifier: "main-1", canBecomeMain: false, isVisible: false, isMiniaturized: true
+            )
+            let visibleMain = AppDelegate.ReopenWindow(
+                identifier: "main-1", canBecomeMain: true, isVisible: true
+            )
+            check(AppDelegate.reopenTargetIndex(in: [settings], currentMainIndex: 0) == nil,
+                  "reopen ignores a Settings-only window list")
+            check(AppDelegate.reopenTargetIndex(in: [settings, closedMain], currentMainIndex: 0) == nil,
+                  "reopen returns nil when main is closed and only Settings is open")
+            check(AppDelegate.reopenTargetIndex(in: [settings, minimizedMain], currentMainIndex: 0) == 1,
+                  "reopen selects a minimized main window even when canBecomeMain is false")
+            check(AppDelegate.reopenTargetIndex(in: [settings, visibleMain], currentMainIndex: 0) == 1,
+                  "reopen prefers the main window over Settings")
+        }
         if TestHost.isBackground {
             let focusBefore = TestHost.focusTakenCount
             let handled = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: true)
             check(handled == false && !NSApp.isActive && TestHost.focusTakenCount == focusBefore,
                   "Dock reopen is ignored during a background test run")
-        } else if needsFocus("Dock reopen brings the main window forward") {
-            let handled = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: true)
-            check(handled == true && window()?.isKeyWindow == true,
-                  "Dock reopen brings the main window forward and makes it key")
+        } else if needsFocus("Dock reopen restores and focuses the main window") {
+            if let main = AppDelegate.mainWindow(in: NSApp.windows, currentMain: NSApp.mainWindow) {
+                main.miniaturize(nil)
+                await waitFor { main.isMiniaturized }
+                let handled = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false)
+                await waitFor { !main.isMiniaturized && main.isKeyWindow }
+                check(handled == true && !main.isMiniaturized && main.isKeyWindow,
+                      "Dock reopen restores the miniaturized main window and makes it key")
+            } else {
+                check(false, "a main window exists for the Dock reopen test")
+            }
         }
         // Run the follow-up edit checks after the focus-sensitive editor interactions.
         if let ai = model.ai, let smokeID = model.pages.first(where: { $0.title == "Smoke test" })?.id {

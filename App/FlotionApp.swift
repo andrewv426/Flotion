@@ -21,11 +21,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if DEBUG || SELFTEST
         if TestHost.isBackground { return false }
         #endif
-        sender.activate()
-        if let window = mainWindow(in: sender) {
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            window.makeKeyAndOrderFront(nil)
+        //return false when only Settings is open so SwiftUI reopens the main window
+        guard let window = Self.mainWindow(in: sender.windows, currentMain: sender.mainWindow) else {
+            return false
         }
+        sender.activate()
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
         return true
     }
 
@@ -35,20 +37,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    struct ReopenWindow {
+        let identifier: String?
+        let isPanel: Bool
+        let hasParent: Bool
+        let canBecomeMain: Bool
+        let isTitled: Bool
+        let isVisible: Bool
+        let isMiniaturized: Bool
+
+        @MainActor
+        init(_ window: NSWindow) {
+            identifier = window.identifier?.rawValue
+            isPanel = window is NSPanel
+            hasParent = window.parent != nil
+            canBecomeMain = window.canBecomeMain
+            isTitled = window.styleMask.contains(.titled)
+            isVisible = window.isVisible
+            isMiniaturized = window.isMiniaturized
+        }
+
+        init(identifier: String?, isPanel: Bool = false, hasParent: Bool = false,
+             canBecomeMain: Bool, isTitled: Bool = true, isVisible: Bool, isMiniaturized: Bool = false) {
+            self.identifier = identifier
+            self.isPanel = isPanel
+            self.hasParent = hasParent
+            self.canBecomeMain = canBecomeMain
+            self.isTitled = isTitled
+            self.isVisible = isVisible
+            self.isMiniaturized = isMiniaturized
+        }
+    }
+
     @MainActor
-    private func mainWindow(in app: NSApplication) -> NSWindow? {
-        let candidates = app.windows.filter {
-            !($0 is NSPanel) && $0.parent == nil && $0.canBecomeMain
+    static func mainWindow(in windows: [NSWindow], currentMain: NSWindow?) -> NSWindow? {
+        let currentIndex = currentMain.flatMap { target in windows.firstIndex { $0 === target } }
+        guard let index = reopenTargetIndex(in: windows.map(ReopenWindow.init), currentMainIndex: currentIndex) else {
+            return nil
+        }
+        return windows[index]
+    }
+
+    static func reopenTargetIndex(in windows: [ReopenWindow], currentMainIndex: Int?) -> Int? {
+        //minimized windows report canBecomeMain == false on macOS, while closed SwiftUI windows
+        //stay in NSApp.windows with both isVisible and isMiniaturized false
+        let candidates = windows.indices.filter { i in
+            let w = windows[i]
+            return !w.isPanel && !w.hasParent && !isSettingsWindow(w.identifier)
+                && (w.canBecomeMain || (w.isMiniaturized && w.isTitled))
         }
         if let main = candidates.first(where: {
-            $0.identifier?.rawValue == "main" || $0.identifier?.rawValue.hasPrefix("main-") == true
+            windows[$0].identifier == "main" || windows[$0].identifier?.hasPrefix("main-") == true
         }) {
             return main
         }
-        if let main = app.mainWindow, candidates.contains(main) {
-            return main
+        if let currentMainIndex, candidates.contains(currentMainIndex) {
+            return currentMainIndex
         }
-        return candidates.first { $0.isVisible || $0.isMiniaturized } ?? candidates.first
+        return candidates.first { windows[$0].isVisible || windows[$0].isMiniaturized } ?? candidates.first
+    }
+
+    private static func isSettingsWindow(_ identifier: String?) -> Bool {
+        guard let identifier else { return false }
+        return identifier.localizedCaseInsensitiveContains("settings")
     }
 }
 
