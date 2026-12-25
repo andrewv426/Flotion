@@ -343,7 +343,7 @@ public struct FlowLayout: Sendable, Equatable {
         func grow(_ ax: Double, _ ay: Double, _ bx: Double, _ by: Double) { x0 = min(x0, ax); y0 = min(y0, ay); x1 = max(x1, bx); y1 = max(y1, by) }
 
         // precompute points and midpoints so parallel edges can be ordered across the flow
-        let edgePoints: [[FlowPoint]] = chains.enumerated().map { ei, chain in
+        var edgePoints: [[FlowPoint]] = chains.enumerated().map { ei, chain in
             chain.enumerated().map { k, ix -> FlowPoint in
                 let item = items[ix]
                 if k == 0 { return point(item.r + reach(ix, portOut[ei]), item.c + portOut[ei]) }
@@ -351,7 +351,7 @@ public struct FlowLayout: Sendable, Equatable {
                 return point(item.r, item.c)
             }
         }
-        let edgeMids: [FlowPoint] = edgePoints.enumerated().map { ei, points in
+        var edgeMids: [FlowPoint] = edgePoints.enumerated().map { ei, points in
             let a = points[labelSegment[ei]], b = points[labelSegment[ei] + 1]
             return FlowPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
         }
@@ -370,6 +370,16 @@ public struct FlowLayout: Sendable, Equatable {
             for (rank, ei) in ordered.enumerated() {
                 if rank == 0 { parallelSide[ei] = -1 }
                 else if rank == ordered.count - 1 { parallelSide[ei] = 1 }
+            }
+            // a vertical flow puts all three labels on one row, so the outer lines step out beside the middle
+            // label for its full height (10 above and below, like the label bounds)
+            guard !H, ordered.count == 3 else { continue }
+            let middle = edgeMids[ordered[1]], clear = labelWidth[ordered[1]] / 2 + 8
+            for ei in [ordered[0], ordered[2]] {
+                let side = Double(parallelSide[ei]), x = tenth(middle.x + side * clear)
+                guard side * (x - edgeMids[ei].x) > 0 else { continue }
+                edgeMids[ei] = FlowPoint(x: x, y: middle.y)
+                edgePoints[ei].insert(contentsOf: [FlowPoint(x: x, y: middle.y - 10), FlowPoint(x: x, y: middle.y + 10)], at: labelSegment[ei] + 1)
             }
         }
 

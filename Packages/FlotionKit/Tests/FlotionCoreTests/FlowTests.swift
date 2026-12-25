@@ -749,6 +749,44 @@ private let growth = """
         #expect(threeV.edges.map(\.labelAnchor) == [.end, .middle, .start])
         #expect(threeV.edges[1].label.x == threeV.edges[1].points[0].x)
     }
+
+    @Test(arguments: ["box", "circle"])
+    func threeParallelDownLabelsClearEachOtherAndEveryLine(shape: String) {
+        let (_, l) = layout("""
+            flow down
+            a: Client {shape: \(shape)}
+            b: Server {shape: \(shape)}
+            a -> b: request
+            a -> b: a much longer heartbeat label {type: bidirectional}
+            a -> b: response {type: backward}
+            """)
+        let boxes = l.edges.map { edge -> FlowRect in
+            let left = switch edge.labelAnchor {
+            case .start: edge.label.x
+            case .middle: edge.label.x - edge.labelWidth / 2
+            case .end: edge.label.x - edge.labelWidth
+            }
+            return FlowRect(x: left, y: edge.label.y - 10, w: edge.labelWidth, h: 20)
+        }
+        func overlaps(_ a: FlowRect, _ b: FlowRect) -> Bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+        // Each piece of a line is a curve that stays between its two waypoints, so checking the waypoints of
+        // every piece that reaches into a label's rows shows whether the line crosses the label.
+        func crosses(_ edge: FlowLayout.Edge, _ box: FlowRect) -> Bool {
+            zip(edge.points, edge.points.dropFirst()).contains { a, b in
+                max(a.y, b.y) > box.y && min(a.y, b.y) < box.y + box.h
+                    && !(max(a.x, b.x) <= box.x || min(a.x, b.x) >= box.x + box.w)
+            }
+        }
+        for i in 0..<3 {
+            for j in 0..<3 where j != i {
+                #expect(!overlaps(boxes[i], boxes[j]), "label \(i) overlaps label \(j): \(boxes)")
+                #expect(!crosses(l.edges[j], boxes[i]), "label \(i) covers line \(j): \(l.edges[j].points) \(boxes[i])")
+            }
+        }
+        let b = l.bounds
+        for box in boxes { #expect(box.x >= b.x && box.y >= b.y && box.x + box.w <= b.x + b.w && box.y + box.h <= b.y + b.h) }
+        for p in l.edges.flatMap(\.points) { #expect(p.x >= b.x && p.y >= b.y && p.x <= b.x + b.w && p.y <= b.y + b.h) }
+    }
 }
 
 @Suite struct FlowSceneTests {
