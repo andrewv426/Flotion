@@ -48,7 +48,7 @@ import Testing
         let binary = try stub(in: folder, script: #"echo "Logged in using an API key""#)
         let provider = AccountCLIProvider(.codex, executable: binary, directory: folder)
         #expect(await provider.status() == .signedOut)
-        #expect(await events(provider, request()).last == .finished(.failed(.notSignedIn, "Sign in to ChatGPT in the CLI.")))
+        #expect(await events(provider, request()).last == .finished(.failed(.notSignedIn, "Not signed in to ChatGPT.")))
     }
 
     @Test func codexListsVisibleModelsAcrossCatalogPagesWithoutStartingATurn() async throws {

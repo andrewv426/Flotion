@@ -58,7 +58,7 @@ final class InlineEditModel {
                 case .finished(let result):
                     if let failure = result.failure {
                         let message = switch failure {
-                        case .rateLimited: "You have reached your provider’s usage limit for now."
+                        case .rateLimited: AIFailure.usageLimitMessage
                         default: result.message ?? "The request failed."
                         }
                         self.phase = .failed(message: message, needsSignIn: failure == .notSignedIn || failure == .notInstalled)

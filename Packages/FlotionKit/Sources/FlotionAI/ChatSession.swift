@@ -277,7 +277,7 @@ public final class ChatSession {
                 messages[i].tools[t].isError = isError
             }
         case .retrying(let reason):
-            messages[i].notice = reason == "rate_limit" ? "Waiting for your plan's rate limit…" : "Retrying…"
+            messages[i].notice = reason == "rate_limit" ? "Rate limit reached. Waiting to retry…" : "Retrying…"
         case .finished:
             break
         }
@@ -294,7 +294,7 @@ public final class ChatSession {
         task = nil
         guard let result else {
             resetNativeSession()
-            messages[i].notice = "The provider ended the request without a reply."
+            messages[i].notice = "The provider stopped before replying. Try again."
             return
         }
         if let failure = result.failure {
@@ -302,9 +302,9 @@ public final class ChatSession {
             messages[i].failure = failure
             messages[i].notice = switch failure {
             case .notInstalled, .notSignedIn:
-                (result.message ?? "Connect the provider.") + " Open Settings to connect it."
-            case .rateLimited: "You have reached your provider’s usage limit for now."
-            case .other: result.message ?? "The request failed."
+                result.message ?? "The assistant is not connected."
+            case .rateLimited: AIFailure.usageLimitMessage
+            case .other: result.message ?? "The request failed. Try again."
             }
         } else {
             sessionID = result.sessionID.flatMap { $0.isEmpty ? nil : $0 }

@@ -73,7 +73,7 @@ struct AntigravitySession {
             let result = try await session.receive(id: 3, tools: request.tools, continuation: continuation)
             guard result["stopReason"] as? String == "end_turn",
                   session.usedTools || !session.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return .failed(.other, "Antigravity ended the request before completing a reply.")
+                return .failed(.other, "Antigravity stopped before finishing a reply.")
             }
             return AIResult(text: session.text)
         } catch let error as SessionError {
@@ -99,7 +99,7 @@ struct AntigravitySession {
         send(id: 1, method: "session/new", params: ["cwd": directory.path, "mcpServers": servers])
         let result = try await receive(id: 1)
         guard let id = result["sessionId"] as? String else {
-            throw SessionError(code: 0, message: "Antigravity did not create a session.")
+            throw SessionError(code: 0, message: "Antigravity could not start a chat.")
         }
         sessionID = id
         return result
@@ -136,12 +136,12 @@ struct AntigravitySession {
                                    message: error["message"] as? String ?? "Antigravity could not complete the request.")
             }
             guard let result = message["result"] as? [String: Any] else {
-                throw SessionError(code: 0, message: "Antigravity returned an invalid response.")
+                throw SessionError(code: 0, message: "Antigravity sent a reply Flotion could not read.")
             }
             return result
         }
         try Task.checkCancellation()
-        throw SessionError(code: 0, message: "Antigravity disconnected before completing the request.")
+        throw SessionError(code: 0, message: "Antigravity disconnected before finishing a reply.")
     }
 
     private func respond(to method: String, id: Any, params: [String: Any], tools: ToolAccess) {

@@ -340,7 +340,7 @@ private struct StatusCheckFailedCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             let service = ai.selectedModel.service
-            Text("Couldn’t check \(service.label). Check your \(service.cliName) installation or try again.")
+            Text("Could not check \(service.label). Make sure \(service.cliName) is installed, then check again.")
                 .font(.system(size: 13))
                 .foregroundStyle(Color(nsColor: Theme.ink))
                 .fixedSize(horizontal: false, vertical: true)
