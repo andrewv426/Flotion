@@ -166,9 +166,6 @@ final class AIController {
     func refreshStatus(force: Bool = false) async {
         if force {
             invalidateModelCaches()
-            if !loadingModelCatalogs.isEmpty {
-                loadingModelCatalogs.removeAll()
-            }
             //the UI shows Checking… until the new probe fails again
             if !failedStatusChecks.isEmpty { failedStatusChecks.removeAll() }
         }
@@ -278,10 +275,10 @@ final class AIController {
             }
         }
         if let account = provider as? AccountCLIProvider {
+            if statuses[service] != nil && modelCatalogs[service] == nil {
+                setLoadingCatalog(true, for: service)
+            }
             if account.cli == .agy {
-                if statuses[service] != nil && modelCatalogs[service] == nil {
-                    setLoadingCatalog(true, for: service)
-                }
                 let inspection = await account.inspect()
                 guard isCurrentRefresh(token: token, generation: generation) else { return false }
                 applyInspection(inspection, for: service)

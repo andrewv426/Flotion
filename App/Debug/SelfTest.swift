@@ -1027,6 +1027,40 @@ enum SelfTest {
             await retryController.refreshStatus(force: true)
             check(retryController.failedStatusChecks == [.claude],
                   "Couldn't check returns when a forced retry fails again")
+
+            let stubFolder = FileManager.default.temporaryDirectory.appendingPathComponent("flotion-codex-\(UUID().uuidString)")
+            try? FileManager.default.createDirectory(at: stubFolder, withIntermediateDirectories: true)
+            let codexStub = stubFolder.appendingPathComponent("codex")
+            try? """
+                #!/bin/bash
+                if [[ "$1 $2" == "login status" ]]; then
+                    sleep 0.6
+                    echo "Logged in using ChatGPT" >&2
+                    exit 0
+                fi
+                exit 1
+                """.write(to: codexStub, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: codexStub.path)
+            let codex = AccountCLIProvider(.codex, executable: codexStub, directory: stubFolder)
+            let catalogController = AIController(workspace: workspace, injectedProviders: [
+                .claude: installed, .openAI: codex, .antigravity: installed,
+            ])
+            await catalogController.refreshStatus(force: false)
+            let readyWithoutCatalog = catalogController.statuses[.openAI] == .ready(plan: nil)
+                && catalogController.modelCatalogs[.openAI] == nil && catalogController.loadingModelCatalogs.isEmpty
+            let first = Task { await catalogController.refreshStatus(force: true) }
+            await pause(250)
+            let loadingDuringProbe = catalogController.loadingModelCatalogs == [.openAI]
+            let second = Task { await catalogController.refreshStatus(force: true) }
+            await pause(250)
+            let loadingAfterSupersede = catalogController.loadingModelCatalogs == [.openAI]
+            await first.value
+            await second.value
+            check(readyWithoutCatalog && loadingDuringProbe && loadingAfterSupersede,
+                  "Check again keeps showing the model list as loading while a ready provider is probed")
+            check(catalogController.loadingModelCatalogs.isEmpty,
+                  "a superseded refresh does not leave a model list loading")
+            try? FileManager.default.removeItem(at: stubFolder)
         }
 
         if TestHost.focusTakenCount > 0 {

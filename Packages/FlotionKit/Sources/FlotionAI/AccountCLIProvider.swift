@@ -41,7 +41,7 @@ public struct AccountCLIProvider: AIProvider {
         self.init(cli, executable: Self.locate(cli), directory: directory)
     }
 
-    init(_ cli: CLI, executable: URL?, directory: URL) {
+    public init(_ cli: CLI, executable: URL?, directory: URL) {
         self.cli = cli
         self.executable = executable
         self.directory = directory.appendingPathComponent(cli.rawValue, isDirectory: true)
