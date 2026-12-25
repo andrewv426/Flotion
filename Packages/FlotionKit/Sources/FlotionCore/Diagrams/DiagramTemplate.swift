@@ -76,48 +76,63 @@ public enum DiagramTemplate {
             .step { position: absolute; inset: 0; display: flex; flex-direction: column; opacity: 0;
                     transition: opacity .32s ease; pointer-events: none; }
             .step.on { opacity: 1; pointer-events: auto; }
-            .stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 8px 16px 0; }
+            .stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 8px 0 0; }
             .stage > svg { width: 100%; height: 100%; }
-            .words { padding: 6px 20px 2px; text-align: center; min-height: 44px; }
-            .words h2 { margin: 0 0 2px; font-size: 15px; font-weight: 600; }
-            .words p { margin: 0; color: var(--fl-muted); font-size: 13px; line-height: 1.45; }
-            .bar { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 6px 12px 10px; }
-            .bar button { all: unset; cursor: pointer; }
-            .bar .nav { width: 26px; height: 26px; border-radius: 5px; display: grid; place-items: center; color: var(--fl-muted); font-size: 15px; }
+            .words { padding: 10px 0 2px; min-height: 44px; font-size: 14px; line-height: 21px; }
+            .words h2 { display: inline; margin: 0 .5em 0 0; font-size: 14px; font-weight: 600; }
+            .words p { display: inline; margin: 0; }
+            .bar { display: flex; align-items: center; gap: 4px; padding: 6px 0 8px; }
+            .bar button { all: unset; box-sizing: border-box; cursor: pointer; }
+            .bar .nav { width: 24px; height: 24px; border-radius: 5px; display: grid; place-items: center; color: var(--fl-muted);
+                        transition: background .12s ease, color .12s ease; }
+            .bar .nav svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+            .bar .nav.play svg { fill: currentColor; stroke: none; }
             .bar .nav:hover { background: var(--fl-soft); color: var(--fl-text); }
-            .bar .nav[disabled] { opacity: .3; cursor: default; }
-            .dots { display: flex; gap: 6px; }
-            .bar .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fl-border); transition: background .2s, transform .2s; }
-            .bar .dot.on { background: var(--fl-accent); transform: scale(1.25); }
-            .count { color: var(--fl-muted); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 38px; text-align: center; }
-            @media (prefers-reduced-motion: reduce) { .step { transition: none; } }
+            .bar button:focus-visible { outline: 2px solid var(--fl-accent); outline-offset: -2px; }
+            .bar .nav[disabled] { opacity: .35; cursor: default; background: none; color: var(--fl-muted); }
+            .dots { display: flex; gap: 2px; margin-right: 8px; }
+            .bar .dot { width: 16px; height: 24px; border-radius: 5px; position: relative; }
+            .bar .dot::before { content: ""; position: absolute; left: 4.5px; top: 8.5px; width: 7px; height: 7px; border-radius: 50%;
+                                background: var(--fl-bg); box-shadow: inset 0 0 0 1.25px var(--fl-quiet); }
+            .bar .dot.on::before { background: var(--fl-accent); box-shadow: none; }
+            .bar .dot:hover::before { box-shadow: inset 0 0 0 1.25px var(--fl-muted); }
+            .count { color: var(--fl-muted); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 38px; margin-right: auto; }
+            @media (prefers-reduced-motion: reduce) { .step, .bar .nav { transition: none; } }
             </style></head>
             <body>
             <div class="deck">\(sections)</div>
             <div class="bar">
-              <button class="nav" id="prev" aria-label="Previous step">‹</button>
               <div class="dots">\(dots)</div>
-              <button class="nav" id="next" aria-label="Next step">›</button>
-              <button class="nav" id="play" aria-label="Play">▶</button>
               <span class="count" id="count"></span>
+              <button class="nav" id="prev" aria-label="Previous step"><svg viewBox="0 0 12 12"><path d="M7.5 2.5 4 6l3.5 3.5"/></svg></button>
+              <button class="nav" id="next" aria-label="Next step"><svg viewBox="0 0 12 12"><path d="M4.5 2.5 8 6 4.5 9.5"/></svg></button>
+              <button class="nav play" id="play" aria-label="Play"><svg viewBox="0 0 12 12"><path id="play-icon" d="M3.5 2.2v7.6L9.8 6z"/></svg></button>
             </div>
             <script>
             (function () {
               var steps = document.querySelectorAll('.step'), dots = document.querySelectorAll('.dot');
               var prev = document.getElementById('prev'), next = document.getElementById('next');
               var play = document.getElementById('play'), count = document.getElementById('count');
+              var playIcon = document.getElementById('play-icon');
               var index = 0, timer = null;
               function go(i) {
                 index = Math.max(0, Math.min(steps.length - 1, i));
                 steps.forEach(function (s, k) { s.classList.toggle('on', k === index); });
-                dots.forEach(function (d, k) { d.classList.toggle('on', k === index); });
+                dots.forEach(function (d, k) {
+                  d.classList.toggle('on', k === index);
+                  if (k === index) d.setAttribute('aria-current', 'step'); else d.removeAttribute('aria-current');
+                });
                 prev.disabled = index === 0; next.disabled = index === steps.length - 1;
                 count.textContent = (index + 1) + ' / ' + steps.length;
               }
-              function stop() { clearInterval(timer); timer = null; play.textContent = '▶'; }
+              function icon(playing) {
+                playIcon.setAttribute('d', playing ? 'M3.3 2.5h2v7h-2zM6.7 2.5h2v7h-2z' : 'M3.5 2.2v7.6L9.8 6z');
+                play.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+              }
+              function stop() { clearInterval(timer); timer = null; icon(false); }
               function start() {
                 if (index === steps.length - 1) go(0);
-                play.textContent = '❚❚';
+                icon(true);
                 timer = setInterval(function () { if (index >= steps.length - 1) stop(); else go(index + 1); }, 2200);
               }
               prev.onclick = function () { stop(); go(index - 1); };
