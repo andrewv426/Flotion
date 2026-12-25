@@ -4,6 +4,8 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var model: AppModel?
+    /// SwiftUI's `openWindow(id: "main")`. Only views can read it, so the main window hands it over.
+    var openMainWindow: (() -> Void)?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         #if DEBUG || SELFTEST
@@ -21,14 +23,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if DEBUG || SELFTEST
         if TestHost.isBackground { return false }
         #endif
-        //return false when only Settings is open so SwiftUI reopens the main window
-        guard let window = Self.mainWindow(in: sender.windows, currentMain: sender.mainWindow) else {
-            return false
+        //false means handled. With only Settings open AppKit sees a visible window and leaves main closed
+        if let window = Self.mainWindow(in: sender.windows, currentMain: sender.mainWindow) {
+            sender.activate()
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        } else if let openMainWindow {
+            sender.activate()
+            openMainWindow()
+        } else {
+            return true
         }
-        sender.activate()
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
-        return true
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -112,10 +118,14 @@ struct FlotionApp: App {
         Window("Flotion", id: "main") {
             RootView(model: model)
                 .frame(minWidth: 820, minHeight: 520)
+                .modifier(MainWindowOpener(delegate: delegate))
                 .task {
+                    let reopened = delegate.model != nil
                     delegate.model = model
                     await model.start()
                     #if DEBUG || SELFTEST
+                    //a reopened main window must not start a second test run
+                    if reopened { return }
                     if let dir = ProcessInfo.processInfo.environment["FLOTION_MEMTEST"] {
                         await SelfTest.runMemory(model: model, output: URL(fileURLWithPath: dir))
                     } else if let dir = ProcessInfo.processInfo.environment["FLOTION_PERFTEST"] {
@@ -166,6 +176,15 @@ struct FlotionApp: App {
         Settings {
             SettingsView(model: model)
         }
+    }
+}
+
+private struct MainWindowOpener: ViewModifier {
+    let delegate: AppDelegate
+    @Environment(\.openWindow) private var openWindow
+
+    func body(content: Content) -> some View {
+        content.onAppear { delegate.openMainWindow = { openWindow(id: "main") } }
     }
 }
 
