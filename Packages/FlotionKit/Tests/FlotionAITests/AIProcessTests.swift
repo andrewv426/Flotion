@@ -163,4 +163,53 @@ import Testing
         // Well before the child exits at 2 s, the write gives up and stdin is closed.
         #expect(process.waitForInputIdle(timeout: .milliseconds(800)))
     }
+
+    @Test func sendAfterCloseInputAndTerminateDoesNotCrash() async throws {
+        let afterClose = try AIProcess(
+            executable: shell,
+            arguments: ["-c", "cat >/dev/null"],
+            workingDirectory: workingDirectory,
+            environment: [:]
+        )
+        afterClose.closeInput()
+        afterClose.send(Data("ignored\n".utf8))
+        #expect(afterClose.waitForInputIdle(timeout: .seconds(2)))
+        afterClose.terminate()
+
+        let afterTerminate = try AIProcess(
+            executable: URL(fileURLWithPath: "/bin/sleep"),
+            arguments: ["30"],
+            workingDirectory: workingDirectory,
+            environment: [:]
+        )
+        afterTerminate.terminate()
+        afterTerminate.send(Data("ignored\n".utf8))
+        #expect(afterTerminate.waitForInputIdle(timeout: .seconds(2)))
+    }
+
+    @Test func normalEOFBreaksRetainCycleWithSink() async throws {
+        var process: AIProcess? = try AIProcess(
+            executable: shell,
+            arguments: ["-c", "echo done"],
+            workingDirectory: workingDirectory,
+            environment: [:]
+        )
+        weak let weakProcess = process
+        let finished = AsyncStream<Void>.makeStream()
+        if let strong = process {
+            strong.attach { data in
+                // capture strong to create process -> sink -> process until EOF clears sink
+                _ = strong
+                if data == nil {
+                    finished.continuation.finish()
+                }
+            }
+        }
+        process = nil
+        for await _ in finished.stream {}
+        for _ in 0..<20 where weakProcess != nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(weakProcess == nil)
+    }
 }

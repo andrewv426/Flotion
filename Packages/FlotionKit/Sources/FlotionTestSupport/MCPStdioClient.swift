@@ -12,9 +12,12 @@ public final class MCPStdioClient: @unchecked Sendable {
     private let output = Pipe()
     private let readLock = NSLock()
     private var outputClosed = false
+    private let writeLock = NSLock()
+    private var inputClosed = false
     private let condition = NSCondition()
     private var buffer = Data()
     private var responses: [Int: [String: Any]] = [:]
+    private var outputEnded = false
     private var nextID = 0
 
     /// The built `flotion-mcp` that sits beside the running test bundle.
@@ -46,8 +49,16 @@ public final class MCPStdioClient: @unchecked Sendable {
     public func terminate() {
         output.fileHandleForReading.readabilityHandler = nil
         closeOutput()
-        try? input.fileHandleForWriting.close()
+        closeInput()
         if process.isRunning { process.terminate() }
+    }
+
+    private func closeInput() {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        guard !inputClosed else { return }
+        inputClosed = true
+        try? input.fileHandleForWriting.close()
     }
 
     private func handleReadable(_ handle: FileHandle) {
@@ -69,10 +80,17 @@ public final class MCPStdioClient: @unchecked Sendable {
 
     private func closeOutput() {
         readLock.lock()
-        defer { readLock.unlock() }
-        guard !outputClosed else { return }
+        guard !outputClosed else {
+            readLock.unlock()
+            return
+        }
         outputClosed = true
         try? output.fileHandleForReading.close()
+        readLock.unlock()
+        condition.lock()
+        outputEnded = true
+        condition.broadcast()
+        condition.unlock()
     }
 
     private func ingest(_ data: Data) {
@@ -92,6 +110,9 @@ public final class MCPStdioClient: @unchecked Sendable {
     private func send(_ message: [String: Any]) throws {
         var data = try JSONSerialization.data(withJSONObject: message)
         data.append(0x0A)
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        guard !inputClosed else { throw Failure(description: "MCP client input is closed") }
         try input.fileHandleForWriting.write(contentsOf: data)
     }
 
@@ -107,6 +128,7 @@ public final class MCPStdioClient: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         while responses[id] == nil {
+            if outputEnded { throw Failure(description: "Server closed output before responding to \(method)") }
             if !condition.wait(until: deadline) { throw Failure(description: "No response to \(method) within \(timeout)s") }
         }
         let response = responses.removeValue(forKey: id)!

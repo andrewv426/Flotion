@@ -55,7 +55,10 @@ final class AIProcess: @unchecked Sendable {
         // has gone, and non-blocking so `terminate()` can stop a write the child never reads.
         let stdin = input.fileHandleForWriting.fileDescriptor
         _ = fcntl(stdin, F_SETNOSIGPIPE, 1)
-        _ = fcntl(stdin, F_SETFL, fcntl(stdin, F_GETFL) | O_NONBLOCK)
+        let flags = fcntl(stdin, F_GETFL)
+        if flags >= 0 {
+            _ = fcntl(stdin, F_SETFL, flags | O_NONBLOCK)
+        }
         try process.run()
         output.fileHandleForReading.readabilityHandler = { [weak self] handle in
             guard let self else {
@@ -171,6 +174,7 @@ final class AIProcess: @unchecked Sendable {
         let handle = input.fileHandleForWriting
         let state = inputState
         writeQueue.async {
+            guard !state.isStopped else { return }
             Self.write(data, to: handle.fileDescriptor, state: state)
         }
     }
@@ -212,7 +216,16 @@ final class AIProcess: @unchecked Sendable {
         output.fileHandleForReading.readabilityHandler = nil
         closeOutput()
         inputState.cancel()
-        if process.isRunning { process.terminate() }
+        if process.isRunning {
+            process.terminate()
+            let pid = process.processIdentifier
+            if pid > 0 {
+                let process = self.process
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
+                    if process.isRunning { kill(pid, SIGKILL) }
+                }
+            }
+        }
         closeInput()
         lock.lock()
         if !ended {
