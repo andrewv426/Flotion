@@ -835,6 +835,45 @@ enum SelfTest {
         } else {
             check(true, "a test run does not restore or save the window")
         }
+        do {
+            let settings = AppDelegate.ReopenWindow(
+                identifier: "com_apple_SwiftUI_Settings_window", canBecomeMain: true, isVisible: true
+            )
+            let closedMain = AppDelegate.ReopenWindow(
+                identifier: "main-1", canBecomeMain: false, isVisible: false
+            )
+            let minimizedMain = AppDelegate.ReopenWindow(
+                identifier: "main-1", canBecomeMain: false, isVisible: false, isMiniaturized: true
+            )
+            let visibleMain = AppDelegate.ReopenWindow(
+                identifier: "main-1", canBecomeMain: true, isVisible: true
+            )
+            check(AppDelegate.reopenTargetIndex(in: [settings], currentMainIndex: 0) == nil,
+                  "reopen ignores a Settings-only window list")
+            check(AppDelegate.reopenTargetIndex(in: [settings, closedMain], currentMainIndex: 0) == nil,
+                  "reopen returns nil when main is closed and only Settings is open")
+            check(AppDelegate.reopenTargetIndex(in: [settings, minimizedMain], currentMainIndex: 0) == 1,
+                  "reopen selects a minimized main window even when canBecomeMain is false")
+            check(AppDelegate.reopenTargetIndex(in: [settings, visibleMain], currentMainIndex: 0) == 1,
+                  "reopen prefers the main window over Settings")
+        }
+        if TestHost.isBackground {
+            let focusBefore = TestHost.focusTakenCount
+            let handled = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: true)
+            check(handled == false && !NSApp.isActive && TestHost.focusTakenCount == focusBefore,
+                  "Dock reopen is ignored during a background test run")
+        } else if needsFocus("Dock reopen restores and focuses the main window") {
+            if let main = AppDelegate.mainWindow(in: NSApp.windows, currentMain: NSApp.mainWindow) {
+                main.miniaturize(nil)
+                await waitFor { main.isMiniaturized }
+                let handled = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false)
+                await waitFor { !main.isMiniaturized && main.isKeyWindow }
+                check(handled == false && !main.isMiniaturized && main.isKeyWindow,
+                      "Dock reopen restores the miniaturized main window and makes it key")
+            } else {
+                check(false, "a main window exists for the Dock reopen test")
+            }
+        }
         // Run the follow-up edit checks after the focus-sensitive editor interactions.
         if let ai = model.ai, let smokeID = model.pages.first(where: { $0.title == "Smoke test" })?.id {
             await model.open(smokeID)
@@ -920,6 +959,47 @@ enum SelfTest {
                   "migrating Gemini preserves custom models for other providers")
             check(!migrated.allModels.contains { $0.alias == "gemini-3.5-flash" },
                   "obsolete Gemini CLI IDs are removed from the picker")
+        }
+
+        // Last, since it replaces the main window the earlier checks hold on to.
+        if needsFocus("Dock reopen with only Settings open brings the main window back") {
+            let settingsItem = NSApp.mainMenu?.items.first?.submenu?.items.first { $0.keyEquivalent == "," }
+            if let settingsItem, let appMenu = settingsItem.menu,
+               let main = AppDelegate.mainWindow(in: NSApp.windows, currentMain: NSApp.mainWindow) {
+                let pageID = model.selectedPageID
+                let pageCount = model.pages.count
+                func settingsWindow() -> NSWindow? {
+                    NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue.contains("Settings") == true }
+                }
+                appMenu.performActionForItem(at: appMenu.index(of: settingsItem))
+                await waitFor { settingsWindow() != nil }
+                main.performClose(nil)
+                await waitFor { !main.isVisible }
+                let onlySettings = settingsWindow() != nil && !main.isVisible
+                let handled = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: true)
+                func reopened() -> NSWindow? { AppDelegate.mainWindow(in: NSApp.windows, currentMain: NSApp.mainWindow) }
+                await waitFor { reopened()?.isKeyWindow == true && model.editor != nil }
+                check(onlySettings && handled == false && reopened()?.isVisible == true && reopened()?.isKeyWindow == true,
+                      "Dock reopen with only Settings open reopens the main window and makes it key")
+                check(model.selectedPageID == pageID && model.pages.count == pageCount,
+                      "the reopened main window keeps the open page and does not reload the workspace")
+                //closing Settings without a main window would quit the app before the results are written
+                if reopened()?.isVisible == true { settingsWindow()?.close() }
+                await waitFor { window() === reopened() && findView(BlockTextView.self, in: window()?.contentView) != nil }
+                if window() === reopened(), let title = findView(BlockTextView.self, in: window()?.contentView), title.isTitle,
+                   let pageID, let workspace = model.workspace {
+                    window()?.makeFirstResponder(title)
+                    title.setSelectedRange(NSRange(location: (title.string as NSString).length, length: 0))
+                    let expected = title.string + " reopened"
+                    type(" reopened")
+                    await waitFor { (try? workspace.page(id: pageID))?.title == expected }
+                    check((try? workspace.page(id: pageID))?.title == expected, "typing in the reopened main window saves")
+                } else {
+                    check(false, "the reopened main window shows the page title")
+                }
+            } else {
+                check(false, "the Settings menu item and main window exist for the Settings-only reopen test")
+            }
         }
 
         if TestHost.focusTakenCount > 0 {

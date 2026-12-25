@@ -1,8 +1,11 @@
+import AppKit
 import FlotionCore
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var model: AppModel?
+    /// SwiftUI's `openWindow(id: "main")`. Only views can read it, so the main window hands it over.
+    var openMainWindow: (() -> Void)?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         #if DEBUG || SELFTEST
@@ -16,11 +19,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        #if DEBUG || SELFTEST
+        if TestHost.isBackground { return false }
+        #endif
+        //false means handled. With only Settings open AppKit sees a visible window and leaves main closed
+        if let window = Self.mainWindow(in: sender.windows, currentMain: sender.mainWindow) {
+            sender.activate()
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        } else if let openMainWindow {
+            sender.activate()
+            openMainWindow()
+        } else {
+            return true
+        }
+        return false
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         model?.flushNow()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    struct ReopenWindow {
+        let identifier: String?
+        let isPanel: Bool
+        let hasParent: Bool
+        let canBecomeMain: Bool
+        let isTitled: Bool
+        let isVisible: Bool
+        let isMiniaturized: Bool
+
+        @MainActor
+        init(_ window: NSWindow) {
+            identifier = window.identifier?.rawValue
+            isPanel = window is NSPanel
+            hasParent = window.parent != nil
+            canBecomeMain = window.canBecomeMain
+            isTitled = window.styleMask.contains(.titled)
+            isVisible = window.isVisible
+            isMiniaturized = window.isMiniaturized
+        }
+
+        init(identifier: String?, isPanel: Bool = false, hasParent: Bool = false,
+             canBecomeMain: Bool, isTitled: Bool = true, isVisible: Bool, isMiniaturized: Bool = false) {
+            self.identifier = identifier
+            self.isPanel = isPanel
+            self.hasParent = hasParent
+            self.canBecomeMain = canBecomeMain
+            self.isTitled = isTitled
+            self.isVisible = isVisible
+            self.isMiniaturized = isMiniaturized
+        }
+    }
+
+    @MainActor
+    static func mainWindow(in windows: [NSWindow], currentMain: NSWindow?) -> NSWindow? {
+        let currentIndex = currentMain.flatMap { target in windows.firstIndex { $0 === target } }
+        guard let index = reopenTargetIndex(in: windows.map(ReopenWindow.init), currentMainIndex: currentIndex) else {
+            return nil
+        }
+        return windows[index]
+    }
+
+    static func reopenTargetIndex(in windows: [ReopenWindow], currentMainIndex: Int?) -> Int? {
+        //minimized windows report canBecomeMain == false on macOS, while closed SwiftUI windows
+        //stay in NSApp.windows with both isVisible and isMiniaturized false
+        let candidates = windows.indices.filter { i in
+            let w = windows[i]
+            return !w.isPanel && !w.hasParent && !isSettingsWindow(w.identifier)
+                && (w.canBecomeMain || (w.isMiniaturized && w.isTitled))
+        }
+        if let main = candidates.first(where: {
+            windows[$0].identifier == "main" || windows[$0].identifier?.hasPrefix("main-") == true
+        }) {
+            return main
+        }
+        if let currentMainIndex, candidates.contains(currentMainIndex) {
+            return currentMainIndex
+        }
+        return candidates.first { windows[$0].isVisible || windows[$0].isMiniaturized } ?? candidates.first
+    }
+
+    private static func isSettingsWindow(_ identifier: String?) -> Bool {
+        guard let identifier else { return false }
+        return identifier.localizedCaseInsensitiveContains("settings")
+    }
 }
 
 @main
@@ -32,10 +118,14 @@ struct FlotionApp: App {
         Window("Flotion", id: "main") {
             RootView(model: model)
                 .frame(minWidth: 820, minHeight: 520)
+                .modifier(MainWindowOpener(delegate: delegate))
                 .task {
+                    let reopened = delegate.model != nil
                     delegate.model = model
                     await model.start()
                     #if DEBUG || SELFTEST
+                    //a reopened main window must not start a second test run
+                    if reopened { return }
                     if let dir = ProcessInfo.processInfo.environment["FLOTION_MEMTEST"] {
                         await SelfTest.runMemory(model: model, output: URL(fileURLWithPath: dir))
                     } else if let dir = ProcessInfo.processInfo.environment["FLOTION_PERFTEST"] {
@@ -86,6 +176,15 @@ struct FlotionApp: App {
         Settings {
             SettingsView(model: model)
         }
+    }
+}
+
+private struct MainWindowOpener: ViewModifier {
+    let delegate: AppDelegate
+    @Environment(\.openWindow) private var openWindow
+
+    func body(content: Content) -> some View {
+        content.onAppear { delegate.openMainWindow = { openWindow(id: "main") } }
     }
 }
 
