@@ -167,7 +167,8 @@ private struct Reader {
             }
             if stepSendEdges.contains(found.index) {
                 let existing = diagram.edges[found.index]
-                return fail(line, "edge `\(existing.from) -> \(existing.to)` already has a `send` in this step; an edge can only carry one `send` per step. Use separate steps for sequential messages")
+                let type = existing.kind == .forward ? "" : " {type: \(existing.kind.rawValue)}"
+                return fail(line, "edge `\(existing.from) -> \(existing.to)\(type)` already has a `send` in this step; an edge can only carry one `send` per step. Use separate steps for sequential messages")
             }
             stepSendEdges.insert(found.index)
             let label = value.flatMap { $0.isEmpty ? nil : $0 }

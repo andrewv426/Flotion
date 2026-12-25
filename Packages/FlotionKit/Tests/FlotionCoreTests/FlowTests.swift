@@ -413,6 +413,17 @@ private let growth = """
         #expect(oppositeDirection[0].message.contains("one `send` per step"))
         #expect(oppositeDirection[0].message.contains("separate steps"))
 
+        let typed = FlowParser.parse("""
+            a: A
+            b: B
+            a -> b {type: backward}
+            step "One"
+              send b -> a: first
+              send a -> b: second
+            """).issues
+        #expect(typed.count == 1 && typed.first?.line == 6, "\(typed)")
+        #expect(typed.first?.message.contains("edge `a -> b {type: backward}` already has a `send`") == true, "\(typed)")
+
         let acrossSteps = FlowParser.parse("""
             a: A
             b: B
