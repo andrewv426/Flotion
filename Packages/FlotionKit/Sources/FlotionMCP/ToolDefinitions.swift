@@ -42,8 +42,9 @@ private let diagramGuide = """
 
     Rules: ids use letters, digits, _ and -. Declare a node before using it. Edges always use `->` and can be \
     chained (`a -> b -> c`); set `{type: backward}` (keeps the left node earlier in layout), `{type: bidirectional}`, \
-    or `{type: undirected}` alongside optional `{style: dashed}`. `show` and `hide` take `a -> b` (matching an edge \
-    pointing that way, or a symmetric edge) or `a -> b {type: ...}` to pick a specific edge between the same nodes. \
+    or `{type: undirected}`, in one block with any style (`{type: backward, style: dashed}`). `show` and `hide` take \
+    `a -> b` (an edge pointing that way, else a symmetric one, else one pointing back) or `a -> b {type: ...}` to \
+    pick a specific edge between the same nodes. \
     `send` always writes `a -> b` over any declared edge between the two nodes, temporarily pointing the arrowhead \
     in the message direction for that step. Multiple `send` lines in one step travel concurrently (at most one \
     `send` per edge in a step); put sequential hops in separate steps. `send` and `focus` last for their step only; \
