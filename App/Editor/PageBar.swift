@@ -8,8 +8,9 @@ struct PageBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            if let pageID = model.selectedPageID {
-                Breadcrumb(model: model, pageID: pageID)
+            // A top-level page's name would only repeat the title under it.
+            if let pageID = model.selectedPageID, case let trail = Self.ancestors(of: pageID, in: model.pages), !trail.isEmpty {
+                Breadcrumb(model: model, trail: trail)
             }
             Spacer(minLength: 0)
             if let ai = model.ai, !ai.isPanelOpen {
@@ -41,11 +42,11 @@ struct PageBar: View {
 /// "Distributed systems / Caching": each page above is a link back to it, the open page is ink.
 private struct Breadcrumb: View {
     let model: AppModel
-    let pageID: String
+    let trail: [Page]
 
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(PageBar.ancestors(of: pageID, in: model.pages)) { page in
+            ForEach(trail) { page in
                 Crumb(title: page.title.isEmpty ? "Untitled" : page.title) { Task { await model.reveal(page.id) } }
                     .accessibilityIdentifier("breadcrumb-\(page.title)")
                 Text(" / ").foregroundStyle(Color(nsColor: Theme.secondary)).fixedSize()

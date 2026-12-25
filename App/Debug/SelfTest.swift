@@ -1003,6 +1003,7 @@ enum SelfTest {
                 // The breadcrumb names the page's place in the tree, and each page above opens it.
                 check(PageBar.ancestors(of: page.id, in: model.pages).map(\.title) == ["Distributed systems"],
                       "the breadcrumb lists the pages above the open one")
+                check(PageBar.ancestors(of: parent.id, in: model.pages).isEmpty, "a top-level page has no breadcrumb to show")
                 // The breadcrumb's links open the pages above, as its buttons do.
                 if let above = PageBar.ancestors(of: page.id, in: model.pages).first {
                     await model.reveal(above.id)
