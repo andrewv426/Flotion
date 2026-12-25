@@ -421,3 +421,13 @@ final class EndSpaceCell: FlippedCell {
         controller?.focusEnd()
     }
 }
+
+/// A 1 pt line in the rule colour, drawn rather than layer-filled so it follows the appearance.
+final class RuleView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        Theme.rule.setFill()
+        bounds.fill()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}

@@ -1023,6 +1023,17 @@ enum SelfTest {
                 await pause(400)
                 window()?.displayIfNeeded()
                 snapshot("13-textbook-page")
+                // A hairline under the page bar shows only while the page is scrolled away from its top.
+                let scroll = controller.scrollView, clip = scroll.contentView
+                let ruleAtTop = scroll.topRule.isHidden
+                clip.scroll(to: NSPoint(x: 0, y: 240))
+                scroll.reflectScrolledClipView(clip)
+                window()?.displayIfNeeded()
+                let ruleScrolled = !scroll.topRule.isHidden
+                snapshot("13b-textbook-scrolled")
+                clip.scroll(to: .zero)
+                scroll.reflectScrolledClipView(clip)
+                check(ruleAtTop && ruleScrolled && scroll.topRule.isHidden, "the rule under the page bar shows only while the page is scrolled")
                 ai.isPanelOpen = true
                 if let w = window() {
                     let frame = w.frame

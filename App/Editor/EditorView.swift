@@ -48,6 +48,28 @@ final class EditorScrollView: NSScrollView {
     // AppKit's responsive scrolling can bypass scrollWheel(with:) after a gesture starts.
     override class var isCompatibleWithResponsiveScrolling: Bool { false }
 
+    /// A hairline along the top edge, under the page bar, shown only while the page is scrolled down
+    /// so text does not run into the bar with a hard cut. It changes only when the top is crossed.
+    let topRule = RuleView()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        topRule.isHidden = true
+        addSubview(topRule)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func tile() {
+        super.tile()
+        topRule.frame = NSRect(x: 0, y: isFlipped ? 0 : bounds.height - 1, width: bounds.width, height: 1)
+    }
+
+    func updateTopRule() {
+        let scrolled = contentView.bounds.minY > 0.5
+        if topRule.isHidden == scrolled { topRule.isHidden = !scrolled }
+    }
+
     override func scrollWheel(with event: NSEvent) {
         let deltaY = event.scrollingDeltaY
         if event.momentumPhase == .began || event.momentumPhase == .changed,
@@ -262,6 +284,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.scrollView.constrainVerticalScrollPosition()
+                self?.scrollView.updateTopRule()
                 self?.slashMenu?.reposition()
                 self?.refreshNearRows()
                 self?.scheduleResolveAhead()
