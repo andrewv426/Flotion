@@ -811,7 +811,19 @@ enum SelfTest {
             ai.selectModel(AssistantModel.claudeDefault.id)
             await ai.refreshStatus()
             check(ai.status == .ready(plan: "test"), "the assistant reports ready")
+            // The View menu's ⌘J item names what it will do. SwiftUI sets menu titles as a menu
+            // opens, so open each one first.
+            func assistantMenuTitle() -> String? {
+                let menus = NSApp.mainMenu?.items.compactMap(\.submenu) ?? []
+                for menu in menus { menu.delegate?.menuNeedsUpdate?(menu) }
+                return menus.flatMap(\.items).first { $0.keyEquivalent == "j" && $0.keyEquivalentModifierMask == .command }?.title
+            }
+            ai.isPanelOpen = false
+            await waitFor(2) { assistantMenuTitle() == "Show Assistant" }
+            check(assistantMenuTitle() == "Show Assistant", "with the panel closed the menu offers Show Assistant, got \(assistantMenuTitle() ?? "nil")")
             ai.isPanelOpen = true
+            await waitFor(2) { assistantMenuTitle() == "Hide Assistant" }
+            check(assistantMenuTitle() == "Hide Assistant", "with the panel open the menu offers Hide Assistant, got \(assistantMenuTitle() ?? "nil")")
             await pause(400)
             let before = model.editor?.blocks.count ?? 0
             await model.sendChat("Summarise this page")

@@ -158,8 +158,7 @@ struct FlotionApp: App {
                     .keyboardShortcut("z", modifiers: [.command, .shift])
             }
             CommandGroup(after: .sidebar) {
-                Button("Toggle Assistant") { model.ai?.isPanelOpen.toggle() }
-                    .keyboardShortcut("j")
+                AssistantMenuItem(ai: model.ai)
             }
             CommandMenu("Format") {
                 Button("Bold") { NSApp.sendAction(#selector(BlockTextView.toggleBold(_:)), to: nil, from: nil) }
@@ -176,6 +175,16 @@ struct FlotionApp: App {
         Settings {
             SettingsView(model: model)
         }
+    }
+}
+
+/// Reads the panel state itself, so only this item updates when the panel opens or closes.
+private struct AssistantMenuItem: View {
+    let ai: AIController?
+
+    var body: some View {
+        Button(ai?.isPanelOpen == true ? "Hide Assistant" : "Show Assistant") { ai?.isPanelOpen.toggle() }
+            .keyboardShortcut("j")
     }
 }
 
