@@ -732,10 +732,10 @@ private let growth = """
 
     @Test func aTaggedNodeIsTallerAndFitsItsLongestText() {
         let (_, l) = layout(handshake)
-        #expect(l.nodes.allSatisfy { $0.tagged && $0.h == 58 })
+        #expect(l.nodes.allSatisfy { $0.tagged && $0.h == 52 })
         let wide = FlowText.width("SYN received", size: 12, medium: false)
         #expect(l.nodes[1].w >= wide + 36)
-        #expect(l.edges[0].labelWidth >= FlowText.width("SYN-ACK", size: 12.5, medium: true))
+        #expect(l.edges[0].labelWidth >= FlowText.width("SYN-ACK", size: 12, medium: true))
     }
 
     @Test func backwardEdgeKeepsLeftNodeEarlierInLayout() {
@@ -855,9 +855,10 @@ private let growth = """
 
     @Test func sizesItselfAndOnlyEverShrinks() throws {
         let scene = try FlowScene(source: handshake)
-        let chrome = FlowScene.captionHeight + FlowScene.controlsHeight
-        #expect(scene.displayHeight(forWidth: 2000) == scene.h + chrome)
-        #expect(scene.displayHeight(forWidth: scene.w / 2) == (scene.h / 2).rounded(.up) + chrome)
+        let strip = scene.displayHeight(forWidth: 2000) - scene.h
+        #expect(strip == FlowScene.stripHeight + 2 * FlowScene.captionLine + 4, "the step line and two caption lines")
+        let half = scene.displayHeight(forWidth: scene.w / 2) - (scene.h / 2).rounded(.up)
+        #expect(half >= strip, "the drawing halves, and a narrower caption only gains lines")
         let still = try FlowScene(source: pipeline)
         #expect(still.displayHeight(forWidth: .infinity) == still.h, "no caption or controls without steps")
     }
@@ -1159,5 +1160,57 @@ private let figures = [handshake, cache, pipeline, growth, """
         let l = FlowLayout.compute(d)
         #expect(l.edges[0].points.count == 2 && l.edges[1].points.count == 2, "\(l.edges[1].points)")
         #expect(l.edges[1].points[0].y == l.nodes[1].y)
+    }
+}
+
+@Suite struct FlowLookTests {
+    @Test func boxesPillsAndDatabasesShareOneHeightWhenAnyIsTagged() {
+        let plain = FlowLayout.compute(FlowParser.parse("a: A\nb: B {shape: pill}\nc: C {shape: database}\na -> b -> c").diagram)
+        #expect(plain.nodes.map(\.h) == [44, 44, 54])
+        let tagged = FlowLayout.compute(FlowParser.parse("a: A\nb: B {shape: pill}\nc: C {shape: database}\na -> b -> c\nstep \"S\"\n  tag c: hit").diagram)
+        #expect(tagged.nodes.map(\.h) == [52, 52, 62], "a tag on one node lines up the whole row")
+        #expect(tagged.nodes.map(\.y) == [tagged.nodes[0].y, tagged.nodes[0].y, tagged.nodes[0].y])
+    }
+
+    @Test func activeNodesAreTheOnesTheStepIsAbout() throws {
+        let scene = try FlowScene(source: cache)
+        #expect(scene.steps[0].nodes.map(\.active) == [true, true, false, false], "a send lights both ends")
+        #expect(scene.steps[1].nodes.map(\.active) == [false, true, true, false], "focus, a send and a new tag")
+        #expect(scene.steps[2].nodes.map(\.active) == [true, true, false, false])
+        let quiet = try FlowScene(source: "a: A\nb: B\na -> b\nstep \"Look\": Nothing changes.\nstep \"Tag\"\n  tag b: done")
+        #expect(quiet.steps[0].nodes.map(\.active) == [true, true], "a step about nothing in particular shows everything at full ink")
+        #expect(quiet.steps[1].nodes.map(\.active) == [false, true])
+        #expect(try FlowScene(source: pipeline).steps[0].nodes.allSatisfy(\.active), "a still picture is all ink")
+        let arrival = FlowParser.parse(growth).diagram.states()
+        #expect(arrival[1].nodes.map(\.active) == [false, false, true, false, false], "a node appearing is what the step is about")
+    }
+
+    @Test func theCaptionAlwaysHasRoomForItsLongestStep() throws {
+        let short = try FlowScene(source: "a: A\nb: B\na -> b\nstep \"One\": Short.")
+        let long = try FlowScene(source: "a: A\nb: B\na -> b\nstep \"One\": Short.\nstep \"Two\": " + String(repeating: "A much longer caption that wraps. ", count: 8))
+        func caption(_ s: FlowScene, _ width: Double) -> Double { s.displayHeight(forWidth: width) - (s.h * min(1, width / s.w)).rounded(.up) - FlowScene.stripHeight }
+        #expect(caption(short, 708) == 2 * FlowScene.captionLine + 4, "two lines at least")
+        #expect(caption(long, 708) > caption(short, 708))
+        #expect(caption(long, 420) > caption(long, 708), "a narrower column takes more lines")
+        #expect(long.displayHeight(forWidth: 420) == long.displayHeight(forWidth: 420), "and asking again is answered from the cache")
+    }
+
+    @Test func longStepTitlesSwitchTheStationsToNumbers() throws {
+        let scene = try FlowScene(source: "a: A\nb: B\na -> b\nstep \"The writer appends an entry\": x\nstep \"Two\": y\nstep \"Three\": z")
+        #expect(!scene.numbered(forWidth: 708) && scene.numbered(forWidth: 300))
+        let doc = DiagramTemplate.flowDocument(scene)
+        for id in ["fig", "stage", "caption", "cap-title", "cap-text", "dots", "prev", "next", "play", "play-icon", "scene"] {
+            #expect(doc.contains("id=\"\(id)\""), "the player keeps #\(id)")
+        }
+        #expect(doc.contains("aria-current") && doc.contains("aria-live=\"polite\"") && doc.contains("S.titleWidth"))
+    }
+
+    @Test func theReadmeExamplesStillParse() throws {
+        let readme = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("README.md")
+        let blocks = try String(contentsOf: readme, encoding: .utf8).components(separatedBy: "```text\n").dropFirst()
+            .map { String($0.prefix { _ in true }.components(separatedBy: "```")[0]) }.filter { $0.hasPrefix("flow ") }
+        #expect(blocks.count >= 2)
+        for source in blocks + figures { #expect(FlowParser.parse(source).issues.isEmpty, "\(source.prefix(40))") }
     }
 }

@@ -16,7 +16,7 @@ public struct FlowRect: Sendable, Equatable {
 
 /// The one set of sizes every Flow diagram is drawn with.
 enum FlowMetrics {
-    static let labelSize = 14.0, tagSize = 12.0, edgeLabelSize = 12.5, boxRadius = 5.0
+    static let labelSize = 14.0, tagSize = 12.0, edgeLabelSize = 12.0, boxRadius = 5.0
     static let groupPad = 16.0, groupTitle = 20.0, databaseRy = 6.0
     static let tipGap = 3.0, headLength = 8.0, headHalf = 3.4, margin = 14.0, cornerRadius = 8.0
 }
@@ -32,6 +32,31 @@ public enum FlowText {
         let string = NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
         // A little slack: the web view may shape the same text a fraction wider.
         return ceil(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil) * 1.03)
+    }
+}
+
+extension FlowText {
+    /// How many lines `text` wraps to in a column `width` points wide, with the first `boldPrefix`
+    /// characters in the semibold face.
+    static func lines(_ text: String, size: Double, width: Double, boldPrefix: Int = 0) -> Int {
+        guard !text.isEmpty else { return 0 }
+        let font = CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica Neue" as CFString, size, nil)
+        let string = NSMutableAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+        if boldPrefix > 0 {
+            let traits = [kCTFontTraitsAttribute: [kCTFontWeightTrait: 0.4]] as CFDictionary
+            let bold = CTFontCreateWithFontDescriptor(CTFontDescriptorCreateCopyWithAttributes(CTFontCopyFontDescriptor(font), traits), size, nil)
+            string.addAttribute(NSAttributedString.Key(kCTFontAttributeName as String), value: bold,
+                                range: NSRange(location: 0, length: min(boldPrefix, string.length)))
+        }
+        let typesetter = CTTypesetterCreateWithAttributedString(string)
+        var start = 0, count = 0
+        while start < string.length {
+            let used = CTTypesetterSuggestLineBreak(typesetter, start, width)
+            guard used > 0 else { break }
+            start += used
+            count += 1
+        }
+        return count
     }
 }
 
@@ -82,10 +107,12 @@ public struct FlowLayout: Sendable, Equatable {
         }
         func even(_ v: Double) -> Double { 2 * (v / 2).rounded(.up) }
 
+        // Boxes, pills and databases share one height, so a row of them lines up even when only some carry a tag.
+        let anyTagged = diagram.nodes.contains { node in [.box, .pill, .database].contains(node.shape) && node.tags.contains { !$0.isEmpty } }
         var nodes: [Node] = diagram.nodes.map { node in
             let text = max(node.labels.map { measure($0, M.labelSize, true) }.max() ?? 0, node.tags.map { measure($0, M.tagSize, false) }.max() ?? 0)
             let tagged = node.tags.contains { !$0.isEmpty }
-            var w = max(104, text + 36), h: Double = tagged ? 58 : 44
+            var w = max(104, text + 36), h: Double = anyTagged ? 52 : 44
             switch node.shape {
             case .box: break
             case .pill: w += 8

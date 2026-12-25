@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Everything the player needs to draw and animate one diagram, already resolved: outlines as SVG paths,
 /// arrows cut to the node edges, and the full picture at every step. The player decides nothing; it only
@@ -40,6 +41,8 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var label: String
         public var tag: String
         public var tone: String?
+        /// The step is about this node, so it draws in ink rather than at rest.
+        public var active: Bool
     }
     public struct EdgeState: Codable, Sendable, Equatable {
         public var on: Bool
@@ -74,22 +77,49 @@ public struct FlowScene: Codable, Sendable, Equatable {
     public var y: Double
     public var w: Double
     public var h: Double
-    /// False for a diagram without steps: it shows one picture and no caption or controls.
+    /// False for a diagram without steps: it shows one picture and no step line, caption or controls.
     public var stepped: Bool
+    /// The widest step title on the step line. When a title does not fit its station's column, the
+    /// stations show numbers and the current title leads the caption instead.
+    public var titleWidth: Double
     public var nodes: [Node]
     public var edges: [Edge]
     public var groups: [Group]
     public var steps: [Step]
+    private let heights = HeightCache()
 
-    /// Space under the drawing for the step title and caption, and for the step controls.
-    public static let captionHeight = 66.0
-    public static let controlsHeight = 34.0
+    private enum CodingKeys: String, CodingKey { case x, y, w, h, stepped, titleWidth, nodes, edges, groups, steps }
 
-    /// The height the diagram needs in a column `width` points wide. The drawing is never enlarged,
-    /// only scaled down to fit, so text stays at its designed size wherever there is room.
+    /// The step line under the drawing with the space around it, and the caption under that: lines of
+    /// `captionLine` points next to the step controls, which take `controlsWidth`.
+    public static let stripHeight = 58.0
+    public static let captionLine = 21.0
+    public static let controlsWidth = 96.0
+
+    /// The height the diagram needs in a column `width` points wide: the drawing, which is never enlarged,
+    /// only scaled down to fit, then the step line and room for the longest caption at that width.
     public func displayHeight(forWidth width: Double) -> Double {
         let scale = w > 0 ? min(1, max(0.1, width / w)) : 1
-        return (h * scale).rounded(.up) + (stepped ? Self.captionHeight + Self.controlsHeight : 0)
+        let drawing = (h * scale).rounded(.up)
+        guard stepped else { return drawing }
+        // An unbounded column, as when a diagram's stored height is worked out, sets captions as wide as the drawing.
+        let column = width.isFinite ? width : max(w, 420)
+        return drawing + Self.stripHeight + heights.value(for: column) { captionHeight(forWidth: column) }
+    }
+
+    /// Whether the step titles are too wide for their stations, so numbers show instead.
+    public func numbered(forWidth width: Double) -> Bool { width / Double(max(1, steps.count)) - 8 < titleWidth }
+
+    private func captionHeight(forWidth width: Double) -> Double {
+        // A little narrower than the web view's column, which may set the same words a fraction wider.
+        let measure = max(80, width - Self.controlsWidth) * 0.97 - 4
+        let numbered = numbered(forWidth: width)
+        let lines = steps.map { step in
+            numbered && !step.title.isEmpty
+                ? FlowText.lines(step.title + "  " + step.caption, size: 14, width: measure, boldPrefix: step.title.utf16.count)
+                : FlowText.lines(step.caption, size: 14, width: measure)
+        }.max() ?? 0
+        return Double(max(2, lines)) * Self.captionLine + 4
     }
 
     /// Parses and lays out Flow source. Throws `FlotionError.invalid` listing every problem by line.
@@ -103,6 +133,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
         let layout = layout ?? FlowLayout.compute(diagram)
         x = layout.bounds.x; y = layout.bounds.y; w = layout.bounds.w; h = layout.bounds.h
         stepped = !diagram.steps.isEmpty
+        titleWidth = diagram.steps.map { FlowText.width($0.title, size: 12, medium: true) }.max() ?? 0
         nodes = zip(diagram.nodes, layout.nodes).map { node, box in
             Node(x: box.x, y: box.y, d: Self.outline(node.shape, w: box.w, h: box.h),
                  sink: node.shape == .database ? FlowMetrics.databaseRy / 2 : 0)
@@ -123,7 +154,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
         steps = diagram.states().enumerated().map { i, state in
             Step(title: i < diagram.steps.count ? diagram.steps[i].title : "",
                  caption: i < diagram.steps.count ? diagram.steps[i].caption : "",
-                 nodes: state.nodes.map { NodeState(on: $0.visible, dim: $0.dim, label: $0.label, tag: $0.tag, tone: $0.tone?.rawValue) },
+                 nodes: state.nodes.map { NodeState(on: $0.visible, dim: $0.dim, label: $0.label, tag: $0.tag, tone: $0.tone?.rawValue, active: $0.active) },
                  edges: zip(state.edges, layout.edges).map {
                      EdgeState(on: $0.visible, dim: $0.dim, live: $0.live, label: $0.label,
                                heads: Self.resolvedHeads($0.heads, flipped: $1.flipped))
@@ -212,6 +243,23 @@ public struct FlowScene: Codable, Sendable, Equatable {
                 + "M\(n(x)),\(n(y + ry))A\(rx),\(n(ry)) 0 0 0 \(n(x + w)),\(n(y + ry))"
         }
     }
+}
+
+/// Caption heights by column width. Not part of the scene's value: two scenes are equal whatever they have measured.
+private final class HeightCache: Sendable, Equatable {
+    private let byWidth = Mutex<[Double: Double]>([:])
+
+    func value(for width: Double, _ compute: () -> Double) -> Double {
+        if let hit = byWidth.withLock({ $0[width] }) { return hit }
+        let value = compute()
+        byWidth.withLock { cache in
+            if cache.count > 64 { cache.removeAll() }
+            cache[width] = value
+        }
+        return value
+    }
+
+    static func == (_: HeightCache, _: HeightCache) -> Bool { true }
 }
 
 public extension FlowIssue {

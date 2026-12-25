@@ -251,7 +251,7 @@ import FlotionCore
         let source = "a: Client\nb: Server\na -> b\nstep \"Hello\": The client says hello.\n  send a -> b: hi"
         let (diagram, block) = try ws.createDiagram(pageID: page.id, title: "Hello", format: .flow, source: source, height: 5000)
         let scene = try FlowScene(source: source)
-        #expect(diagram.height == scene.h + FlowScene.captionHeight + FlowScene.controlsHeight, "the height comes from the layout, not the caller")
+        #expect(diagram.height == scene.displayHeight(forWidth: .infinity) && diagram.height > scene.h, "the height comes from the layout, not the caller")
         #expect(diagram.height < 300)
 
         #expect(throws: FlotionError.self) { try ws.updateDiagram(id: diagram.id, source: "a: Client\na -> nobody") }

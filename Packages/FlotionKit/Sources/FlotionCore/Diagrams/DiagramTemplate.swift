@@ -15,17 +15,20 @@ public enum DiagramTemplate {
         <style>
         :root {
           color-scheme: light dark;
-          --fl-bg: #FFFFFF; --fl-text: #37352F; --fl-muted: #787774; --fl-accent: #2383E2;
-          --fl-border: rgba(55,53,47,0.16); --fl-soft: rgba(55,53,47,0.06);
-          --fl-line: rgba(55,53,47,0.48); --fl-node-border: rgba(55,53,47,0.24); --fl-node: #FFFFFF; --fl-group: #F7F7F5;
-          --fl-good: #448361; --fl-warn: #D9730D; --fl-bad: #D44C47;
+          --fl-bg: #FCFBF8; --fl-text: #1C1B18; --fl-muted: #69655C; --fl-quiet: #8C877B; --fl-accent: #2F45C5;
+          --fl-border: #E3DFD6; --fl-rule: #E3DFD6; --fl-soft: rgba(28,27,24,0.05); --fl-wash: rgba(28,27,24,0.05);
+          --fl-line: #8C877B; --fl-node-border: #8C877B; --fl-node: #FCFBF8; --fl-group: #F7F5F0; --fl-raised: #FFFFFF;
+          --fl-accent-wash: rgba(47,69,197,0.09); --fl-on-accent: #FFFFFF;
+          --fl-good: #2C6A48; --fl-warn: #8F5B00; --fl-bad: #A8322D;
           --fl-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+          --fl-serif: ui-serif, "New York", Georgia, serif;
         }
         @media (prefers-color-scheme: dark) {
-          :root { --fl-bg: #191919; --fl-text: rgba(255,255,255,0.81); --fl-muted: rgba(255,255,255,0.46);
-                  --fl-border: rgba(255,255,255,0.16); --fl-soft: rgba(255,255,255,0.06);
-                  --fl-line: rgba(255,255,255,0.42); --fl-node-border: rgba(255,255,255,0.20); --fl-node: #262626; --fl-group: #202020;
-                  --fl-accent: #4A9FF0; --fl-good: #5BB98C; --fl-warn: #F0A04B; --fl-bad: #F2766F; }
+          :root { --fl-bg: #181715; --fl-text: #E9E6DF; --fl-muted: #A09B90; --fl-quiet: #777268; --fl-accent: #9DAAFF;
+                  --fl-border: #312F2A; --fl-rule: #312F2A; --fl-soft: rgba(233,230,223,0.07); --fl-wash: rgba(233,230,223,0.07);
+                  --fl-line: #777268; --fl-node-border: #777268; --fl-node: #181715; --fl-group: #1D1C19; --fl-raised: #23211E;
+                  --fl-accent-wash: rgba(157,170,255,0.13); --fl-on-accent: #15141F;
+                  --fl-good: #82C29D; --fl-warn: #DDAA4C; --fl-bad: #E88F86; }
         }
         html, body { margin: 0; height: 100%; background: transparent; color: var(--fl-text);
                      font-family: var(--fl-font); font-size: 14px; -webkit-font-smoothing: antialiased; }
@@ -144,12 +147,16 @@ public enum DiagramTemplate {
             <body>
             <div class="fig" id="fig" tabindex="0">
               <svg class="stage" id="stage" role="img"></svg>
-              <div class="cap"><div class="cap-copy" id="caption"><div class="cap-title" id="cap-title"></div><div class="cap-text" id="cap-text"></div></div></div>
-              <div class="controls">
-                <button class="nav" id="prev" aria-label="Previous step"><svg viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg></button>
-                <div class="dots" id="dots"></div>
-                <button class="nav" id="next" aria-label="Next step"><svg viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>
-                <button class="nav play" id="play" aria-label="Play"><svg viewBox="0 0 16 16"><path id="play-icon" d=""/></svg></button>
+              <div class="strip">
+                <div class="stations" id="dots" role="group" aria-label="Steps"><i class="fill" id="fill"></i></div>
+                <div class="cap">
+                  <div class="cap-box" aria-live="polite"><div class="cap-copy" id="caption"><span class="cap-title" id="cap-title"></span><span class="cap-text" id="cap-text"></span></div></div>
+                  <div class="controls">
+                    <button class="nav" id="prev" aria-label="Previous step"><svg viewBox="0 0 12 12"><path d="M7.5 2.5 4 6l3.5 3.5"/></svg></button>
+                    <button class="nav" id="next" aria-label="Next step"><svg viewBox="0 0 12 12"><path d="M4.5 2.5 8 6 4.5 9.5"/></svg></button>
+                    <button class="nav play" id="play" aria-label="Play"><svg viewBox="0 0 12 12"><path id="play-icon" d=""/></svg></button>
+                  </div>
+                </div>
               </div>
             </div>
             <script type="application/json" id="scene">\(json)</script>
@@ -160,33 +167,35 @@ public enum DiagramTemplate {
 
     static let flowStyle = #"""
         body { overflow: hidden; }
-        .fig { outline: none; --motion-ease: cubic-bezier(.2,.7,.2,1); }
-        .stage { display: block; margin: 0 auto; width: 100%; height: auto; overflow: visible; }
+        .fig { outline: none; height: 100%; display: flex; flex-direction: column; --motion-ease: cubic-bezier(.2,.7,.2,1); }
+        .stage { flex: none; display: block; margin: 0 auto; width: 100%; height: auto; overflow: visible; }
         .stage.no-anim, .stage.no-anim * { transition: none !important; }
 
-        .group rect { fill: var(--fl-group); }
-        .group text { fill: var(--fl-muted); font-size: 12px; font-weight: 500; }
+        .group rect { fill: none; stroke: var(--fl-rule); stroke-width: 1; }
+        .group text { fill: var(--fl-muted); font-size: 12px; }
         .group, .node, .edge, .elabel { transition: opacity .26s var(--motion-ease); }
         .dim { opacity: .28; }
         .off { opacity: 0; }
 
         .node .inner { transform-box: fill-box; transform-origin: center; transition: transform .32s var(--motion-ease); }
         .node.off .inner { transform: translateY(5px) scale(.96); }
-        .shape { fill: var(--fl-node); stroke: var(--fl-node-border); stroke-width: 1.25; transition: fill .26s ease, stroke .26s ease; }
+        .shape { fill: var(--fl-node); stroke: var(--fl-line); stroke-width: 1.25; transition: stroke .26s ease; }
         .ring { fill: none; stroke: var(--tone, var(--fl-accent)); stroke-width: 1.5; opacity: 0; pointer-events: none;
                 transform-box: fill-box; transform-origin: center; }
-        .label { fill: var(--fl-text); font-size: 14px; font-weight: 500; transition: transform .26s var(--motion-ease), fill .26s ease; }
+        .label { fill: var(--fl-muted); font-size: 14px; font-weight: 500; transition: transform .26s var(--motion-ease), fill .26s ease; }
         .tag { fill: var(--fl-muted); font-size: 12px; transition: fill .26s ease; }
+        .node.active .shape { stroke: var(--fl-text); }
+        .node.active .label { fill: var(--fl-text); }
         .node[data-tone="accent"] { --tone: var(--fl-accent); }
         .node[data-tone="good"] { --tone: var(--fl-good); }
         .node[data-tone="warn"] { --tone: var(--fl-warn); }
         .node[data-tone="bad"] { --tone: var(--fl-bad); }
-        .node[data-tone]:not([data-tone="muted"]) .shape { stroke: var(--tone); fill: color-mix(in srgb, var(--tone) 10%, var(--fl-node)); }
+        .node[data-tone]:not([data-tone="muted"]) .shape { stroke: var(--tone); }
         .node[data-tone]:not([data-tone="muted"]) .tag { fill: var(--tone); }
-        .node[data-tone="muted"] .shape { stroke-dasharray: 3 3; }
+        .node[data-tone="muted"] .shape { stroke: var(--fl-line); stroke-dasharray: 3 3; }
         .node[data-tone="muted"] .label { fill: var(--fl-muted); }
 
-        .line { fill: none; stroke: var(--fl-line); stroke-width: 1.25; stroke-linecap: round;
+        .line { fill: none; stroke: var(--fl-line); stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round;
                 transition: stroke .18s ease, stroke-width .18s ease, stroke-dashoffset .32s ease; }
         .edge.solid .line { stroke-dasharray: 1; stroke-dashoffset: 0; }
         .edge.solid.off .line { stroke-dashoffset: 1; }
@@ -195,34 +204,52 @@ public enum DiagramTemplate {
                 transition: fill .25s ease, stroke .25s ease; }
         .direction { opacity: 0; transition: opacity .26s var(--motion-ease); }
         .edge.at-hi .direction.hi, .edge.at-lo .direction.lo, .edge.at-both .direction.both, .edge.at-none .direction.none { opacity: 1; }
-        .edge.live .line { stroke: var(--fl-accent); stroke-width: 1.6; }
+        .edge.live .line { stroke: var(--fl-accent); stroke-width: 1.75; }
         .edge.live .head { fill: var(--fl-accent); stroke: var(--fl-accent); }
-        .elabel { fill: var(--fl-muted); font-size: 12.5px; font-weight: 500; paint-order: stroke; stroke: var(--fl-bg);
-                  stroke-width: 6px; stroke-linejoin: round; }
-        .elabel.in-group { stroke: var(--fl-group); }
+        .elabel { fill: var(--fl-muted); font-size: 12px; font-weight: 500; paint-order: stroke; stroke: var(--fl-bg);
+                  stroke-width: 5px; stroke-linejoin: round; transition: opacity .26s var(--motion-ease), fill .18s ease; }
         .elabel.live { fill: var(--fl-accent); }
-        .token { fill: var(--fl-accent); stroke: var(--fl-node); stroke-width: 1.5; }
+        .token { fill: var(--fl-accent); stroke: var(--fl-bg); stroke-width: 1.5; }
         .message-trail { fill: none; stroke: var(--fl-accent); stroke-linecap: round; pointer-events: none; }
 
-        .cap { position: relative; height: 66px; text-align: center; overflow: hidden; }
-        .cap-copy { position: absolute; inset: 8px 16px 0; }
+        .strip { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+        .static .strip { display: none; }
+        .stations { flex: none; position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+                    margin-top: 16px; height: 32px; }
+        .stations::before { content: ""; position: absolute; left: 4px; right: 0; top: 4.5px; height: 1px; background: var(--fl-rule); }
+        .fill { position: absolute; left: 4px; top: 4px; height: 1.5px; width: 0; background: var(--fl-accent);
+                transition: width .42s cubic-bezier(.3,.7,.2,1); }
+        .dot { all: unset; position: relative; box-sizing: border-box; height: 32px; padding: 16px 8px 0 0; cursor: pointer;
+               font-size: 12px; line-height: 16px; color: var(--fl-muted); white-space: nowrap; }
+        .dot::before { content: ""; position: absolute; left: 1px; top: 1.5px; width: 7px; height: 7px; border-radius: 50%;
+                       background: var(--fl-bg); box-shadow: inset 0 0 0 1.25px var(--fl-quiet); }
+        .dot.past::before { background: var(--fl-accent); box-shadow: none; }
+        .dot.now { color: var(--fl-text); font-weight: 500; }
+        .dot.now::before { left: 0; top: 0; width: 10px; height: 10px; background: var(--fl-accent); box-shadow: 0 0 0 3px var(--fl-bg); }
+        .dot:hover { color: var(--fl-text); }
+        .dot:hover:not(.now):not(.past)::before { box-shadow: inset 0 0 0 1.25px var(--fl-muted); }
+        .dot span { border-radius: 3px; }
+        .dot:focus-visible span { outline: 2px solid var(--fl-accent); outline-offset: 1px; }
+        .dot .num { display: none; font-variant-numeric: tabular-nums; }
+        .numbered .dot .title { display: none; }
+        .numbered .dot .num { display: inline; }
+
+        .cap { flex: 1; min-height: 42px; display: flex; gap: 16px; align-items: flex-start; margin-top: 10px; }
+        .cap-box { position: relative; flex: 1; align-self: stretch; }
+        .cap-copy { position: absolute; top: 0; left: 0; right: 0; font-size: 14px; line-height: 21px; color: var(--fl-text); }
         .cap-copy[aria-hidden] { pointer-events: none; user-select: none; }
-        .cap-title { font-size: 14px; line-height: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .cap-text { margin-top: 2px; font-size: 13px; line-height: 18px; color: var(--fl-muted);
-                    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-        .controls { display: flex; align-items: center; justify-content: center; gap: 8px; height: 34px; }
-        .controls button { all: unset; cursor: pointer; }
-        .controls .nav { width: 24px; height: 24px; border-radius: 5px; display: grid; place-items: center; color: var(--fl-muted);
-                         opacity: 0; transition: opacity .18s ease, background .12s ease; }
-        .controls .nav svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-        .controls .nav.play svg { fill: currentColor; stroke: none; }
-        .controls .nav:hover { background: var(--fl-soft); color: var(--fl-text); }
-        .controls .nav[disabled] { visibility: hidden; }
-        .fig:hover .controls .nav, .fig:focus-within .controls .nav { opacity: 1; }
-        .dots { display: flex; gap: 5px; align-items: center; }
-        .controls .dot { width: 6px; height: 6px; border-radius: 3px; background: var(--fl-node-border); transition: width .16s ease, background .16s ease; }
-        .controls .dot.on { width: 16px; background: var(--fl-accent); }
-        .static .cap, .static .controls { display: none; }
+        .cap-title { font-weight: 600; margin-right: .5em; }
+        .cap-title:empty { margin: 0; }
+        .fig:not(.numbered) .cap-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+        .controls { flex: none; display: flex; gap: 4px; margin-top: -1.5px; }
+        .controls button { all: unset; box-sizing: border-box; width: 24px; height: 24px; border-radius: 5px; display: grid; place-items: center;
+                           color: var(--fl-muted); cursor: pointer; transition: background .12s ease, color .12s ease; }
+        .controls button:hover { background: var(--fl-soft); color: var(--fl-text); }
+        .controls button:focus-visible { outline: 2px solid var(--fl-accent); outline-offset: -2px; }
+        .controls button[disabled] { opacity: .35; cursor: default; background: none; color: var(--fl-muted); }
+        .controls svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+        .controls .play svg { fill: currentColor; stroke: none; }
+        @media (prefers-reduced-motion: reduce) { .fill, .controls button { transition: none; } }
         """#
 
     /// Draws a persistent scene and animates its changes as the player moves between steps.
@@ -266,15 +293,16 @@ public enum DiagramTemplate {
           stage.style.maxWidth = S.w + 'px';
           if (!S.stepped) fig.classList.add('static');
           const layer = () => stage.appendChild(el('g', {}));
-          const gGroups = layer(), gEdges = layer(), gLabels = layer(), gNodes = layer(), gTokens = layer();
+          // A live arrow is drawn again in its own layer, so it paints over resting arrows it crosses.
+          const gGroups = layer(), gEdges = layer(), gLift = layer(), gLabels = layer(), gNodes = layer(), gTokens = layer();
 
           const groups = S.groups.map(g => {
             const e = gGroups.appendChild(el('g', { class: 'group' }));
-            if (g.w) e.append(el('rect', { x: g.x, y: g.y, width: g.w, height: g.h, rx: 12 }), el('text', { x: g.x + 14, y: g.y + 20 }, g.title));
+            if (g.w) e.append(el('rect', { x: g.x, y: g.y, width: g.w, height: g.h, rx: 8 }), el('text', { x: g.x + 14, y: g.y + 20 }, g.title));
             return e;
           });
-          const edges = S.edges.map(d => {
-            const e = gEdges.appendChild(el('g', { class: 'edge ' + (d.solid ? 'solid' : 'dashed') }));
+          const edges = S.edges.map((d, k) => {
+            const e = gEdges.appendChild(el('g', { class: 'edge ' + (d.solid ? 'solid' : 'dashed'), id: 'edge-' + k }));
             const direction = (side, linePath, headPaths) => {
               const group = e.appendChild(el('g', { class: 'direction ' + side }));
               const line = group.appendChild(el('path', { class: 'line', d: linePath }));
@@ -286,25 +314,36 @@ public enum DiagramTemplate {
             direction('both', d.lineBoth, [d.headHi, d.headLo]);
             direction('none', d.lineNone, []);
             const label = gLabels.appendChild(el('text', { class: 'elabel' + (d.inGroup ? ' in-group' : ''), x: d.lx, y: d.ly, dy: '.35em', 'text-anchor': d.anchor }));
-            return { e, hi, lo, label };
+            return { e, hi, lo, label, lift: null };
           });
           const nodes = S.nodes.map(d => {
             const e = gNodes.appendChild(el('g', { class: 'node', transform: 'translate(' + d.x + ',' + d.y + ')' }));
             const inner = e.appendChild(el('g', { class: 'inner' }));
             const ring = el('path', { class: 'ring', d: d.d });
             const label = el('text', { class: 'label', 'text-anchor': 'middle', dy: '.35em', y: d.sink });
-            const tag = el('text', { class: 'tag', 'text-anchor': 'middle', dy: '.35em', y: d.sink + 11 });
+            const tag = el('text', { class: 'tag', 'text-anchor': 'middle', dy: '.35em', y: d.sink + 10 });
             const shape = el('path', { class: 'shape', d: d.d });
             inner.append(shape, ring, label, tag);
             return { e, inner, shape, ring, label, tag, x: d.x, y: d.y };
           });
-          const dots = S.steps.map((_, i) => {
-            const dot = $('dots').appendChild(document.createElement('button'));
+          const stations = $('dots'), fill = $('fill');
+          const dots = S.steps.map((step, i) => {
+            const dot = stations.appendChild(document.createElement('button'));
             dot.className = 'dot';
-            dot.setAttribute('aria-label', 'Step ' + (i + 1));
+            dot.setAttribute('aria-label', 'Step ' + (i + 1) + (step.title ? ': ' + step.title : ''));
+            for (const [name, text] of [['title', step.title], ['num', String(i + 1)]]) {
+              const span = dot.appendChild(document.createElement('span'));
+              span.className = name;
+              span.textContent = text;
+            }
             dot.onclick = () => seek(i);
             return dot;
           });
+          // Titles under the stations when every one fits its column, numbers otherwise. FlowScene decides the
+          // same way when it reserves the caption's height, from the same width.
+          const fitTitles = () => fig.classList.toggle('numbered', S.stepped && stations.clientWidth / S.steps.length - 8 < S.titleWidth);
+          addEventListener('resize', fitTitles);
+          fitTitles();
 
           let index = 0, activeTokens = null, timer = null, captionMotion, transitionDuration = 0;
           const textMotions = new WeakMap();
@@ -362,6 +401,8 @@ public enum DiagramTemplate {
           function setLive(edge, on) {
             edge.e.classList.toggle('live', on);
             edge.label.classList.toggle('live', on);
+            if (on && !edge.lift) edge.lift = gLift.appendChild(el('use', { href: '#' + edge.e.id }));
+            if (!on && edge.lift) { edge.lift.remove(); edge.lift = null; }
           }
 
           // The node whose outline is nearest a point: the sender, for the point where a message leaves.
@@ -381,7 +422,8 @@ public enum DiagramTemplate {
             if (state.tone) n.e.dataset.tone = state.tone; else delete n.e.dataset.tone;
             updateText(n.label, state.label, animate, direction * 4);
             updateText(n.tag, state.tag, animate, direction * 5);
-            n.label.style.transform = state.tag ? 'translateY(-10px)' : '';
+            n.label.style.transform = state.tag ? 'translateY(-8px)' : '';
+            n.e.classList.toggle('active', state.active);
             if (animate && highlight && changed && state.on && !state.dim) pulse(n.ring, M.changeOpacity);
           }
 
@@ -391,6 +433,7 @@ public enum DiagramTemplate {
             const step = S.steps[index];
             transitionDuration = animate ? M.text : 0;
             updateCaption(step, animate, direction);
+            stage.setAttribute('aria-label', [step.title, step.caption].filter(Boolean).join('. '));
             if (activeTokens) {
               // Invalidating the group also cancels pending arrivals, so a rapid seek cannot
               // apply an old step's labels or status to the new picture.
@@ -406,12 +449,18 @@ public enum DiagramTemplate {
             step.groups.forEach((s, k) => { groups[k].classList.toggle('off', !s.on); groups[k].classList.toggle('dim', s.dim); });
             const receivers = new Set(animate ? step.sends.map(send => send.to) : []);
             const carriers = new Set(animate ? step.sends.map(send => send.edge) : []);
+            // A sender lights at once; a receiver when its message lands.
+            const senders = new Set(step.sends.map(send => {
+              const path = send.forward ? edges[send.edge].hi : edges[send.edge].lo;
+              return nodes.indexOf(nodeAt(path.getPointAtLength(send.forward ? 0 : path.getTotalLength())));
+            }));
             step.nodes.forEach((s, k) => {
               const n = nodes[k];
               n.e.classList.toggle('off', !s.on);
               n.e.classList.toggle('dim', s.dim);
               // Reveal the receiving node's result when its last message arrives.
               if (!receivers.has(k)) updateNode(n, s, animate, direction, true);
+              else if (senders.has(k)) n.e.classList.toggle('active', s.active);
             });
             step.edges.forEach((s, k) => {
               const e = edges[k];
@@ -427,7 +476,13 @@ public enum DiagramTemplate {
               setLive(e, s.live && !carriers.has(k));
               updateText(e.label, s.label, animate, direction * 4);
             });
-            dots.forEach((dot, k) => dot.classList.toggle('on', k === index));
+            dots.forEach((dot, k) => {
+              dot.classList.toggle('past', k < index);
+              dot.classList.toggle('now', k === index);
+              dot.classList.toggle('on', k === index);
+              if (k === index) dot.setAttribute('aria-current', 'step'); else dot.removeAttribute('aria-current');
+            });
+            fill.style.width = (S.steps.length ? index / S.steps.length * 100 : 0) + '%';
             $('prev').disabled = index === 0;
             $('next').disabled = index === S.steps.length - 1;
             if (animate && step.sends.length) {
