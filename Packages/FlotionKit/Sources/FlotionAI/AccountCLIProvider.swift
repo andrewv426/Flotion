@@ -41,7 +41,7 @@ public struct AccountCLIProvider: AIProvider {
         self.init(cli, executable: Self.locate(cli), directory: directory)
     }
 
-    init(_ cli: CLI, executable: URL?, directory: URL) {
+    public init(_ cli: CLI, executable: URL?, directory: URL) {
         self.cli = cli
         self.executable = executable
         self.directory = directory.appendingPathComponent(cli.rawValue, isDirectory: true)
@@ -57,36 +57,44 @@ public struct AccountCLIProvider: AIProvider {
 
     var label: String { cli == .codex ? "ChatGPT" : "Antigravity" }
 
-    public func status() async -> AIProviderStatus {
+    public func probeStatus() async -> AIProviderStatus? {
+        await probeStatus(timeout: .seconds(15))
+    }
+
+    public func probeStatus(timeout: Duration) async -> AIProviderStatus? {
         guard let executable else { return .notInstalled }
         if cli == .agy {
-            do {
-                try prepareDirectory()
-                return await AntigravitySession.inspect(command(executable, AntigravitySession.arguments)).status
-            } catch {
-                return .notInstalled
-            }
+            return await inspect(timeout: timeout).status
         }
-        return await Task.detached {
-            let process = Process()
-            let output = Pipe()
-            process.executableURL = executable
-            process.arguments = ["login", "status"]
-            process.environment = AICommand.loginEnvironment(executable: executable)
-            process.currentDirectoryURL = FileManager.default.temporaryDirectory
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = output
-            process.standardError = output
-            do {
-                try process.run()
-                let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                process.waitUntilExit()
-                let signedIn = process.terminationStatus == 0 && text.split(whereSeparator: \.isNewline).contains("Logged in using ChatGPT")
-                return signedIn ? AIProviderStatus.ready(plan: nil) : .signedOut
-            } catch {
-                return .notInstalled
+        let result = await ProcessProbe.run(
+            executable: executable,
+            arguments: ["login", "status"],
+            directory: FileManager.default.temporaryDirectory,
+            environment: AICommand.loginEnvironment(executable: executable),
+            includeStandardError: true,
+            timeout: timeout
+        )
+        switch result {
+        case .exited(let status, let data):
+            let text = String(decoding: data, as: UTF8.self)
+            let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            if status == 0 && lines.contains("Logged in using ChatGPT") {
+                return .ready(plan: nil)
             }
-        }.value
+            let lower = text.lowercased()
+            if ["not logged in", "logged in using an api key", "logged out"].contains(where: lower.contains) {
+                return .signedOut
+            }
+            return nil
+        case .launchFailed(let executableMissing):
+            return executableMissing ? .notInstalled : nil
+        case .timedOutOrCancelled:
+            return nil
+        }
+    }
+
+    public func status() async -> AIProviderStatus {
+        await probeStatus() ?? .signedOut
     }
 
     public func signInCommand() throws -> AICommand? {
