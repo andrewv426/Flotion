@@ -101,7 +101,6 @@ public struct FlowScene: Codable, Sendable, Equatable {
 
     public init(diagram: FlowDiagram, layout: FlowLayout? = nil) {
         let layout = layout ?? FlowLayout.compute(diagram)
-        let H = layout.horizontal
         x = layout.bounds.x; y = layout.bounds.y; w = layout.bounds.w; h = layout.bounds.h
         stepped = !diagram.steps.isEmpty
         nodes = zip(diagram.nodes, layout.nodes).map { node, box in
@@ -109,11 +108,11 @@ public struct FlowScene: Codable, Sendable, Equatable {
                  sink: node.shape == .database ? FlowMetrics.databaseRy / 2 : 0)
         }
         edges = zip(diagram.edges, layout.edges).map { edge, path in
-            Edge(lineHi: Self.line(path.points, horizontal: H, trimStart: false, trimEnd: true),
-                 lineLo: Self.line(path.points, horizontal: H, trimStart: true, trimEnd: false),
-                 lineBoth: Self.line(path.points, horizontal: H, trimStart: true, trimEnd: true),
-                 lineNone: Self.line(path.points, horizontal: H, trimStart: false, trimEnd: false),
-                 headHi: Self.head(path.points, horizontal: H, atEnd: true), headLo: Self.head(path.points, horizontal: H, atEnd: false),
+            Edge(lineHi: Self.line(path.points, trimStart: false, trimEnd: true),
+                 lineLo: Self.line(path.points, trimStart: true, trimEnd: false),
+                 lineBoth: Self.line(path.points, trimStart: true, trimEnd: true),
+                 lineNone: Self.line(path.points, trimStart: false, trimEnd: false),
+                 headHi: Self.head(path.points, atEnd: true), headLo: Self.head(path.points, atEnd: false),
                  lx: path.label.x, ly: path.label.y, anchor: path.labelAnchor.rawValue,
                  solid: !edge.dashed, inGroup: path.insideGroup)
         }
@@ -152,39 +151,34 @@ public struct FlowScene: Codable, Sendable, Equatable {
         return r == r.rounded() ? String(Int(r)) : String(r)
     }
 
-    /// The edge as a run of smooth curves through its waypoints. Each end carrying an arrowhead stops short of it.
-    static func line(_ points: [FlowPoint], horizontal: Bool, trimStart: Bool, trimEnd: Bool) -> String {
+    /// The route as straight runs with rounded corners. Each end carrying an arrowhead stops short of it.
+    static func line(_ points: [FlowPoint], trimStart: Bool, trimEnd: Bool) -> String {
+        func toward(_ a: FlowPoint, _ b: FlowPoint, _ d: Double) -> FlowPoint {
+            let length = distance(a, b)
+            return length > 0 ? FlowPoint(x: a.x + (b.x - a.x) / length * d, y: a.y + (b.y - a.y) / length * d) : a
+        }
         var p = points
         let cut = FlowMetrics.tipGap + FlowMetrics.headLength - 1.5
-        if trimEnd {
-            if horizontal { p[p.count - 1].x -= cut } else { p[p.count - 1].y -= cut }
+        if trimEnd { p[p.count - 1] = toward(p[p.count - 1], p[p.count - 2], cut) }
+        if trimStart { p[0] = toward(p[0], p[1], cut) }
+        func xy(_ q: FlowPoint) -> String { "\(n(q.x)),\(n(q.y))" }
+        var d = "M" + xy(p[0])
+        for i in p.indices.dropFirst().dropLast() {
+            let r = min(FlowMetrics.cornerRadius, distance(p[i - 1], p[i]) / 2, distance(p[i], p[i + 1]) / 2)
+            d += "L" + xy(toward(p[i], p[i - 1], r)) + "Q" + xy(p[i]) + " " + xy(toward(p[i], p[i + 1], r))
         }
-        if trimStart {
-            if horizontal { p[0].x += cut } else { p[0].y += cut }
-        }
-        var d = "M\(n(p[0].x)),\(n(p[0].y))"
-        for (a, b) in zip(p, p.dropFirst()) {
-            if horizontal {
-                let mx = n((a.x + b.x) / 2)
-                d += "C\(mx),\(n(a.y)) \(mx),\(n(b.y)) \(n(b.x)),\(n(b.y))"
-            } else {
-                let my = n((a.y + b.y) / 2)
-                d += "C\(n(a.x)),\(my) \(n(b.x)),\(my) \(n(b.x)),\(n(b.y))"
-            }
-        }
-        return d
+        return d + "L" + xy(p[p.count - 1])
     }
 
-    /// A small solid triangle whose tip stops just short of the node outline.
-    static func head(_ points: [FlowPoint], horizontal: Bool, atEnd: Bool) -> String {
-        let q = atEnd ? points[points.count - 1] : points[0]
-        let s: Double = atEnd ? 1 : -1, half = FlowMetrics.headHalf
-        if horizontal {
-            let tip = q.x - s * FlowMetrics.tipGap, base = tip - s * FlowMetrics.headLength
-            return "M\(n(tip)),\(n(q.y))L\(n(base)),\(n(q.y - half))L\(n(base)),\(n(q.y + half))Z"
-        }
-        let tip = q.y - s * FlowMetrics.tipGap, base = tip - s * FlowMetrics.headLength
-        return "M\(n(q.x)),\(n(tip))L\(n(q.x - half)),\(n(base))L\(n(q.x + half)),\(n(base))Z"
+    private static func distance(_ a: FlowPoint, _ b: FlowPoint) -> Double { ((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)).squareRoot() }
+
+    /// A small solid triangle along the end run, its tip just short of the node outline.
+    static func head(_ points: [FlowPoint], atEnd: Bool) -> String {
+        let q = atEnd ? points[points.count - 1] : points[0], from = atEnd ? points[points.count - 2] : points[1]
+        let length = max(distance(from, q), 0.001), ux = (q.x - from.x) / length, uy = (q.y - from.y) / length
+        let tip = FlowPoint(x: q.x - ux * FlowMetrics.tipGap, y: q.y - uy * FlowMetrics.tipGap)
+        let base = FlowPoint(x: tip.x - ux * FlowMetrics.headLength, y: tip.y - uy * FlowMetrics.headLength), half = FlowMetrics.headHalf
+        return "M\(n(tip.x)),\(n(tip.y))L\(n(base.x - uy * half)),\(n(base.y + ux * half))L\(n(base.x + uy * half)),\(n(base.y - ux * half))Z"
     }
 
     static func outline(_ shape: FlowShape, w: Double, h: Double) -> String {
@@ -195,7 +189,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
                 + "V\(n(y + r))A\(n(r)),\(n(r)) 0 0 1 \(n(x + r)),\(n(y))Z"
         }
         switch shape {
-        case .box: return roundRect(8)
+        case .box: return roundRect(FlowMetrics.boxRadius)
         case .pill: return roundRect(h / 2)
         case .circle:
             let r = n(w / 2)
