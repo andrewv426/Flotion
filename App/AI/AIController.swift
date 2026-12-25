@@ -169,6 +169,8 @@ final class AIController {
             if !loadingModelCatalogs.isEmpty {
                 loadingModelCatalogs.removeAll()
             }
+            //the UI shows Checking… until the new probe fails again
+            if !failedStatusChecks.isEmpty { failedStatusChecks.removeAll() }
         }
 
         while let current = inFlightRefresh {

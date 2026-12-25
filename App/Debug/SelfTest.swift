@@ -1005,6 +1005,28 @@ enum SelfTest {
             await mixedController.refreshStatus(force: false)
             check(timingOut.calls == 2 && mixedController.failedStatusChecks == [.openAI],
                   "a refresh where one provider times out does not engage the cooldown, even when another is not installed")
+
+            let recovering = ControllableProbeProvider { call in
+                if call == 1 { return nil }
+                try? await Task.sleep(for: .milliseconds(600))
+                return call == 2 ? .ready(plan: nil) : nil
+            }
+            let retryController = AIController(workspace: workspace, injectedProviders: [
+                .claude: recovering, .openAI: installed, .antigravity: installed,
+            ])
+            await retryController.refreshStatus(force: false)
+            let coldFailure = retryController.failedStatusChecks == [.claude]
+            let retry = Task { await retryController.refreshStatus(force: true) }
+            await waitFor(1) { recovering.calls >= 2 }
+            check(coldFailure && recovering.calls == 2 && retryController.failedStatusChecks.isEmpty
+                  && retryController.statuses[.claude] == nil,
+                  "Check again after a cold failure shows Checking while the probe runs")
+            await retry.value
+            check(retryController.statuses[.claude] == .ready(plan: nil) && retryController.failedStatusChecks.isEmpty,
+                  "a successful retry records the status")
+            await retryController.refreshStatus(force: true)
+            check(retryController.failedStatusChecks == [.claude],
+                  "Couldn't check returns when a forced retry fails again")
         }
 
         if TestHost.focusTakenCount > 0 {
