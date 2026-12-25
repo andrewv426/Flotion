@@ -174,10 +174,14 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         let width = column.width - (x - column.x)
         let captionY = Self.top
         numberLabel.sizeToFit()
-        // Labels draw their text 2 pt in from their frames.
+        titleLabel.sizeToFit()
+        // Labels draw their text 2 pt in from their frames. The two fonts differ, so the title is placed by
+        // its baseline, on the number's.
         numberLabel.frame.origin = NSPoint(x: x - 2, y: captionY)
+        let baseline = captionY + numberLabel.firstBaselineOffsetFromTop
         let titleX = numberLabel.frame.maxX + 3
-        titleLabel.frame = NSRect(x: titleX, y: captionY + 0.5, width: max(0, x + width - titleX), height: numberLabel.frame.height)
+        titleLabel.frame = NSRect(x: titleX, y: baseline - titleLabel.firstBaselineOffsetFromTop,
+                                  width: max(0, x + width - titleX), height: titleLabel.frame.height)
         frameView.frame = NSRect(x: x, y: Self.top + Self.caption, width: width, height: bounds.height - Self.top - Self.caption - Self.bottom)
         selectionView.frame = NSRect(x: x, y: captionY, width: width, height: frameView.frame.maxY - captionY)
             .insetBy(dx: -Self.selectionOutset.width, dy: -Self.selectionOutset.height)
