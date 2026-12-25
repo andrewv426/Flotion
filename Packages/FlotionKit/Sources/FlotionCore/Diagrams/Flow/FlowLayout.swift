@@ -47,6 +47,8 @@ public struct FlowLayout: Sendable, Equatable {
         /// The node shows a status tag in at least one step, so it is tall enough for two lines.
         public var tagged: Bool
     }
+    public enum LabelAnchor: String, Sendable, Equatable { case start, middle, end }
+
     public struct Edge: Sendable, Equatable {
         /// Waypoints from the end nearer the start of the flow to the end further along it. The first and
         /// last sit on the node outlines.
@@ -54,8 +56,8 @@ public struct FlowLayout: Sendable, Equatable {
         /// The edge closes a loop, so it was laid out against its declared direction: `points` runs from `to` to `from`.
         public var flipped: Bool
         public var label: FlowPoint
-        /// The label starts at `label` (beside a vertical line) instead of being centred on it.
-        public var labelStartsAtPoint: Bool
+        /// How the SVG text anchors horizontally relative to `label`.
+        public var labelAnchor: LabelAnchor
         public var labelWidth: Double
         /// Both ends are in the same group, so the label sits on the group's fill, not the page.
         public var insideGroup: Bool
@@ -340,28 +342,92 @@ public struct FlowLayout: Sendable, Equatable {
         var x0 = Double.infinity, y0 = Double.infinity, x1 = -Double.infinity, y1 = -Double.infinity
         func grow(_ ax: Double, _ ay: Double, _ bx: Double, _ by: Double) { x0 = min(x0, ax); y0 = min(y0, ay); x1 = max(x1, bx); y1 = max(y1, by) }
 
-        var edges: [Edge] = []
-        for (ei, chain) in chains.enumerated() {
-            let points = chain.enumerated().map { k, ix -> FlowPoint in
+        // precompute points and midpoints so parallel edges can be ordered across the flow
+        var edgePoints: [[FlowPoint]] = chains.enumerated().map { ei, chain in
+            chain.enumerated().map { k, ix -> FlowPoint in
                 let item = items[ix]
                 if k == 0 { return point(item.r + reach(ix, portOut[ei]), item.c + portOut[ei]) }
                 if k == chain.count - 1 { return point(item.r - reach(ix, portIn[ei]), item.c + portIn[ei]) }
                 return point(item.r, item.c)
             }
+        }
+        var edgeMids: [FlowPoint] = edgePoints.enumerated().map { ei, points in
             let a = points[labelSegment[ei]], b = points[labelSegment[ei] + 1]
-            let mid = FlowPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+            return FlowPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        }
+        struct NodePair: Hashable { let lo: Int, hi: Int }
+        var parallelGroups: [NodePair: [Int]] = [:]
+        for (ei, end) in ends.enumerated() {
+            parallelGroups[NodePair(lo: min(end.u, end.v), hi: max(end.u, end.v)), default: []].append(ei)
+        }
+        var parallelSide = [Int](repeating: 0, count: chains.count)
+        for (_, group) in parallelGroups where group.count > 1 {
+            let ordered = group.sorted { a, b in
+                let ca = H ? edgeMids[a].y : edgeMids[a].x
+                let cb = H ? edgeMids[b].y : edgeMids[b].x
+                return ca != cb ? ca < cb : a < b
+            }
+            for (rank, ei) in ordered.enumerated() {
+                if rank == 0 { parallelSide[ei] = -1 }
+                else if rank == ordered.count - 1 { parallelSide[ei] = 1 }
+            }
+            // a vertical flow puts all three labels on one row, so the outer lines step out beside the middle
+            // label for its full height (10 above and below, like the label bounds)
+            guard !H, ordered.count == 3 else { continue }
+            let middle = edgeMids[ordered[1]], clear = labelWidth[ordered[1]] / 2 + 8
+            for ei in [ordered[0], ordered[2]] {
+                let side = Double(parallelSide[ei]), x = tenth(middle.x + side * clear)
+                guard side * (x - edgeMids[ei].x) > 0 else { continue }
+                edgeMids[ei] = FlowPoint(x: x, y: middle.y)
+                edgePoints[ei].insert(contentsOf: [FlowPoint(x: x, y: middle.y - 10), FlowPoint(x: x, y: middle.y + 10)], at: labelSegment[ei] + 1)
+            }
+        }
+
+        var edges: [Edge] = []
+        for (ei, points) in edgePoints.enumerated() {
+            let a = points[labelSegment[ei]], b = points[labelSegment[ei] + 1]
+            let mid = edgeMids[ei]
             let straight = H ? abs(a.y - b.y) < 3 : abs(a.x - b.x) < 3
-            // Beside a straight edge, on top of a bent one (where a halo knocks the line out behind the text).
+            let pairKey = NodePair(lo: min(ends[ei].u, ends[ei].v), hi: max(ends[ei].u, ends[ei].v))
+            let isParallel = (parallelGroups[pairKey]?.count ?? 0) > 1
+            // beside a straight edge, on top of a bent one where the halo knocks the line out;
+            // parallel edges push outer labels outward so they clear each other and the adjacent line
             let lift = M.edgeLabelSize * 0.8
-            let label = !straight ? mid : H ? FlowPoint(x: mid.x, y: mid.y - lift) : FlowPoint(x: mid.x + lift, y: mid.y)
-            let startsAtPoint = straight && !H
+            let label: FlowPoint
+            let labelAnchor: LabelAnchor
+            if isParallel {
+                let side = parallelSide[ei]
+                if side == 0 {
+                    label = mid
+                    labelAnchor = .middle
+                } else if H {
+                    label = FlowPoint(x: mid.x, y: mid.y + Double(side) * lift)
+                    labelAnchor = .middle
+                } else {
+                    label = FlowPoint(x: mid.x + Double(side) * lift, y: mid.y)
+                    labelAnchor = side > 0 ? .start : .end
+                }
+            } else if !straight {
+                label = mid
+                labelAnchor = .middle
+            } else if H {
+                label = FlowPoint(x: mid.x, y: mid.y - lift)
+                labelAnchor = .middle
+            } else {
+                label = FlowPoint(x: mid.x + lift, y: mid.y)
+                labelAnchor = .start
+            }
             let from = diagram.nodes[ends[ei].u].group
-            edges.append(Edge(points: points, flipped: flipped[ei], label: label, labelStartsAtPoint: startsAtPoint,
+            edges.append(Edge(points: points, flipped: flipped[ei], label: label, labelAnchor: labelAnchor,
                               labelWidth: labelWidth[ei], insideGroup: from != nil && from == diagram.nodes[ends[ei].v].group))
             for p in points { grow(p.x, p.y, p.x, p.y) }
             if labelWidth[ei] > 0 {
-                let left = startsAtPoint ? label.x : label.x - labelWidth[ei] / 2
-                grow(left, label.y - 9, left + labelWidth[ei], label.y + 9)
+                let left = switch labelAnchor {
+                case .start: label.x
+                case .middle: label.x - labelWidth[ei] / 2
+                case .end: label.x - labelWidth[ei]
+                }
+                grow(left, label.y - 10, left + labelWidth[ei], label.y + 10)
             }
         }
         for node in nodes { grow(node.x - node.w / 2, node.y - node.h / 2, node.x + node.w / 2, node.y + node.h / 2) }

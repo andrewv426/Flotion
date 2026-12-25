@@ -72,9 +72,10 @@ step "Respond": The API returns the feed to the browser.
   mark browser: good
 ```
 
-- `flow right` and `flow down` set the layout direction. Declare each node before referencing its ID in an arrow or step.
+- `flow right` and `flow down` set the layout direction. Declare each node before referencing its ID in an edge or step.
+- Edges connect nodes with `->` and can be chained (`a -> b -> c`). Add `{type: backward}` (keeps the left node earlier in layout), `{type: bidirectional}`, or `{type: undirected}`, in one block with any style: `{type: backward, style: dashed}`.
 - `group` draws a boundary around related nodes. `step "Title": caption` adds a frame to the player and starts that step’s list of changes.
-- `send` animates a message along an existing arrow in either direction, and `focus` dims the surrounding nodes for that step. Multiple `send` lines in one step travel concurrently (at most one per edge); put sequential hops in separate steps. Changes made with `tag`, `mark`, `set`, `hide`, and `show` carry forward.
+- `send` always uses `->` to animate a message along any declared edge in either direction (temporarily pointing the arrowhead that way), and `focus` dims the surrounding nodes for that step. Multiple `send` lines in one step travel concurrently (at most one per edge); put sequential hops in separate steps. `show` and `hide` take `a -> b` (an edge pointing that way, else a symmetric one, else one pointing back) or `a -> b {type: ...}` for one specific edge. Changes made with `tag`, `mark`, `set`, `hide`, and `show` carry forward.
 
 To try an example, open the assistant with ⌘J and ask it to insert a diagram in the current page using the pasted Flow source. From an MCP client, call `create_diagram` with `page_id`, `title`, and the Flow text as `source`.
 

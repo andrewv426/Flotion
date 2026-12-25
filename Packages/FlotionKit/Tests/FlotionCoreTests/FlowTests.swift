@@ -157,6 +157,294 @@ private let growth = """
         #expect(FlowIssue.report(issues).contains("line 2: unknown node `b`"))
     }
 
+    @Test func parsesAllFourEdgeTypesChainsAndStyles() {
+        let (d, issues) = FlowParser.parse("""
+            a: A
+            b: B
+            c: C
+            client: Client
+            api: API
+            db: DB
+            n1: N1
+            n2: N2
+            n3: N3
+            web-app: Web
+            api-gw: Gateway
+
+            a -> b: fwd {type: forward}
+            b -> c: synced {type: backward, style: dashed}
+            client -> api -> db: rpc {type: bidirectional, style: solid}
+            n1 -> n2 -> n3: link {type: undirected}
+            web-app->api-gw {type: bidirectional}
+            """)
+        #expect(issues.isEmpty, "\(issues)")
+        #expect(d.edges.map { "\($0.from) \($0.kind.rawValue) \($0.to)" } == [
+            "a forward b",
+            "b backward c",
+            "client bidirectional api",
+            "api bidirectional db",
+            "n1 undirected n2",
+            "n2 undirected n3",
+            "web-app bidirectional api-gw",
+        ])
+        #expect(d.edges[0].label == "fwd" && !d.edges[0].dashed)
+        #expect(d.edges[1].label == "synced" && d.edges[1].dashed)
+        #expect(d.edges[2].label == "rpc" && !d.edges[2].dashed)
+        #expect(d.edges[3].label == "rpc" && !d.edges[3].dashed)
+        #expect(d.edges[4].label == "link" && d.edges[5].label == "link")
+        #expect(d.edges[6].label.isEmpty && !d.edges[6].dashed)
+    }
+
+    @Test func doubleHyphenNodeIDsParseUnambiguously() {
+        let (d, issues) = FlowParser.parse("""
+            foo--bar: Service A
+            other: Service B
+            foo--bar -> other: call
+            step "Use"
+              send foo--bar -> other: ping
+              hide foo--bar -> other
+              show foo--bar -> other
+              hide foo--bar
+            """)
+        #expect(issues.isEmpty, "\(issues)")
+        #expect(d.nodes.map(\.id) == ["foo--bar", "other"])
+        #expect(d.nodes[0].label == "Service A")
+        #expect(d.edges.count == 1 && d.edges[0].from == "foo--bar" && d.edges[0].to == "other")
+        #expect(d.steps[0].ops == [
+            .send(edge: 0, against: false, label: "ping", to: "other"),
+            .hide([.edge(0)]),
+            .show([.edge(0)]),
+            .hide([.node("foo--bar")]),
+        ])
+    }
+
+    @Test func showAndHideMatchDirectionSymmetricAndExplicitType() {
+        let (d, issues) = FlowParser.parse("""
+            a: A
+            b: B
+            c: C
+            d: D
+            a -> b
+            a -> b {type: backward}
+            a -> b {type: bidirectional}
+            c -> d {type: undirected}
+            step "Plain"
+              hide a -> b, b -> a, d -> c
+            step "Explicit"
+              show a -> b {type: forward}, a -> b {type: backward}, b -> a {type: bidirectional}, c -> d {type: undirected}
+            """)
+        #expect(issues.isEmpty, "\(issues)")
+        #expect(d.steps[0].ops == [.hide([.edge(0), .edge(1), .edge(3)])])
+        #expect(d.steps[1].ops == [.show([.edge(0), .edge(1), .edge(2), .edge(3)])])
+
+        // plain `a -> b` falls back to a symmetric edge when no directed edge points a -> b
+        let (sym, symIssues) = FlowParser.parse("""
+            a: A
+            b: B
+            a -> b {type: bidirectional}
+            step "Toggle"
+              hide b -> a
+              show a -> b
+            """)
+        #expect(symIssues.isEmpty, "\(symIssues)")
+        #expect(sym.steps[0].ops == [.hide([.edge(0)]), .show([.edge(0)])])
+
+        // `a -> b {type: backward}` also matches an edge originally declared as `b -> a`
+        let (rev, revIssues) = FlowParser.parse("""
+            a: A
+            b: B
+            b -> a
+            step "Hide"
+              hide a -> b {type: backward}
+            """)
+        #expect(revIssues.isEmpty, "\(revIssues)")
+        #expect(rev.steps[0].ops == [.hide([.edge(0)])])
+
+        // typed targets with the wrong direction/type, unknown edge target attributes, legacy operators, or edges passed to node-only verbs fail
+        let bad = FlowParser.parse("""
+            a: A
+            b: B
+            a -> b
+            step "Bad"
+              hide b -> a {type: forward}
+              hide a -> b {type: backward}
+              hide a -> b {type: undirected}
+              hide a -> b {style: dashed}
+              hide a <- b
+              focus a -> b
+            """).issues
+        #expect(bad.map(\.line) == [5, 6, 7, 8, 9, 10], "\(bad)")
+        #expect(bad[3].message.contains("edge targets take `type`"))
+        #expect(bad[4].message.contains("{type: backward}"))
+        #expect(bad[5].message.contains("not edges"))
+    }
+
+    @Test func plainShowAndHideStillMatchAReversedEdgeFromSavedNotes() {
+        // saved notes from before edge types wrote `hide b -> a` for a declared `a -> b`
+        let (old, oldIssues) = FlowParser.parse("""
+            flow right
+            a: A
+            b: B
+            a -> b
+            step "S"
+              hide b -> a
+            step "T"
+              show b -> a
+            """)
+        #expect(oldIssues.isEmpty, "\(oldIssues)")
+        #expect(old.steps[0].ops == [.hide([.edge(0)])])
+        #expect(old.steps[1].ops == [.show([.edge(0)])])
+
+        // with both directions declared, each plain target picks the edge pointing that way
+        let (both, bothIssues) = FlowParser.parse("""
+            a: A
+            b: B
+            a -> b
+            a -> b {type: backward}
+            step "Hide"
+              hide a -> b
+              hide b -> a
+            """)
+        #expect(bothIssues.isEmpty, "\(bothIssues)")
+        #expect(both.steps[0].ops == [.hide([.edge(0)]), .hide([.edge(1)])])
+
+        // a typed target stays strict
+        let strict = FlowParser.parse("""
+            a: A
+            b: B
+            a -> b
+            step "Strict"
+              hide b -> a {type: forward}
+              hide a -> b {type: backward}
+            """).issues
+        #expect(strict.map(\.line) == [5, 6], "\(strict)")
+        #expect(strict[0].message.contains("no edge `b -> a {type: forward}`"))
+    }
+
+    @Test func sendResolvesNaturalThenSymmetricThenOppositeEdge() {
+        // both a -> b and a -> b {type: backward}: each send picks its natural direction
+        let (parallel, pIssues) = FlowParser.parse("""
+            a: A
+            b: B
+            a -> b
+            a -> b {type: backward}
+            step "Both ways"
+              send a -> b: req
+              send b -> a: res
+            """)
+        #expect(pIssues.isEmpty, "\(pIssues)")
+        #expect(parallel.steps[0].ops == [
+            .send(edge: 0, against: false, label: "req", to: "b"),
+            .send(edge: 1, against: true, label: "res", to: "a"),
+        ])
+
+        // forward + bidirectional: forward matches natural a -> b; b -> a prefers bidirectional over opposite a -> b
+        let (mixed, mIssues) = FlowParser.parse("""
+            a: A
+            b: B
+            a -> b
+            a -> b {type: bidirectional}
+            step "Preference"
+              send a -> b: forward
+              send b -> a: via-bi
+            """)
+        #expect(mIssues.isEmpty, "\(mIssues)")
+        #expect(mixed.steps[0].ops == [
+            .send(edge: 0, against: false, label: "forward", to: "b"),
+            .send(edge: 1, against: true, label: "via-bi", to: "a"),
+        ])
+
+        // single backward, bidirectional, and undirected edges all support sends in both directions (one send per edge per step)
+        let (kinds, kIssues) = FlowParser.parse("""
+            a: A
+            b: B
+            c: C
+            d: D
+            a -> b {type: backward}
+            b -> c {type: bidirectional}
+            c -> d {type: undirected}
+            step "First direction"
+              send b -> a: natural-bwd
+              send b -> c: forward-bi
+              send c -> d: forward-link
+            step "Opposite direction"
+              send a -> b: opposite-bwd
+              send c -> b: reverse-bi
+              send d -> c: reverse-link
+            """)
+        #expect(kIssues.isEmpty, "\(kIssues)")
+        #expect(kinds.steps[0].ops == [
+            .send(edge: 0, against: true, label: "natural-bwd", to: "a"),
+            .send(edge: 1, against: false, label: "forward-bi", to: "c"),
+            .send(edge: 2, against: false, label: "forward-link", to: "d"),
+        ])
+        #expect(kinds.steps[1].ops == [
+            .send(edge: 0, against: false, label: "opposite-bwd", to: "b"),
+            .send(edge: 1, against: true, label: "reverse-bi", to: "b"),
+            .send(edge: 2, against: true, label: "reverse-link", to: "c"),
+        ])
+    }
+
+    @Test(arguments: [
+        ("a: A\nb: B\na --> b", 3, "Edges are written `a -> b: label`"),
+        ("a: A\nb: B\na-->b", 3, "Edges are written `a -> b: label`"),
+        ("a: A\nb: B\na ==> b", 3, "Edges are written `a -> b: label`"),
+        ("a: A\nb: B\na -.-> b", 3, "Edges are written `a -> b: label`"),
+        ("a: A\nb: B\na <-- b", 3, "Edges are written `a -> b: label`"),
+        ("a: A\nb: B\na <--> b", 3, "Edges are written `a -> b: label`"),
+        ("a: A\nb: B\na --- b", 3, "Edges are written `a -> b: label`"),
+        ("a: A\nb: B\na <- b", 3, "Use `a -> b {type: backward}`"),
+        ("a: A\nb: B\na <-> b", 3, "Use `a -> b {type: bidirectional}`"),
+        ("a: A\nb: B\na -- b", 3, "Use `a -> b {type: undirected}`"),
+        ("a: A\nb: B\na -> b {type: back}", 3, "did you mean `backward`?"),
+        ("a: A\nb: B\na -> b {type: undirect}", 3, "did you mean `undirected`?"),
+        ("a: A\nb: B\na -> b {color: red}", 3, "edges take `type` or `style`, got `color`"),
+        ("a: A\na -> a {type: backward}", 2, "`a` cannot point at itself"),
+        ("a: A\na -> a {type: bidirectional}", 2, "`a` cannot point at itself"),
+        ("a: A\na -> a {type: undirected}", 2, "`a` cannot point at itself"),
+        ("a: A\nb: B\na -> b {type: bidirectional}\nb -> a {type: bidirectional}", 4, "a bidirectional edge between `b` and `a` is already declared on line 3"),
+        ("a: A\nb: B\na -> b {type: undirected}\nb -> a {type: undirected}", 4, "an undirected edge between `b` and `a` is already declared on line 3"),
+        ("a: A\nb: B\na -> b {type: bidirectional}\na -> b {type: undirected}", 4, "a symmetric (`bidirectional`) edge between `a` and `b` is already declared on line 3"),
+        ("a: A\nb: B\nb -> a\na -> b {type: backward}", 4, "an edge pointing from `b` to `a` is already declared on line 3"),
+        ("a: A\nb: B\na -> b {type: backward}\nb -> a", 4, "an edge pointing from `b` to `a` is already declared on line 3"),
+        ("a: A\nb: B\na -> b {type: backward}\na -> b {type: backward}", 4, "`a -> b {type: backward}` is already declared on line 3"),
+        ("a: A\nb: B\na -> b\nb -> a {type: backward}", 4, "an edge pointing from `a` to `b` is already declared on line 3"),
+        ("a: A\nb: B\na -> b {type: bidirectional}\nstep \"S\"\n  send a <-> b: nope", 5, "write `send a -> b: label`"),
+        ("a: A\nb: B\na -> b {type: backward}\nstep \"S\"\n  send a <- b: nope", 5, "write `send a -> b: label`"),
+        ("a: A\nb: B\na -> b {type: undirected}\nstep \"S\"\n  send a -- b: nope", 5, "write `send a -> b: label`"),
+    ] as [(String, Int, String)])
+    func rejectsInvalidEdgeArrowsSelfLoopsAndDuplicates(source: String, line: Int, message: String) {
+        let issues = FlowParser.parse(source).issues
+        #expect(issues.contains { $0.line == line && $0.message.contains(message) }, "\(issues)")
+    }
+
+    @Test func anInvalidTypeOnAParallelEdgeReportsOnlyTheType() {
+        let issues = FlowParser.parse("""
+            a: A
+            b: B
+            c: C
+            a -> b
+            a -> b {type: back}
+            b -> c {type: undirect}
+            step "Send"
+              send a -> b: one
+              send c -> b: two
+            """).issues
+        #expect(issues.map(\.line) == [5, 6], "\(issues)")
+        #expect(issues.first?.message.contains("did you mean `backward`?") == true, "\(issues)")
+        #expect(issues.last?.message.contains("did you mean `undirected`?") == true, "\(issues)")
+    }
+
+    @Test func allowsOppositeDirectedEdgePairs() {
+        let pair1 = FlowParser.parse("a: A\nb: B\na -> b\na -> b {type: backward}")
+        #expect(pair1.issues.isEmpty, "\(pair1.issues)")
+        #expect(pair1.diagram.edges.count == 2)
+
+        let pair2 = FlowParser.parse("a: A\nb: B\na -> b\nb -> a")
+        #expect(pair2.issues.isEmpty, "\(pair2.issues)")
+        #expect(pair2.diagram.edges.count == 2)
+    }
+
     @Test func rejectsSameEdgeDuplicateSendsInOneStepAndAllowsAcrossSteps() {
         let sameDirection = FlowParser.parse("""
             a: A
@@ -183,6 +471,17 @@ private let growth = """
         #expect(oppositeDirection[0].line == 6)
         #expect(oppositeDirection[0].message.contains("one `send` per step"))
         #expect(oppositeDirection[0].message.contains("separate steps"))
+
+        let typed = FlowParser.parse("""
+            a: A
+            b: B
+            a -> b {type: backward}
+            step "One"
+              send b -> a: first
+              send a -> b: second
+            """).issues
+        #expect(typed.count == 1 && typed.first?.line == 6, "\(typed)")
+        #expect(typed.first?.message.contains("edge `a -> b {type: backward}` already has a `send`") == true, "\(typed)")
 
         let acrossSteps = FlowParser.parse("""
             a: A
@@ -220,7 +519,7 @@ private let growth = """
         #expect(states[1].nodes.map(\.tag) == ["SYN sent", "SYN received"], "a tag stays until it is changed")
         #expect(states[2].nodes.map(\.tone) == [.good, .good])
         #expect(states.map { $0.edges[0].live } == [true, true, true])
-        #expect(states.map { $0.edges[0].headAtTo } == [true, false, true], "the head follows the message")
+        #expect(states.map { $0.edges[0].heads } == [.to, .from, .to], "the head follows the message")
         #expect(states.map { $0.edges[0].label } == ["SYN", "SYN-ACK", "ACK"])
     }
 
@@ -243,6 +542,54 @@ private let growth = """
         let states = FlowParser.parse(pipeline).diagram.states()
         #expect(states.count == 1)
         #expect(states[0].nodes.allSatisfy(\.visible) && states[0].sends.isEmpty)
+    }
+
+    @Test func edgeHeadsRestByKindOverrideOnSendAndRevert() {
+        let (diagram, issues) = FlowParser.parse("""
+            a: A
+            b: B
+            c: C
+            d: D
+            e: E
+            a -> b
+            b -> c {type: backward}
+            c -> d {type: bidirectional}
+            d -> e {type: undirected}
+            step "Rest"
+            step "Send"
+              send b -> a: back-on-fwd
+              send b -> c: fwd-on-bwd
+              send d -> c: back-on-bi
+              send d -> e: fwd-on-link
+            step "Revert"
+            """)
+        #expect(issues.isEmpty, "\(issues)")
+        let states = diagram.states()
+        #expect(states.count == 3)
+        #expect(states[0].edges.map(\.heads) == [.to, .from, .both, .none])
+        #expect(states[1].edges.map(\.heads) == [.from, .to, .from, .to])
+        #expect(states[2].edges.map(\.heads) == [.to, .from, .both, .none])
+    }
+
+    @Test func showAndHideToggleMatchingEdges() {
+        let (diagram, issues) = FlowParser.parse("""
+            a: A
+            b: B
+            c: C
+            a -> b
+            a -> b {type: backward}
+            b -> c {type: bidirectional}
+            step "Initial"
+            step "Hide"
+              hide a -> b {type: backward}, c -> b
+            step "Show"
+              show b -> a, b -> c {type: bidirectional}
+            """)
+        #expect(issues.isEmpty, "\(issues)")
+        let states = diagram.states()
+        #expect(states[0].edges.map(\.visible) == [true, true, true])
+        #expect(states[1].edges.map(\.visible) == [true, false, false])
+        #expect(states[2].edges.map(\.visible) == [true, true, true])
     }
 
     @Test func fanOutAndFanInResolveMultipleSendsInOneStep() {
@@ -390,6 +737,98 @@ private let growth = """
         #expect(l.nodes[1].w >= wide + 36)
         #expect(l.edges[0].labelWidth >= FlowText.width("SYN-ACK", size: 12.5, medium: true))
     }
+
+    @Test func backwardEdgeKeepsLeftNodeEarlierInLayout() {
+        let (_, right) = layout("flow right\na: Left\nb: Right\na -> b {type: backward}")
+        #expect(right.nodes[0].x < right.nodes[1].x)
+        #expect(!right.edges[0].flipped)
+
+        let (_, down) = layout("flow down\na: Top\nb: Bottom\na -> b {type: backward}")
+        #expect(down.nodes[0].y < down.nodes[1].y)
+        #expect(!down.edges[0].flipped)
+    }
+
+    @Test func parallelEdgesPushLabelsOutwardWithoutOverlap() {
+        func labelBox(_ edge: FlowLayout.Edge) -> FlowRect {
+            let left = switch edge.labelAnchor {
+            case .start: edge.label.x
+            case .middle: edge.label.x - edge.labelWidth / 2
+            case .end: edge.label.x - edge.labelWidth
+            }
+            return FlowRect(x: left, y: edge.label.y - 10, w: edge.labelWidth, h: 20)
+        }
+
+        // horizontal: top label lifts above the top line, bottom label drops below the bottom line
+        let (_, right) = layout("flow right\na: Client\nb: Server\na -> b: request\na -> b: response {type: backward}")
+        #expect(right.nodes[0].x < right.nodes[1].x)
+        #expect(right.edges.count == 2 && !right.edges[0].flipped && !right.edges[1].flipped)
+        #expect(right.edges[0].points.first!.y < right.edges[1].points.first!.y)
+        let r0 = labelBox(right.edges[0]), r1 = labelBox(right.edges[1])
+        #expect(right.edges[0].labelAnchor == .middle && right.edges[1].labelAnchor == .middle)
+        #expect(right.edges[0].label.y < right.edges[0].points[0].y, "top label sits above top line")
+        #expect(right.edges[1].label.y > right.edges[1].points[0].y, "bottom label sits below bottom line")
+        #expect(r0.y + r0.h < r1.y, "horizontal parallel label boxes do not overlap")
+        #expect(r0.y >= right.bounds.y && r1.y + r1.h <= right.bounds.y + right.bounds.h)
+
+        // vertical: left label aligns end to the left of left line, right label aligns start to the right of right line
+        let (_, down) = layout("flow down\na: Client\nb: Server\na -> b: request\na -> b: response {type: backward}")
+        #expect(down.nodes[0].y < down.nodes[1].y)
+        #expect(down.edges[0].points.first!.x < down.edges[1].points.first!.x)
+        let d0 = labelBox(down.edges[0]), d1 = labelBox(down.edges[1])
+        #expect(down.edges[0].labelAnchor == .end && down.edges[1].labelAnchor == .start)
+        #expect(d0.x + d0.w < down.edges[0].points[0].x, "left label clears left line")
+        #expect(d1.x > down.edges[1].points[0].x, "right label clears right line")
+        #expect(d0.x + d0.w < d1.x, "vertical parallel label boxes do not overlap")
+        #expect(d0.x >= down.bounds.x && d1.x + d1.w <= down.bounds.x + down.bounds.w)
+
+        // three parallel edges: outer two push outward, middle stays centered on its line
+        let (_, threeH) = layout("flow right\na: A\nb: B\na -> b: top\na -> b: mid {type: bidirectional}\na -> b: bot {type: backward}")
+        #expect(threeH.edges[0].label.y < threeH.edges[0].points[0].y)
+        #expect(threeH.edges[1].label.y == threeH.edges[1].points[0].y && threeH.edges[1].labelAnchor == .middle)
+        #expect(threeH.edges[2].label.y > threeH.edges[2].points[0].y)
+
+        let (_, threeV) = layout("flow down\na: A\nb: B\na -> b: left\na -> b: mid {type: bidirectional}\na -> b: right {type: backward}")
+        #expect(threeV.edges.map(\.labelAnchor) == [.end, .middle, .start])
+        #expect(threeV.edges[1].label.x == threeV.edges[1].points[0].x)
+    }
+
+    @Test(arguments: ["box", "circle"])
+    func threeParallelDownLabelsClearEachOtherAndEveryLine(shape: String) {
+        let (_, l) = layout("""
+            flow down
+            a: Client {shape: \(shape)}
+            b: Server {shape: \(shape)}
+            a -> b: request
+            a -> b: a much longer heartbeat label {type: bidirectional}
+            a -> b: response {type: backward}
+            """)
+        let boxes = l.edges.map { edge -> FlowRect in
+            let left = switch edge.labelAnchor {
+            case .start: edge.label.x
+            case .middle: edge.label.x - edge.labelWidth / 2
+            case .end: edge.label.x - edge.labelWidth
+            }
+            return FlowRect(x: left, y: edge.label.y - 10, w: edge.labelWidth, h: 20)
+        }
+        func overlaps(_ a: FlowRect, _ b: FlowRect) -> Bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+        // Each piece of a line is a curve that stays between its two waypoints, so checking the waypoints of
+        // every piece that reaches into a label's rows shows whether the line crosses the label.
+        func crosses(_ edge: FlowLayout.Edge, _ box: FlowRect) -> Bool {
+            zip(edge.points, edge.points.dropFirst()).contains { a, b in
+                max(a.y, b.y) > box.y && min(a.y, b.y) < box.y + box.h
+                    && !(max(a.x, b.x) <= box.x || min(a.x, b.x) >= box.x + box.w)
+            }
+        }
+        for i in 0..<3 {
+            for j in 0..<3 where j != i {
+                #expect(!overlaps(boxes[i], boxes[j]), "label \(i) overlaps label \(j): \(boxes)")
+                #expect(!crosses(l.edges[j], boxes[i]), "label \(i) covers line \(j): \(l.edges[j].points) \(boxes[i])")
+            }
+        }
+        let b = l.bounds
+        for box in boxes { #expect(box.x >= b.x && box.y >= b.y && box.x + box.w <= b.x + b.w && box.y + box.h <= b.y + b.h) }
+        for p in l.edges.flatMap(\.points) { #expect(p.x >= b.x && p.y >= b.y && p.x <= b.x + b.w && p.y <= b.y + b.h) }
+    }
 }
 
 @Suite struct FlowSceneTests {
@@ -397,7 +836,7 @@ private let growth = """
         let scene = try FlowScene(source: handshake)
         #expect(scene.stepped && scene.steps.count == 3)
         #expect(scene.steps.map(\.title) == ["SYN", "SYN-ACK", "ACK"])
-        #expect(scene.steps.map { $0.edges[0].hi } == [true, false, true])
+        #expect(scene.steps.map { $0.edges[0].heads } == ["hi", "lo", "hi"])
         #expect(scene.steps.map { $0.sends.map(\.forward) } == [[true], [false], [true]])
         #expect(scene.steps[1].sends[0].to == 0, "the reply lands on the client")
         #expect(scene.steps[2].nodes.map(\.tone) == ["good", "good"])
@@ -410,7 +849,7 @@ private let growth = """
     @Test func aLoopEdgePutsItsHeadAtTheNearEnd() throws {
         let scene = try FlowScene(source: pipeline)
         #expect(!scene.stepped && scene.steps.count == 1)
-        #expect(scene.steps[0].edges.map(\.hi) == [true, true, true, true, true, false])
+        #expect(scene.steps[0].edges.map(\.heads) == ["hi", "hi", "hi", "hi", "hi", "lo"])
         #expect(scene.edges.map(\.solid) == [true, true, true, true, true, false])
     }
 
@@ -469,5 +908,50 @@ private let growth = """
 
     @Test func numbersAreShortAndExact() {
         #expect(FlowScene.n(12) == "12" && FlowScene.n(-0.04) == "0" && FlowScene.n(3.25) == "3.3" && FlowScene.n(-7.5) == "-7.5")
+    }
+
+    @Test func resolvesAllFourEdgeTypesLineVariantsAndFlippedHeads() throws {
+        let source = """
+            flow right
+            a: A
+            b: B
+            c: C
+            d: D
+            e: E
+            a -> b
+            b -> c {type: backward}
+            c -> d {type: bidirectional}
+            d -> e {type: undirected}
+            e -> a {type: backward}
+            step "Rest"
+            step "Send"
+              send a -> b: fwd
+              send b -> c: bwd
+              send c -> d: bi
+              send e -> d: link
+              send a -> e: loop
+            step "Revert"
+            """
+        let scene = try FlowScene(source: source)
+        // edge 4 (`e -> a {type: backward}`) closes the cycle from e back to a, so FlowLayout flips it: `.from` (at e) becomes `"hi"`
+        #expect(scene.steps[0].edges.map(\.heads) == ["hi", "lo", "both", "none", "hi"])
+        #expect(scene.steps[1].edges.map(\.heads) == ["hi", "hi", "hi", "lo", "hi"])
+        #expect(scene.steps[1].sends.map(\.forward) == [true, true, true, false, true])
+        #expect(scene.steps[2].edges.map(\.heads) == ["hi", "lo", "both", "none", "hi"])
+
+        // Each edge carries four distinct line path variants (hi, lo, both, none).
+        let edge = scene.edges[0]
+        #expect(Set([edge.lineHi, edge.lineLo, edge.lineBoth, edge.lineNone]).count == 4)
+        let startOf: (String) -> Substring = { $0.split(separator: "C")[0] }
+        let endOf: (String) -> Substring = { $0.split(separator: " ").last! }
+        #expect(startOf(edge.lineHi) == startOf(edge.lineNone), "lineHi is untrimmed at start")
+        #expect(endOf(edge.lineLo) == endOf(edge.lineNone), "lineLo is untrimmed at end")
+        #expect(startOf(edge.lineBoth) == startOf(edge.lineLo), "lineBoth trims start like lineLo")
+        #expect(endOf(edge.lineBoth) == endOf(edge.lineHi), "lineBoth trims end like lineHi")
+
+        // Codable round-trip preserves lineBoth, lineNone, and heads.
+        let encoded = try JSONEncoder().encode(scene)
+        let decoded = try JSONDecoder().decode(FlowScene.self, from: encoded)
+        #expect(decoded == scene)
     }
 }

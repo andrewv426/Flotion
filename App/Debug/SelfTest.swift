@@ -13,6 +13,24 @@ import WebKit
 /// screen-recording permission, so it runs anywhere the app can launch.
 @MainActor
 enum SelfTest {
+    /// A fake clock for the Flow player: `flowClock.step()` advances 20 ms, `stall(ms)` jumps in one frame.
+    private static let flowClock = """
+        let now = 0, frames = [], timers = [], serial = 0;
+        performance.now = () => now;
+        window.requestAnimationFrame = callback => { frames.push(callback); return ++serial; };
+        window.setTimeout = (callback, delay) => { const id = ++serial; timers.push({ id, at: now + delay, callback }); return id; };
+        window.clearTimeout = id => { timers = timers.filter(t => t.id !== id); };
+        window.flowClock = { step: () => {
+          now += 20;
+          const pending = frames; frames = []; pending.forEach(f => f(now));
+          const due = timers.filter(t => t.at <= now); timers = timers.filter(t => t.at > now);
+          due.forEach(t => t.callback());
+        }, stall: ms => {
+          now += ms;
+          const pending = frames; frames = []; pending.forEach(f => f(now));
+        } };
+        """
+
     /// Runs concurrent fan-out and fan-in without wall-clock waits; WebKit still supplies real SVG geometry.
     private static func checkFlowSequence(web: WKWebView, output: URL, check: (Bool, String) -> Void) async {
         let source = """
@@ -39,24 +57,8 @@ enum SelfTest {
         let originalFrame = web.frame
         web.setFrameSize(NSSize(width: 720, height: scene.displayHeight(forWidth: 720)))
         defer { web.frame = originalFrame }
-        let clock = """
-            let now = 0, frames = [], timers = [], serial = 0;
-            performance.now = () => now;
-            window.requestAnimationFrame = callback => { frames.push(callback); return ++serial; };
-            window.setTimeout = (callback, delay) => { const id = ++serial; timers.push({ id, at: now + delay, callback }); return id; };
-            window.clearTimeout = id => { timers = timers.filter(t => t.id !== id); };
-            window.flowClock = { step: () => {
-              now += 20;
-              const pending = frames; frames = []; pending.forEach(f => f(now));
-              const due = timers.filter(t => t.at <= now); timers = timers.filter(t => t.at > now);
-              due.forEach(t => t.callback());
-            }, stall: ms => {
-              now += ms;
-              const pending = frames; frames = []; pending.forEach(f => f(now));
-            } };
-            """
         for reduced in [false, true] {
-            let setup = "window.flowReduced = \(reduced); window.matchMedia = () => ({ matches: \(reduced) });\n" + clock
+            let setup = "window.flowReduced = \(reduced); window.matchMedia = () => ({ matches: \(reduced) });\n" + flowClock
             let html = DiagramTemplate.flowDocument(scene).replacingOccurrences(of: "<script>", with: "<script>" + setup)
             web.loadHTMLString(html, baseURL: nil)
             for _ in 0..<100 {
@@ -84,7 +86,8 @@ enum SelfTest {
                         (n.dataset.tone ?? null) === (s.tone ?? null);
                     }) && step.edges.every((s, k) =>
                       edges[k].classList.contains('off') === !s.on && edges[k].classList.contains('dim') === s.dim &&
-                      edges[k].classList.contains('at-hi') === s.hi && labels[k].textContent === s.label && (s.live ? lit(k) : unlit(k)));
+                      ['hi', 'lo', 'both', 'none'].every(h => edges[k].classList.contains('at-' + h) === (s.heads === h)) &&
+                      labels[k].textContent === s.label && (s.live ? lit(k) : unlit(k)));
                   };
                   const initial = matches(0);
                   window.flotion.go(1);
@@ -217,6 +220,126 @@ enum SelfTest {
                 }
             }
         }
+    }
+
+    /// Verifies forward, backward, bidirectional and undirected edges render their `.at-*` classes,
+    /// point along an active `send`, and revert on the next step.
+    private static func checkFlowEdgeTypes(web: WKWebView, check: (Bool, String) -> Void) async {
+        let source = """
+            flow right
+            a: Alpha
+            b: Beta
+            c: Gamma
+            d: Delta
+            e: Epsilon
+            a -> b
+            b -> c {type: backward}
+            c -> d {type: bidirectional}
+            d -> e {type: undirected}
+            step "Resting"
+            step "Send"
+              send a -> b: fwd
+              send b -> c: bwd
+              send c -> d: bi
+              send e -> d: link
+            step "Reverted"
+            """
+        guard let scene = try? FlowScene(source: source) else {
+            check(false, "the edge-types fixture parses")
+            return
+        }
+        let originalFrame = web.frame
+        web.setFrameSize(NSSize(width: 720, height: scene.displayHeight(forWidth: 720)))
+        defer { web.frame = originalFrame }
+        let marker = "window.flowEdgeTypesReady = true;\n"
+        let html = DiagramTemplate.flowDocument(scene).replacingOccurrences(of: "<script>", with: "<script>" + marker)
+        web.loadHTMLString(html, baseURL: nil)
+        for _ in 0..<100 {
+            if (try? await web.evaluateJavaScript("window.flowEdgeTypesReady === true && !!window.flotion") as? Bool) == true { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let ok = try? await web.evaluateJavaScript("""
+            (() => {
+              const edges = [...document.querySelectorAll('.edge')];
+              const states = () => edges.map(e => ['hi', 'lo', 'both', 'none'].filter(h => e.classList.contains('at-' + h)).join(','));
+              const shapes = edges.length === 4 && edges.every(e =>
+                e.querySelectorAll('.direction').length === 4 &&
+                e.querySelectorAll('.direction.hi .head').length === 1 &&
+                e.querySelectorAll('.direction.lo .head').length === 1 &&
+                e.querySelectorAll('.direction.both .head').length === 2 &&
+                e.querySelectorAll('.direction.none .head').length === 0
+              );
+              const resting = states().join('|') === 'hi|lo|both|none';
+              window.flotion.go(1);
+              const sending = states().join('|') === 'hi|hi|hi|lo';
+              window.flotion.go(2);
+              const reverted = states().join('|') === 'hi|lo|both|none';
+              return shapes && resting && sending && reverted;
+            })()
+            """) as? Bool
+        check(ok == true, "all four Flow edge types render their .at-* states, override during send and revert")
+    }
+
+    /// Steps the fake clock through messages on a forward, a backward and a flipped (loop-closing) edge.
+    private static func checkFlowTypedJourneys(web: WKWebView, check: (Bool, String) -> Void) async {
+        let source = """
+            flow right
+            a: Alpha
+            b: Beta
+            c: Gamma
+            a -> b {type: backward}
+            b -> c
+            c -> a
+            step "Rest"
+            step "Journeys"
+              send b -> a: reply
+              send b -> c: call
+              send c -> a: loop
+            """
+        let layout = FlowLayout.compute(FlowParser.parse(source).diagram)
+        guard let scene = try? FlowScene(source: source), layout.edges.map(\.flipped) == [false, false, true] else {
+            check(false, "the typed-journeys fixture parses with only its loop edge flipped")
+            return
+        }
+        let originalFrame = web.frame
+        web.setFrameSize(NSSize(width: 720, height: scene.displayHeight(forWidth: 720)))
+        defer { web.frame = originalFrame }
+        let html = DiagramTemplate.flowDocument(scene).replacingOccurrences(of: "<script>", with: "<script>" + flowClock)
+        web.loadHTMLString(html, baseURL: nil)
+        for _ in 0..<100 {
+            if (try? await web.evaluateJavaScript("!!window.flowClock && !!window.flotion") as? Bool) == true { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let result = try? await web.evaluateJavaScript("""
+            (() => {
+              const scene = JSON.parse(document.getElementById('scene').textContent);
+              const edges = [...document.querySelectorAll('.edge')];
+              const at = k => [scene.nodes[k].x, scene.nodes[k].y];
+              const gap = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+              window.flotion.go(1);
+              const sends = scene.steps[1].sends, senders = [1, 1, 2];
+              const dots = [...document.querySelectorAll('.token')], first = [], last = [];
+              for (let i = 0; i < 400 && dots.some(d => d.isConnected); i++) {
+                window.flowClock.step();
+                dots.forEach((d, j) => {
+                  if (!d.isConnected || !d.hasAttribute('cx')) return;
+                  last[j] = [+d.getAttribute('cx'), +d.getAttribute('cy')];
+                  first[j] ??= last[j];
+                });
+              }
+              return sends.map((send, j) => {
+                const edge = edges[send.edge], side = edge.classList.contains('at-hi') ? 'hi' : 'lo';
+                const line = edge.querySelector('.direction.' + side + ' .line'), length = line.getTotalLength();
+                const ends = [line.getPointAtLength(0), line.getPointAtLength(length)].map(p => [p.x, p.y]);
+                const [from, to] = gap(ends[0], at(senders[j])) < gap(ends[1], at(senders[j])) ? ends : [ends[1], ends[0]];
+                return dots.length === sends.length && !dots[j].isConnected && first[j] && last[j] &&
+                  gap(first[j], from) < 4 && gap(last[j], to) < 4 &&
+                  gap(first[j], at(senders[j])) < gap(first[j], at(send.to)) && gap(last[j], at(send.to)) < gap(last[j], at(senders[j]));
+              });
+            })()
+            """) as? [Bool]
+        check(result == [true, true, true],
+              "messages on forward, backward and flipped loop edges start at the sender and land at the receiver, got \(String(describing: result))")
     }
 
     static func run(model: AppModel, output: URL) async {
@@ -577,6 +700,8 @@ enum SelfTest {
                     check(false, "the player is hosted in the editor table")
                 }
                 await checkFlowSequence(web: web, output: output, check: check)
+                await checkFlowEdgeTypes(web: web, check: check)
+                await checkFlowTypedJourneys(web: web, check: check)
                 if let scene = try? FlowScene(source: source) {
                     web.loadHTMLString(DiagramTemplate.flowDocument(scene), baseURL: nil)
                     await pause(300)
