@@ -376,6 +376,23 @@ private let growth = """
         #expect(issues.contains { $0.line == line && $0.message.contains(message) }, "\(issues)")
     }
 
+    @Test func anInvalidTypeOnAParallelEdgeReportsOnlyTheType() {
+        let issues = FlowParser.parse("""
+            a: A
+            b: B
+            c: C
+            a -> b
+            a -> b {type: back}
+            b -> c {type: undirect}
+            step "Send"
+              send a -> b: one
+              send c -> b: two
+            """).issues
+        #expect(issues.map(\.line) == [5, 6], "\(issues)")
+        #expect(issues.first?.message.contains("did you mean `backward`?") == true, "\(issues)")
+        #expect(issues.last?.message.contains("did you mean `undirected`?") == true, "\(issues)")
+    }
+
     @Test func allowsOppositeDirectedEdgePairs() {
         let pair1 = FlowParser.parse("a: A\nb: B\na -> b\na -> b {type: backward}")
         #expect(pair1.issues.isEmpty, "\(pair1.issues)")

@@ -336,10 +336,11 @@ private struct Reader {
 
         if let ids = Self.arrowChain(head) {
             var kind = FlowEdgeKind.forward
+            var typeIsValid = true
             var dashed = false
             for (key, value) in attributes {
                 if key == "type" {
-                    if let parsed = parseEdgeKind(value, line) { kind = parsed }
+                    if let parsed = parseEdgeKind(value, line) { kind = parsed } else { typeIsValid = false }
                 } else if key == "style" {
                     if value == "dashed" || value == "solid" { dashed = value == "dashed" }
                     else { fail(line, "style must be `dashed` or `solid`") }
@@ -351,7 +352,8 @@ private struct Reader {
                 guard knownNode(a, line) != nil, knownNode(b, line) != nil else { continue }
                 if a == b { fail(line, "`\(a)` cannot point at itself"); continue }
                 if let conflict = duplicateEdgeMessage(from: a, kind: kind, to: b) {
-                    fail(line, conflict)
+                    //an unreadable type is already reported, and the existing edge still serves later sends
+                    if typeIsValid { fail(line, conflict) }
                     continue
                 }
                 if diagram.edges.count >= FlowParser.maxEdges { fail(line, "a diagram can have at most \(FlowParser.maxEdges) edges"); continue }
