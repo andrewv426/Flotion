@@ -198,7 +198,7 @@ struct RootView: View {
             HStack(spacing: 0) {
                 SidebarView(model: model)
                     .frame(width: Theme.sidebarWidth)
-                Rectangle().fill(Color(nsColor: Theme.divider)).frame(width: 1)
+                Rectangle().fill(Color(nsColor: Theme.rule)).frame(width: 1)
                 Group {
                     if model.selectedPageID != nil {
                         EditorView(model: model, generation: model.editorGeneration, diagramGeneration: model.diagramGeneration)
@@ -223,7 +223,7 @@ struct RootView: View {
                     }
                 }
                 if let ai = model.ai, ai.isPanelOpen {
-                    Rectangle().fill(Color(nsColor: Theme.divider)).frame(width: 1)
+                    Rectangle().fill(Color(nsColor: Theme.rule)).frame(width: 1)
                     AIPanelView(model: model, ai: ai)
                         .frame(width: 360)
                 }
@@ -240,6 +240,7 @@ struct RootView: View {
             }
             // An opaque base, so the translucent divider blends with the page and not the bare window.
             .background(Color(nsColor: Theme.page))
+            .tint(Color(nsColor: Theme.accent))
             .ignoresSafeArea()
         }
     }

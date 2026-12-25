@@ -65,11 +65,11 @@ private struct PageRow: View {
                     .help("Add a page inside")
                 }
             }
-            .foregroundStyle(Color(nsColor: isSelected ? Theme.text : Theme.secondary))
+            .foregroundStyle(Color(nsColor: isSelected ? Theme.ink : Theme.secondary))
             .padding(.leading, CGFloat(depth) * 14 + 2)
             .padding(.trailing, 4)
             .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: isSelected || hovering ? Theme.hover : .clear)))
+            .background(RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: isSelected || hovering ? Theme.wash : .clear)))
             .contentShape(Rectangle())
             .onTapGesture { Task { await model.open(page.id) } }
             .onHover { hovering = $0 }
@@ -105,7 +105,7 @@ private struct SidebarButton: View {
             .foregroundStyle(Color(nsColor: Theme.secondary))
             .padding(.horizontal, 6)
             .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: hovering ? Theme.hover : .clear)))
+            .background(RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: hovering ? Theme.wash : .clear)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

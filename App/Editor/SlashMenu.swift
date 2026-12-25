@@ -149,18 +149,18 @@ struct SlashMenuView: View {
     var body: some View {
         VStack(spacing: 0) {
             list.frame(height: SlashMenuPresenter.listHeight(for: model.session))
-            Rectangle().fill(Color(nsColor: Theme.divider)).frame(height: 1)
+            Rectangle().fill(Color(nsColor: Theme.rule)).frame(height: 1)
             footer
         }
         .frame(width: SlashMenuPresenter.width)
-        .background(Self.shape.fill(Color(nsColor: Theme.menuBackground)))
+        .background(Self.shape.fill(Color(nsColor: Theme.raised)))
         .clipShape(Self.shape)
-        .overlay(Self.shape.strokeBorder(Color(nsColor: Theme.divider), lineWidth: 1))
+        .overlay(Self.shape.strokeBorder(Color(nsColor: Theme.rule), lineWidth: 1))
         // A close, crisp shadow and a wide, soft one, so the menu floats just off the page.
-        .shadow(color: Color(nsColor: Theme.menuShadow).opacity(0.5), radius: 2, y: 1)
-        .shadow(color: Color(nsColor: Theme.menuShadow), radius: 14, y: 6)
+        .shadow(color: Color(nsColor: Theme.shadow).opacity(0.5), radius: 2, y: 1)
+        .shadow(color: Color(nsColor: Theme.shadow), radius: 14, y: 6)
         .padding(SlashMenuPresenter.shadowMargin)
-        .foregroundStyle(Color(nsColor: Theme.text))
+        .foregroundStyle(Color(nsColor: Theme.ink))
     }
 
     private var list: some View {
@@ -233,7 +233,7 @@ private struct SlashMenuRow: View {
         }
         .padding(.horizontal, 8)
         .frame(height: SlashMenuPresenter.rowHeight)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: isSelected ? Theme.hover : .clear)))
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: isSelected ? Theme.wash : .clear)))
         .padding(.horizontal, SlashMenuPresenter.listPadding)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(command.title), \(command.detail)")

@@ -22,7 +22,7 @@ final class BlockTextView: NSTextView {
         tv.textContainer?.widthTracksTextView = true
         tv.isAutomaticQuoteSubstitutionEnabled = false
         tv.isAutomaticDashSubstitutionEnabled = false
-        tv.insertionPointColor = Theme.text
+        tv.insertionPointColor = Theme.ink
         tv.focusRingType = .none
         return tv
     }
@@ -76,7 +76,7 @@ final class BlockTextView: NSTextView {
         drewPlaceholder = wantsPlaceholder
         guard drewPlaceholder else { return }
         var attrs = RichText.attributes(style: blockStyle)
-        attrs[.foregroundColor] = Theme.placeholder
+        attrs[.foregroundColor] = Theme.quiet
         NSAttributedString(string: placeholder, attributes: attrs).draw(at: .zero)
     }
 
@@ -170,14 +170,14 @@ final class TextBlockCell: FlippedCell {
         marker.isHidden = !(block.type == .bullet || block.type == .numbered)
         marker.stringValue = block.type == .bullet ? "•" : "\(number)."
         marker.font = block.type == .bullet ? .systemFont(ofSize: 20) : .systemFont(ofSize: 16)
-        marker.textColor = Theme.text
+        marker.textColor = Theme.ink
         marker.alignment = block.type == .bullet ? .center : .right
         checkbox.isHidden = block.type != .todo
         checkbox.state = block.props.checked == true ? .on : .off
         bar.isHidden = block.type != .quote
-        bar.layer?.backgroundColor = Theme.text.cgColor
+        bar.layer?.backgroundColor = Theme.ink.cgColor
         backdrop.isHidden = block.type != .code
-        backdrop.layer?.backgroundColor = Theme.codeBackground.cgColor
+        backdrop.layer?.backgroundColor = Theme.wash.cgColor
         needsLayout = true
         blockTextView.needsDisplay = true
     }
@@ -274,10 +274,10 @@ final class StaticBlockCell: FlippedCell {
         self.block = block
         self.controller = controller
         line.isHidden = block.type != .divider
-        line.layer?.backgroundColor = Theme.divider.cgColor
+        line.layer?.backgroundColor = Theme.rule.cgColor
         label.isHidden = block.type == .divider
         label.title = "📄  \(title)"
-        label.contentTintColor = Theme.text
+        label.contentTintColor = Theme.ink
         needsLayout = true
     }
 

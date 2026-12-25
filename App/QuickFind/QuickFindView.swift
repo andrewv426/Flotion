@@ -31,7 +31,7 @@ struct QuickFindView: View {
             .padding(14)
 
             if !rows.isEmpty {
-                Rectangle().fill(Color(nsColor: Theme.divider)).frame(height: 1)
+                Rectangle().fill(Color(nsColor: Theme.rule)).frame(height: 1)
                 VStack(spacing: 1) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { i, hit in
                         VStack(alignment: .leading, spacing: 2) {
@@ -42,7 +42,7 @@ struct QuickFindView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: i == index ? Theme.hover : .clear)))
+                        .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: i == index ? Theme.wash : .clear)))
                         .contentShape(Rectangle())
                         .onTapGesture { open(i) }
                     }
@@ -52,10 +52,10 @@ struct QuickFindView: View {
                 Text("No pages match").font(.system(size: 13)).foregroundStyle(Color(nsColor: Theme.secondary)).padding(14)
             }
         }
-        .foregroundStyle(Color(nsColor: Theme.text))
+        .foregroundStyle(Color(nsColor: Theme.ink))
         .frame(width: 560)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: Theme.page)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: Theme.divider), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: Theme.rule), lineWidth: 1))
         .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
         .onAppear { focused = true }
         .onChange(of: query) { search() }

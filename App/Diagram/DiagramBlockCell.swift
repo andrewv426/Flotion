@@ -91,12 +91,12 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
             .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
         actionsButton.imagePosition = .imageOnly
         actionsButton.isBordered = false
-        actionsButton.contentTintColor = Theme.text
+        actionsButton.contentTintColor = Theme.ink
         actionsButton.toolTip = "Diagram actions"
         actionsButton.setAccessibilityLabel("Diagram actions")
         actionsButton.wantsLayer = true
         actionsButton.layer?.cornerRadius = 5
-        actionsButton.layer?.backgroundColor = Theme.hover.cgColor
+        actionsButton.layer?.backgroundColor = Theme.wash.cgColor
         actionsButton.target = self
         actionsButton.action = #selector(showActions)
         actionsButton.isHidden = true
@@ -198,7 +198,7 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
 
     private func updateBlockAppearance() {
         frameView.layer?.borderWidth = isBlockSelected ? 2 : (frameless ? 0 : 1)
-        frameView.layer?.borderColor = (isBlockSelected ? Theme.accent : Theme.divider).cgColor
+        frameView.layer?.borderColor = (isBlockSelected ? Theme.accent : Theme.rule).cgColor
         frameView.layer?.backgroundColor = isBlockSelected ? Theme.accent.withAlphaComponent(0.10).cgColor : nil
         actionsButton.isHidden = !isHovered && !isBlockSelected
     }

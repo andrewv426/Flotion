@@ -32,7 +32,7 @@ struct AIPanelView: View {
             IconButton(symbol: "square.and.pencil", help: "New chat") { ai.newChat() }
             IconButton(symbol: "xmark", help: "Close") { ai.isPanelOpen = false }
         }
-        .foregroundStyle(Color(nsColor: Theme.text))
+        .foregroundStyle(Color(nsColor: Theme.ink))
         .padding(.horizontal, 14)
         .frame(height: 44)
     }
@@ -106,7 +106,7 @@ struct AIPanelView: View {
             }
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: Theme.divider), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: Theme.rule), lineWidth: 1))
         .padding(12)
         .onAppear { composerFocused = true }
     }
@@ -137,10 +137,10 @@ private struct EmptyChat: View {
                 Button { ask(suggestion) } label: {
                     Text(suggestion).font(.system(size: 13))
                         .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: Theme.hover)))
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: Theme.wash)))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Color(nsColor: Theme.text))
+                .foregroundStyle(Color(nsColor: Theme.ink))
             }
         }
     }
@@ -156,9 +156,9 @@ private struct MessageView: View {
                 .font(.system(size: 14))
                 .textSelection(.enabled)
                 .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: Theme.hover)))
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: Theme.wash)))
                 .frame(maxWidth: .infinity, alignment: .trailing)
-                .foregroundStyle(Color(nsColor: Theme.text))
+                .foregroundStyle(Color(nsColor: Theme.ink))
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 if let modelLabel = message.modelLabel {
@@ -183,7 +183,7 @@ private struct MessageView: View {
                         .font(.system(size: 14))
                         .lineSpacing(3)
                         .textSelection(.enabled)
-                        .foregroundStyle(Color(nsColor: Theme.text))
+                        .foregroundStyle(Color(nsColor: Theme.ink))
                 } else if message.isStreaming, message.tools.isEmpty {
                     ProgressView().controlSize(.small)
                 }
@@ -237,7 +237,7 @@ struct ConnectCard: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: Theme.hover)))
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: Theme.wash)))
         .padding(.horizontal, 12)
     }
 }
@@ -259,7 +259,7 @@ private struct StatusCheckFailedCard: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: Theme.hover)))
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: Theme.wash)))
         .padding(.horizontal, 12)
     }
 }
