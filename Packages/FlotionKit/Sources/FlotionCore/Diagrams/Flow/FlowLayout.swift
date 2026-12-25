@@ -246,20 +246,23 @@ public struct FlowLayout: Sendable, Equatable {
         // Then minimise the weighted sum of |offset| over every edge segment (the objective Graphviz dot uses),
         // by iteratively reweighted least squares one rank at a time. Absolute distance, unlike squared distance,
         // settles on exact alignment: a chain comes out dead straight and a branch hangs off it.
-        func pull(_ a: Item, _ b: Item) -> Double { a.dummy && b.dummy ? 4 : a.dummy || b.dummy ? 0.5 : 1 }
+        // The spacing within each rank and every item's neighbours stay the same from pass to pass.
+        let rankOffsets = ranks.map { r in
+            r.indices.reduce(into: [Double]()) { offsets, i in offsets.append(i == 0 ? 0 : offsets[i - 1] + separation(items[r[i - 1]], items[r[i]])) }
+        }
+        let neighbours = items.map { $0.up + $0.down }, dummy = items.map(\.dummy)
+        func pull(_ a: Int, _ b: Int) -> Double { dummy[a] && dummy[b] ? 4 : dummy[a] || dummy[b] ? 0.5 : 1 }
         for pass in 0..<90 {
             let epsilon = max(0.2, 24 * pow(0.86, Double(pass)))
             for s in 0..<R {
-                let r = ranks[pass % 2 == 1 ? R - 1 - s : s]
-                var offset = [0.0]
-                for i in r.indices.dropFirst() { offset.append(offset[i - 1] + separation(items[r[i - 1]], items[r[i]])) }
+                let k = pass % 2 == 1 ? R - 1 - s : s, r = ranks[k], offset = rankOffsets[k]
                 // Pool adjacent violators: the weighted least-squares positions that keep the order and spacing.
                 var blocks: [(sum: Double, weight: Double, n: Int)] = []
                 for (i, ix) in r.enumerated() {
-                    let item = items[ix]
-                    var weight = 1e-6, sum = 1e-6 * item.c
-                    for other in item.up + item.down {
-                        let w = pull(item, items[other]) / max(epsilon, abs(item.c - items[other].c))
+                    let c = items[ix].c
+                    var weight = 1e-6, sum = 1e-6 * c
+                    for other in neighbours[ix] {
+                        let w = pull(ix, other) / max(epsilon, abs(c - items[other].c))
                         sum += w * items[other].c
                         weight += w
                     }
