@@ -45,9 +45,10 @@ private let diagramGuide = """
     or `{type: undirected}` alongside optional `{style: dashed}`. `show` and `hide` take `a -> b` (matching an edge \
     pointing that way, or a symmetric edge) or `a -> b {type: ...}` to pick a specific edge between the same nodes. \
     `send` always writes `a -> b` over any declared edge between the two nodes, temporarily pointing the arrowhead \
-    in the message direction for that step. `send` and `focus` last for their step only; tag, mark, set, hide and \
-    show carry on until changed. `# ` starts a comment. A diagram without steps is a still picture. Keep labels to \
-    a few words and put the explanation in step captions; 3 to 8 nodes and 3 to 6 steps reads best.
+    in the message direction for that step. Multiple `send` lines in one step travel concurrently (at most one \
+    `send` per edge in a step); put sequential hops in separate steps. `send` and `focus` last for their step only; \
+    tag, mark, set, hide and show carry on until changed. `# ` starts a comment. A diagram without steps is a still \
+    picture. Keep labels to a few words and put the explanation in step captions; 3 to 8 nodes and 3 to 6 steps reads best.
 
     Example:
     flow right
