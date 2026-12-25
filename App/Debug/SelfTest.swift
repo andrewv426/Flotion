@@ -746,7 +746,7 @@ enum SelfTest {
                     await waitFor { (try? workspace.block(id: block.id)) != nil }
                     check(editor.blocks.last?.id == block.id && (try? workspace.block(id: block.id))?.id == block.id,
                           "undo restores the same diagram to the page and database")
-                    if let item = controller.diagramMenu(for: block.id)?.item(at: 0), let action = item.action {
+                    if let item = controller.diagramMenu(for: block.id)?.items.first(where: { $0.title == "Delete figure" }), let action = item.action {
                         NSApp.sendAction(action, to: item.target, from: item)
                     }
                     check(editor.index(of: block.id) == nil, "the diagram actions menu deletes the diagram")

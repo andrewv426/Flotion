@@ -56,14 +56,17 @@ enum FlowScenes {
     }
 }
 
-/// A diagram block: a sandboxed web view. A Flow diagram sits straight on the page at its own size;
-/// the older html and steps formats keep a titled frame at the height their author gave.
+/// A diagram block, set like a figure in a book: "Fig. N" and the diagram's title, then the drawing in a
+/// sandboxed web view. A Flow diagram sits straight on the page at its own size; the older html and steps
+/// formats keep a thin frame at the height their author gave.
 /// Web views exist only for rows on screen, because the table reuses a handful of cells.
 final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
     private let frameView = NSView()
-    private let titleLabel = NSTextField(labelWithString: "")
+    private let selectionView = NSView()
+    let numberLabel = NSTextField(labelWithString: "")
+    let titleLabel = NSTextField(labelWithString: "")
     let actionsButton = NSButton()
-    private var blockID = ""
+    private(set) var blockID = ""
     private weak var controller: EditorController?
     private var hasInteractiveContent = false
     private var hoverArea: NSTrackingArea?
@@ -73,6 +76,8 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
     }
     private(set) var webView: WKWebView?
     private var loadedKey = ""
+    /// How many documents this cell has loaded; the self-test reads it.
+    private(set) var loads = 0
     private var pendingHTML: String?
     private var depth = 0
     private var frameless = false
@@ -80,41 +85,50 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        selectionView.wantsLayer = true
+        selectionView.layer?.cornerRadius = 8
+        selectionView.layer?.borderWidth = 1.5
+        selectionView.isHidden = true
         frameView.wantsLayer = true
-        frameView.layer?.cornerRadius = 6
-        frameView.layer?.borderWidth = 1
-        titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        frameView.layer?.cornerRadius = 8
+        numberLabel.font = Theme.figureNumberFont
+        numberLabel.textColor = Theme.ink
+        titleLabel.font = Theme.figureTitleFont
+        titleLabel.textColor = Theme.secondary
         titleLabel.lineBreakMode = .byTruncatingTail
+        addSubview(selectionView)
         addSubview(frameView)
-        frameView.addSubview(titleLabel)
+        addSubview(numberLabel)
+        addSubview(titleLabel)
         actionsButton.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
         actionsButton.imagePosition = .imageOnly
         actionsButton.isBordered = false
-        actionsButton.contentTintColor = Theme.ink
-        actionsButton.toolTip = "Diagram actions"
-        actionsButton.setAccessibilityLabel("Diagram actions")
+        actionsButton.contentTintColor = Theme.secondary
+        actionsButton.toolTip = "Figure actions"
+        actionsButton.setAccessibilityLabel("Figure actions")
         actionsButton.wantsLayer = true
         actionsButton.layer?.cornerRadius = 5
-        actionsButton.layer?.backgroundColor = Theme.wash.cgColor
         actionsButton.target = self
         actionsButton.action = #selector(showActions)
         actionsButton.isHidden = true
         addSubview(actionsButton)
+        updateBlockAppearance()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func configure(_ block: Block, diagram: Diagram?, controller: EditorController) {
+    /// `number` is the figure's place among the page's diagrams, counted from the top. Changing only
+    /// the number never reloads the drawing.
+    func configure(_ block: Block, diagram: Diagram?, number: Int, controller: EditorController) {
         blockID = block.id
         self.controller = controller
         depth = block.depth
-        frameless = diagram?.format == .flow
+        frameless = diagram == nil || diagram?.format == .flow
         hasInteractiveContent = diagram.map { diagram in
             diagram.format != .flow || FlowScenes.scene(for: diagram)?.stepped == true
         } ?? false
-        titleLabel.isHidden = frameless
-        titleLabel.textColor = Theme.secondary
+        numberLabel.stringValue = "Fig. \(number)"
         titleLabel.stringValue = diagram?.title ?? "Diagram unavailable"
         isBlockSelected = controller.selectedDiagramID == block.id
         needsLayout = true
@@ -123,6 +137,7 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         let key = "\(diagram.id)|\(diagram.updatedAt.timeIntervalSince1970)"
         guard key != loadedKey else { return }
         loadedKey = key
+        loads += 1
         let html = DiagramTemplate.document(for: diagram)
         if let webView {
             initialLoad = webView.loadHTMLString(html, baseURL: nil)
@@ -145,20 +160,33 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         }
     }
 
+    /// Space above the caption, the caption line with the gap under it, and space below the drawing.
+    private static let top: CGFloat = 12
+    private static let caption: CGFloat = 28
+    private static let bottom: CGFloat = 8
+    /// How far the selection reaches beyond the figure.
+    private static let selectionOutset = NSSize(width: 12, height: 8)
+
     override func layout() {
         super.layout()
         let column = Theme.contentColumn(in: bounds.width)
         let x = column.x + CGFloat(depth) * Theme.indentStep
-        frameView.frame = NSRect(x: x, y: 6, width: column.width - (x - column.x), height: bounds.height - 12)
-        actionsButton.frame = NSRect(x: x - 30, y: 6, width: 24, height: 22)
-        // Layer-backed subviews of a non-flipped view: measure from the bottom.
-        titleLabel.frame = NSRect(x: 12, y: frameView.bounds.height - 26, width: frameView.bounds.width - 24, height: 16)
-        webView?.frame = frameless ? frameView.bounds
-            : NSRect(x: 1, y: 1, width: frameView.bounds.width - 2, height: frameView.bounds.height - 32)
+        let width = column.width - (x - column.x)
+        let captionY = Self.top
+        numberLabel.sizeToFit()
+        // Labels draw their text 2 pt in from their frames.
+        numberLabel.frame.origin = NSPoint(x: x - 2, y: captionY)
+        let titleX = numberLabel.frame.maxX + 3
+        titleLabel.frame = NSRect(x: titleX, y: captionY + 0.5, width: max(0, x + width - titleX), height: numberLabel.frame.height)
+        frameView.frame = NSRect(x: x, y: Self.top + Self.caption, width: width, height: bounds.height - Self.top - Self.caption - Self.bottom)
+        selectionView.frame = NSRect(x: x, y: captionY, width: width, height: frameView.frame.maxY - captionY)
+            .insetBy(dx: -Self.selectionOutset.width, dy: -Self.selectionOutset.height)
+        actionsButton.frame = NSRect(x: selectionView.frame.minX - 28, y: captionY - 2, width: 24, height: 22)
+        webView?.frame = frameless ? frameView.bounds : frameView.bounds.insetBy(dx: 1, dy: 1)
     }
 
     func containsBlock(at point: NSPoint) -> Bool {
-        frameView.frame.union(actionsButton.frame).contains(point)
+        selectionView.frame.union(actionsButton.frame).contains(point)
     }
 
     /// Interactive diagrams get normal WebKit mouse handling inside their drawing.
@@ -196,11 +224,21 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         updateBlockAppearance()
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateBlockAppearance()
+    }
+
     private func updateBlockAppearance() {
-        frameView.layer?.borderWidth = isBlockSelected ? 2 : (frameless ? 0 : 1)
-        frameView.layer?.borderColor = (isBlockSelected ? Theme.accent : Theme.rule).cgColor
-        frameView.layer?.backgroundColor = isBlockSelected ? Theme.accent.withAlphaComponent(0.10).cgColor : nil
+        selectionView.isHidden = !isBlockSelected
         actionsButton.isHidden = !isHovered && !isBlockSelected
+        withEffectiveAppearance {
+            selectionView.layer?.backgroundColor = Theme.accentWash.cgColor
+            selectionView.layer?.borderColor = Theme.accent.cgColor
+            frameView.layer?.borderWidth = frameless ? 0 : 1
+            frameView.layer?.borderColor = Theme.rule.cgColor
+            actionsButton.layer?.backgroundColor = Theme.wash.cgColor
+        }
     }
 
     @objc private func showActions() {
@@ -208,18 +246,17 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: actionsButton.bounds.height), in: actionsButton)
     }
 
-    /// The row's margin above and below the diagram.
-    private static let margin: CGFloat = 12
-    /// The title bar and border of a framed (html or steps) diagram.
-    private static let frameChrome: CGFloat = 32
+    /// The row's space around the drawing: margins and the caption line.
+    private static var chrome: CGFloat { top + caption + bottom }
 
     /// A Flow diagram is as tall as its drawing at this width; it shrinks to fit a narrow column and never grows.
     static func rowHeight(for diagram: Diagram?, width: CGFloat) -> CGFloat {
-        guard let diagram else { return 120 + margin + frameChrome }
+        guard let diagram else { return 120 + chrome }
         if diagram.format == .flow, let scene = FlowScenes.scene(for: diagram) {
-            return scene.displayHeight(forWidth: width) + margin
+            return scene.displayHeight(forWidth: width) + chrome
         }
-        return diagram.height + margin + frameChrome
+        // The frame's two borders.
+        return diagram.height + 2 + chrome
     }
 
     // Only the document we load ourselves may be shown; links and redirects go nowhere.

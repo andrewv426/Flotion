@@ -223,6 +223,12 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     private var spareCells: [NSUserInterfaceItemIdentifier: [NSTableCellView]] = [:]
     private static let maxSpareCellsPerKind = 40
     private(set) var cellsCreated = 0
+    /// Diagram cells taken out of their rows just before the rows are rebuilt, by block, so each
+    /// diagram gets its own cell back and its drawing does not load again (see `keepDiagramCells`).
+    private var diagramCells: [String: DiagramBlockCell] = [:]
+    /// Each diagram block's figure number, counted from the top of the page. Worked out when first
+    /// needed after the blocks change.
+    private var figureNumbers: [String: Int]?
 
     /// When the open page was last saved, and whether it has been edited here since it opened
     /// (the line under the title then says "just now").
@@ -304,6 +310,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         self.title = title
         self.editedAt = editedAt
         editedHere = false
+        figureNumbers = nil
         heights.removeAll(keepingCapacity: true)
         pendingRows.removeAll()
         // The page opens at its top. Its first screenful is measured before it is drawn (no row is
@@ -366,6 +373,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     private func apply(_ change: EditorChange) {
         guard let state else { return }
         noteEdited()
+        figureNumbers = nil
         switch change {
         case .structure:
             clearSelection()
@@ -373,6 +381,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
             if let id = selectedDiagramID, !isDiagramBlock(id) { clearDiagramSelection() }
             // Row numbers change, and the table asks again for every height it needs.
             pendingRows.removeAll()
+            keepDiagramCells()
             table.reloadData()
         case .rows(let indexes):
             if let id = selectedDiagramID, !isDiagramBlock(id) { clearDiagramSelection() }
@@ -448,11 +457,21 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     func diagramMenu(for id: String) -> NSMenu? {
         guard selectDiagram(id) else { return nil }
         let menu = NSMenu()
-        let delete = NSMenuItem(title: "Delete Diagram", action: #selector(deleteDiagramFromMenu(_:)), keyEquivalent: "")
+        let delete = NSMenuItem(title: "Delete figure", action: #selector(deleteDiagramFromMenu(_:)), keyEquivalent: "")
         delete.target = self
         delete.representedObject = id
         menu.addItem(delete)
         return menu
+    }
+
+    /// The diagram's place among the page's diagrams, from the top.
+    func figureNumber(of blockID: String) -> Int {
+        if figureNumbers == nil, let state {
+            var numbers: [String: Int] = [:]
+            for block in state.blocks where block.type == .diagram { numbers[block.id] = numbers.count + 1 }
+            figureNumbers = numbers
+        }
+        return figureNumbers?[blockID] ?? 1
     }
 
     @objc private func deleteDiagramFromMenu(_ sender: NSMenuItem) {
@@ -760,7 +779,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         let block = state.blocks[row - 1]
         settleHeight(block, row: row)
         let cell: NSView = block.type.hasText ? dequeue("text") as TextBlockCell
-            : block.type == .diagram ? dequeue("diagram") as DiagramBlockCell : dequeue("static") as StaticBlockCell
+            : block.type == .diagram ? diagramCells.removeValue(forKey: block.id) ?? dequeue("diagram") as DiagramBlockCell
+            : dequeue("static") as StaticBlockCell
         configure(cell, for: block, index: row - 1)
         return cell
     }
@@ -776,6 +796,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     /// Leftovers stay for later switches (pages need different kinds of cells, a diagram's being
     /// the costliest), up to a cap per kind.
     private func collectCellsForReuse() {
+        diagramCells.values.forEach(spareDiagramCell)
+        diagramCells.removeAll()
         let rows = table.rows(in: table.visibleRect)
         for row in rows.lowerBound..<rows.upperBound {
             guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NSTableCellView,
@@ -783,6 +805,29 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
             cell.removeFromSuperview()
             spareCells[id, default: []].append(cell)
         }
+    }
+
+    /// Just before a structure change rebuilds the rows: takes the diagram cells on screen out of
+    /// them, kept by block, for the same blocks' rows. Otherwise the table hands its diagram cells
+    /// back in any order, and a drawing moved to another cell loads again, which restarts it.
+    /// The same holds as for `collectCellsForReuse`: the rows are about to be rebuilt anyway.
+    private func keepDiagramCells() {
+        let rows = table.rows(in: table.visibleRect)
+        for row in rows.lowerBound..<rows.upperBound {
+            guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? DiagramBlockCell else { continue }
+            cell.removeFromSuperview()
+            diagramCells[cell.blockID] = cell
+        }
+        // Cells kept for blocks that are gone (a deleted diagram, in case of undo) are not kept forever.
+        while diagramCells.count > 8, let (id, cell) = diagramCells.first {
+            diagramCells[id] = nil
+            spareDiagramCell(cell)
+        }
+    }
+
+    private func spareDiagramCell(_ cell: DiagramBlockCell) {
+        let id = NSUserInterfaceItemIdentifier("diagram")
+        if spareCells[id, default: []].count < Self.maxSpareCellsPerKind { spareCells[id, default: []].append(cell) }
     }
 
     /// The previous page's cells first, then the table's own recycling (scrolling), then a new cell.
@@ -800,7 +845,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         if let cell = view as? TextBlockCell {
             cell.configure(block, number: block.type == .numbered ? (state?.listNumber(at: index) ?? 1) : 0, controller: self)
         } else if let cell = view as? DiagramBlockCell {
-            cell.configure(block, diagram: block.props.diagramID.flatMap(diagram), controller: self)
+            cell.configure(block, diagram: block.props.diagramID.flatMap(diagram), number: figureNumber(of: block.id), controller: self)
         } else if let cell = view as? StaticBlockCell {
             let target = block.type == .pageLink ? block.props.targetPageID ?? "" : ""
             cell.configure(block, title: target.isEmpty ? "" : titleOfPage(target), icon: target.isEmpty ? nil : iconOfPage(target), controller: self)
