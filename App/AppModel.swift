@@ -271,12 +271,12 @@ final class AppModel {
             ## Connect an AI
 
             - [ ] Open Settings and connect an Assistant model
-            - [ ] Ask it to add a step-by-step diagram to a page
+            - [ ] Ask it to add a figure to a page
 
             ---
 
             Everything is saved as you type.
             """
-        try workspace.createPage(title: "Getting Started", icon: "👋", blocks: MarkdownCodec.parse(markdown))
+        try workspace.createPage(title: "Getting started", blocks: MarkdownCodec.parse(markdown))
     }
 }

@@ -199,7 +199,8 @@ struct RootView: View {
                 SidebarView(model: model)
                     .frame(width: Theme.sidebarWidth)
                 Rectangle().fill(Color(nsColor: Theme.rule)).frame(width: 1)
-                Group {
+                VStack(spacing: 0) {
+                    PageBar(model: model)
                     if model.selectedPageID != nil {
                         EditorView(model: model, generation: model.editorGeneration, diagramGeneration: model.diagramGeneration)
                     } else {
@@ -209,36 +210,22 @@ struct RootView: View {
                     }
                 }
                 .background(Color(nsColor: Theme.page))
-                .overlay(alignment: .topTrailing) {
-                    if let ai = model.ai, !ai.isPanelOpen {
-                        Button { ai.isPanelOpen = true } label: {
-                            Label("Assistant", systemImage: "sparkles").font(.system(size: 12, weight: .medium))
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color(nsColor: Theme.secondary))
-                        .padding(10)
-                        .help("Open the assistant (⌘J)")
-                    }
-                }
                 if let ai = model.ai, ai.isPanelOpen {
                     Rectangle().fill(Color(nsColor: Theme.rule)).frame(width: 1)
                     AIPanelView(model: model, ai: ai)
-                        .frame(width: 360)
+                        .frame(width: Theme.assistantWidth)
                 }
             }
             .overlay(alignment: .top) {
                 if model.showQuickFind {
                     ZStack(alignment: .top) {
-                        Color.black.opacity(0.18)
+                        Color.black.opacity(0.12)
                             .contentShape(Rectangle())
                             .onTapGesture { model.showQuickFind = false }
                         QuickFindView(model: model).padding(.top, 110)
                     }
                 }
             }
-            // An opaque base, so the translucent divider blends with the page and not the bare window.
             .background(Color(nsColor: Theme.page))
             .tint(Color(nsColor: Theme.accent))
             .ignoresSafeArea()

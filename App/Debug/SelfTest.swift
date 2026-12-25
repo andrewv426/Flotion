@@ -401,7 +401,7 @@ enum SelfTest {
         await waitFor { model.editor != nil && window() != nil }
         await pause(300)
         snapshot("01-launch")
-        check(model.title == "Getting Started", "first launch opens the welcome page")
+        check(model.title == "Getting started", "first launch opens the welcome page")
         check((model.editor?.blocks.count ?? 0) == 10, "welcome page has its 10 blocks")
         let welcomeID = model.selectedPageID
 
@@ -940,7 +940,7 @@ enum SelfTest {
         if let welcomeID {
             await model.open(welcomeID)
             await pause(300)
-            check(model.title == "Getting Started", "switching pages loads the other page")
+            check(model.title == "Getting started", "switching pages loads the other page")
             snapshot("04-welcome")
 
             // Page switches reuse the rows' cells instead of building new ones each time.
@@ -954,7 +954,7 @@ enum SelfTest {
                     await pause(300)
                 }
                 check(controller.cellsCreated == built, "switching between pages already shown builds no new cells, built \(controller.cellsCreated - built)")
-                check(model.title == "Getting Started" && model.editor?.blocks.count == 10, "the welcome page shows again after reused cells")
+                check(model.title == "Getting started" && model.editor?.blocks.count == 10, "the welcome page shows again after reused cells")
                 snapshot("04b-welcome-reused")
             }
         }
