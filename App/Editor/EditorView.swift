@@ -23,16 +23,19 @@ struct EditorView: NSViewRepresentable {
         controller.onTitleChange = { [model] in model.setTitle($0) }
         controller.onOpenPage = { [model] id in Task { await model.open(id) } }
         controller.titleOfPage = { [model] in model.title(of: $0) }
+        controller.iconOfPage = { [model] id in model.pages.first { $0.id == id }?.icon }
         controller.diagram = { [model] id in model.diagrams[id] }
         controller.ai = model.ai
         controller.onSelectionChange = { [model] in model.selection = $0 }
         controller.onAskChat = { [model] in model.askChat($0) }
+        let editedAt = model.pages.first { $0.id == model.selectedPageID }?.updatedAt
         if controller.generation != generation, let editor = model.editor {
             controller.generation = generation
             controller.diagramGeneration = diagramGeneration
-            controller.show(editor, title: model.title)
+            controller.show(editor, title: model.title, editedAt: editedAt)
         } else {
             controller.setTitle(model.title)
+            controller.setEditedAt(editedAt)
             if controller.diagramGeneration != diagramGeneration {
                 controller.diagramGeneration = diagramGeneration
                 controller.reloadDiagrams()
@@ -171,6 +174,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     var onTitleChange: ((String) -> Void)?
     var onOpenPage: ((String) -> Void)?
     var titleOfPage: (String) -> String = { _ in "Untitled" }
+    var iconOfPage: (String) -> String? = { _ in nil }
     var diagram: (String) -> Diagram? = { _ in nil }
     var diagramGeneration = 0
 
@@ -219,6 +223,11 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     private var spareCells: [NSUserInterfaceItemIdentifier: [NSTableCellView]] = [:]
     private static let maxSpareCellsPerKind = 40
     private(set) var cellsCreated = 0
+
+    /// When the open page was last saved, and whether it has been edited here since it opened
+    /// (the line under the title then says "just now").
+    private var editedAt: Date?
+    private var editedHere = false
 
     override init() {
         super.init()
@@ -286,13 +295,15 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     // MARK: Binding
 
-    func show(_ state: EditorState, title: String) {
+    func show(_ state: EditorState, title: String, editedAt: Date?) {
         let interval = signposter.beginInterval("showPage")
         closeSlashMenu()
         clearDiagramSelection()
         self.state?.onChange = nil
         self.state = state
         self.title = title
+        self.editedAt = editedAt
+        editedHere = false
         heights.removeAll(keepingCapacity: true)
         pendingRows.removeAll()
         // The page opens at its top. Its first screenful is measured before it is drawn (no row is
@@ -313,12 +324,48 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         guard newTitle != title else { return }
         title = newTitle
         if let cell = table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? TitleCell, cell.textView.string != newTitle {
-            cell.configure(title: newTitle, controller: self)
+            cell.configure(title: newTitle, edited: editedText, controller: self)
         }
+    }
+
+    // MARK: The line under the title
+
+    func setEditedAt(_ date: Date?) {
+        guard date != editedAt else { return }
+        editedAt = date
+        refreshEditedLine()
+    }
+
+    /// Called on every local edit, so it does nothing after the first.
+    private func noteEdited() {
+        guard !editedHere else { return }
+        editedHere = true
+        refreshEditedLine()
+    }
+
+    private func refreshEditedLine() {
+        (table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? TitleCell)?.editedLabel.stringValue = editedText
+    }
+
+    var editedText: String { Self.editedText(editedAt, justNow: editedHere) }
+
+    /// "Edited today at 14:02", "Edited yesterday at 18:40" or "Edited 3 Dec 2026", in the user's
+    /// own date order and clock.
+    static func editedText(_ date: Date?, justNow: Bool, now: Date = Date()) -> String {
+        if justNow { return "Edited just now" }
+        guard let date else { return "" }
+        let calendar = Calendar.current
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if calendar.isDate(date, inSameDayAs: now) { return "Edited today at \(time)" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
+            return "Edited yesterday at \(time)"
+        }
+        return "Edited " + date.formatted(.dateTime.day().month(.abbreviated).year())
     }
 
     private func apply(_ change: EditorChange) {
         guard let state else { return }
+        noteEdited()
         switch change {
         case .structure:
             clearSelection()
@@ -512,7 +559,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         let style = Theme.titleStyle
         let text = NSAttributedString(string: title, attributes: RichText.attributes(style: style))
         let width = Theme.contentColumn(in: table.bounds.width).width
-        return style.top + RichText.height(of: text, width: width, lineHeight: style.lineHeight) + style.bottom
+        return TitleCell.height(textHeight: RichText.height(of: text, width: width, lineHeight: style.lineHeight))
     }
 
     /// Measures a block and remembers the result, counting the time against `measureSlice`.
@@ -702,7 +749,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         guard let state else { return nil }
         if row == 0 {
             let cell: TitleCell = dequeue("title")
-            cell.configure(title: title, controller: self)
+            cell.configure(title: title, edited: editedText, controller: self)
             return cell
         }
         if row == endRow {
@@ -755,7 +802,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         } else if let cell = view as? DiagramBlockCell {
             cell.configure(block, diagram: block.props.diagramID.flatMap(diagram), controller: self)
         } else if let cell = view as? StaticBlockCell {
-            cell.configure(block, title: block.type == .pageLink ? titleOfPage(block.props.targetPageID ?? "") : "", controller: self)
+            let target = block.type == .pageLink ? block.props.targetPageID ?? "" : ""
+            cell.configure(block, title: target.isEmpty ? "" : titleOfPage(target), icon: target.isEmpty ? nil : iconOfPage(target), controller: self)
         }
     }
 
@@ -793,12 +841,14 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         typedSlashAt = nil
         if tv.isTitle {
             title = tv.string
+            noteEdited()
             onTitleChange?(tv.string)
             staleRows.insert(0)
             flushHeights()
             return
         }
         guard let state, state.index(of: tv.blockID) != nil else { return }
+        noteEdited()
         let caret = tv.selectedRange().location
         // A Markdown shortcut may restyle the row; `apply(.rows)` has then already refreshed it.
         let converted = state.setRuns(RichText.runs(from: tv.attributedString()), for: tv.blockID, caret: caret)

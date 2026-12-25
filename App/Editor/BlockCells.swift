@@ -130,28 +130,47 @@ class FlippedCell: NSTableCellView {
 /// A row with editable text and an optional marker (bullet, number, checkbox, quote bar).
 final class TextBlockCell: FlippedCell {
     let blockTextView = BlockTextView.make()
-    private let marker = NSTextField(labelWithString: "")
-    private let checkbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let number = NSTextField(labelWithString: "")
+    private let bullet = NSView()
+    let checkbox = TodoCheckbox()
     private let bar = NSView()
-    private let backdrop = NSView()
+    let backdrop = NSView()
     private var block = Block()
     private var style = Theme.style(for: .paragraph)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        backdrop.wantsLayer = true
-        backdrop.layer?.cornerRadius = 4
-        bar.wantsLayer = true
+        for view in [backdrop, bar, bullet] { view.wantsLayer = true }
+        backdrop.layer?.cornerRadius = 5
+        bullet.layer?.cornerRadius = 2.5
+        number.font = .monospacedDigitSystemFont(ofSize: 16, weight: .regular)
+        number.textColor = Theme.secondary
+        number.alignment = .right
         addSubview(backdrop)
         addSubview(bar)
-        addSubview(marker)
+        addSubview(bullet)
+        addSubview(number)
         addSubview(checkbox)
         addSubview(blockTextView)
         checkbox.target = self
         checkbox.action = #selector(toggleCheckbox)
+        applyLayerColors()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyLayerColors()
+    }
+
+    private func applyLayerColors() {
+        withEffectiveAppearance {
+            backdrop.layer?.backgroundColor = Theme.wash.cgColor
+            bar.layer?.backgroundColor = Theme.accent.cgColor
+            bullet.layer?.backgroundColor = Theme.secondary.cgColor
+        }
+    }
 
     func configure(_ block: Block, number: Int, controller: EditorController) {
         self.block = block
@@ -167,17 +186,13 @@ final class TextBlockCell: FlippedCell {
         }
         blockTextView.typingAttributes = RichText.attributes(style: style, dimmed: block.type == .todo && block.props.checked == true)
 
-        marker.isHidden = !(block.type == .bullet || block.type == .numbered)
-        marker.stringValue = block.type == .bullet ? "•" : "\(number)."
-        marker.font = block.type == .bullet ? .systemFont(ofSize: 20) : .systemFont(ofSize: 16)
-        marker.textColor = Theme.ink
-        marker.alignment = block.type == .bullet ? .center : .right
+        bullet.isHidden = block.type != .bullet
+        self.number.isHidden = block.type != .numbered
+        self.number.stringValue = "\(number)."
         checkbox.isHidden = block.type != .todo
         checkbox.state = block.props.checked == true ? .on : .off
         bar.isHidden = block.type != .quote
-        bar.layer?.backgroundColor = Theme.ink.cgColor
         backdrop.isHidden = block.type != .code
-        backdrop.layer?.backgroundColor = Theme.wash.cgColor
         needsLayout = true
         blockTextView.needsDisplay = true
     }
@@ -190,16 +205,79 @@ final class TextBlockCell: FlippedCell {
         let textHeight = bounds.height - style.top - style.bottom
         blockTextView.frame = NSRect(x: textX, y: style.top, width: column.width - inset - (block.type == .code ? 16 : 0), height: textHeight)
         let markerX = column.x + CGFloat(block.depth) * Theme.indentStep
-        marker.frame = NSRect(x: markerX - (block.type == .numbered ? 8 : 0), y: style.top + (block.type == .bullet ? -2 : 1),
-                              width: Theme.markerWidth + (block.type == .numbered ? 4 : 0), height: style.lineHeight)
-        checkbox.frame = NSRect(x: markerX + 1, y: style.top + 3, width: 18, height: 18)
-        bar.frame = NSRect(x: markerX, y: 2, width: 3, height: bounds.height - 4)
+        // Markers sit on the middle of the first line.
+        let lineMid = style.top + style.lineHeight / 2
+        bullet.frame = NSRect(x: markerX + 6, y: (lineMid - 2.5).rounded(), width: 5, height: 5)
+        number.frame = NSRect(x: markerX - 12, y: lineMid - 9, width: Theme.markerWidth + 4, height: 20)
+        checkbox.frame = NSRect(x: markerX - 1.5, y: (lineMid - 9).rounded(), width: 18, height: 18)
+        bar.frame = NSRect(x: markerX, y: style.top - 2, width: 2, height: textHeight + 4)
         backdrop.frame = NSRect(x: markerX, y: 4, width: column.width - CGFloat(block.depth) * Theme.indentStep, height: bounds.height - 8)
     }
 
     @objc private func toggleCheckbox() {
         blockTextView.controller?.toggleChecked(block.id)
     }
+}
+
+/// A to-do's box. Still a real checkbox (state, Space to toggle, accessibility), drawn in the page's style:
+/// a quiet outline, or the accent with a tick when done.
+final class TodoCheckbox: NSButton {
+    private var hovering = false
+    private var hoverArea: NSTrackingArea?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setButtonType(.switch)
+        title = ""
+        isBordered = false
+        setAccessibilityLabel("Done")
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var isFlipped: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+
+    private var box: NSRect {
+        NSRect(x: (bounds.width - 15) / 2, y: (bounds.height - 15) / 2, width: 15, height: 15)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if state == .on {
+            (isEnabled ? Theme.accent : Theme.quiet).setFill()
+            NSBezierPath(roundedRect: box, xRadius: 3.5, yRadius: 3.5).fill()
+            let tick = NSBezierPath()
+            tick.move(to: NSPoint(x: box.minX + 3.8, y: box.minY + 7.8))
+            tick.line(to: NSPoint(x: box.minX + 6.4, y: box.minY + 10.4))
+            tick.line(to: NSPoint(x: box.minX + 11.2, y: box.minY + 4.8))
+            tick.lineWidth = 1.6
+            tick.lineCapStyle = .round
+            tick.lineJoinStyle = .round
+            Theme.onAccent.setStroke()
+            tick.stroke()
+        } else {
+            let outline = NSBezierPath(roundedRect: box.insetBy(dx: 0.625, dy: 0.625), xRadius: 3, yRadius: 3)
+            outline.lineWidth = 1.25
+            (hovering && isEnabled ? Theme.secondary : Theme.quiet).setStroke()
+            outline.stroke()
+        }
+    }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: box, xRadius: 3.5, yRadius: 3.5).fill()
+    }
+
+    override var focusRingMaskBounds: NSRect { box }
 }
 
 private extension BlockType {
@@ -216,8 +294,10 @@ private extension BlockType {
     }
 }
 
+/// The page title and, under it, when the page was last edited.
 final class TitleCell: FlippedCell {
     let textView = BlockTextView.make()
+    let editedLabel = NSTextField(labelWithString: "")
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -227,32 +307,45 @@ final class TitleCell: FlippedCell {
         textView.placeholder = "Untitled"
         textView.typingAttributes = RichText.attributes(style: Theme.titleStyle)
         textView.setAccessibilityIdentifier("page-title")
+        editedLabel.font = Theme.metaFont
+        editedLabel.textColor = Theme.secondary
+        editedLabel.lineBreakMode = .byTruncatingTail
+        editedLabel.setAccessibilityIdentifier("page-edited")
         addSubview(textView)
+        addSubview(editedLabel)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func configure(title: String, controller: EditorController) {
+    func configure(title: String, edited: String, controller: EditorController) {
         textView.controller = controller
         textView.delegate = controller
         if textView.string != title {
             textView.textStorage?.setAttributedString(NSAttributedString(string: title, attributes: RichText.attributes(style: Theme.titleStyle)))
         }
+        if editedLabel.stringValue != edited { editedLabel.stringValue = edited }
         needsLayout = true
+    }
+
+    /// The title text's height for the row's height (see `EditorController.titleHeight`).
+    static func height(textHeight: CGFloat) -> CGFloat {
+        Theme.titleStyle.top + textHeight + Theme.metaGap + Theme.metaLineHeight + Theme.titleRowBottom
     }
 
     override func layout() {
         super.layout()
         let column = Theme.contentColumn(in: bounds.width)
-        textView.frame = NSRect(x: column.x, y: Theme.titleStyle.top, width: column.width,
-                                height: bounds.height - Theme.titleStyle.top - Theme.titleStyle.bottom)
+        let textHeight = bounds.height - Theme.titleStyle.top - Theme.metaGap - Theme.metaLineHeight - Theme.titleRowBottom
+        textView.frame = NSRect(x: column.x, y: Theme.titleStyle.top, width: column.width, height: textHeight)
+        // A label draws its text 2 pt in from its frame.
+        editedLabel.frame = NSRect(x: column.x - 2, y: textView.frame.maxY + Theme.metaGap, width: column.width + 4, height: Theme.metaLineHeight)
     }
 }
 
 /// Rows without editable text: divider and sub-page link.
 final class StaticBlockCell: FlippedCell {
-    private let line = NSView()
-    private let label = NSButton(title: "", target: nil, action: nil)
+    let line = NSView()
+    let label = NSButton(title: "", target: nil, action: nil)
     private var block = Block()
     private weak var controller: EditorController?
 
@@ -261,23 +354,44 @@ final class StaticBlockCell: FlippedCell {
         line.wantsLayer = true
         label.isBordered = false
         label.alignment = .left
-        label.font = .systemFont(ofSize: 16)
+        label.lineBreakMode = .byTruncatingTail
         label.target = self
         label.action = #selector(activate)
         addSubview(line)
         addSubview(label)
+        applyLayerColors()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func configure(_ block: Block, title: String, controller: EditorController) {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyLayerColors()
+    }
+
+    private func applyLayerColors() {
+        withEffectiveAppearance { line.layer?.backgroundColor = Theme.rule.cgColor }
+    }
+
+    /// `icon` is the linked page's own icon, shown only when it has one.
+    func configure(_ block: Block, title: String, icon: String?, controller: EditorController) {
         self.block = block
         self.controller = controller
         line.isHidden = block.type != .divider
-        line.layer?.backgroundColor = Theme.rule.cgColor
         label.isHidden = block.type == .divider
-        label.title = "📄  \(title)"
-        label.contentTintColor = Theme.ink
+        if block.type == .pageLink {
+            let text = NSMutableAttributedString()
+            let font = Theme.style(for: .paragraph).font
+            if let icon, !icon.isEmpty {
+                text.append(NSAttributedString(string: icon + "  ", attributes: [.font: font]))
+            }
+            text.append(NSAttributedString(string: title, attributes: [
+                .font: font, .foregroundColor: Theme.ink,
+                .underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: Theme.quiet,
+            ]))
+            label.attributedTitle = text
+            label.setAccessibilityLabel(title)
+        }
         needsLayout = true
     }
 
@@ -286,7 +400,11 @@ final class StaticBlockCell: FlippedCell {
         let column = Theme.contentColumn(in: bounds.width)
         let x = column.x + CGFloat(block.depth) * Theme.indentStep
         line.frame = NSRect(x: x, y: (bounds.height / 2).rounded(), width: column.width - (x - column.x), height: 1)
-        label.frame = NSRect(x: x, y: 3, width: column.width - (x - column.x), height: bounds.height - 6)
+        label.frame = NSRect(x: x, y: 3, width: min(label.intrinsicContentSize.width, column.width - (x - column.x)), height: bounds.height - 6)
+    }
+
+    override func resetCursorRects() {
+        if !label.isHidden { addCursorRect(label.frame, cursor: .pointingHand) }
     }
 
     @objc private func activate() {
