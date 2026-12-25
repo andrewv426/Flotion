@@ -73,7 +73,7 @@ step "Respond": The API returns the feed to the browser.
 ```
 
 - `flow right` and `flow down` set the layout direction. Declare each node before referencing its ID in an edge or step.
-- Edges connect nodes with `->` (forward), `<-` (backward, keeping the left node earlier in layout), `<->` (bidirectional), or `--` (undirected), and can be chained (`a -> b <- c`).
+- Edges connect nodes with `->` and can be chained (`a -> b -> c`). Add `{type: backward}` (keeps the left node earlier in layout), `{type: bidirectional}`, or `{type: undirected}`, combinable with `{style: dashed}`.
 - `group` draws a boundary around related nodes. `step "Title": caption` adds a frame to the player and starts that step’s list of changes.
 - `send` always uses `->` to animate a message along any declared edge in either direction (temporarily pointing the arrowhead that way), and `focus` dims the surrounding nodes for that step. Changes made with `tag`, `mark`, `set`, `hide`, and `show` carry forward.
 

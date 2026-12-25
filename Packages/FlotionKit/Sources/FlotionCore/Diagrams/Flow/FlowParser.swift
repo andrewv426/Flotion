@@ -4,7 +4,7 @@ import Foundation
 ///
 ///     flow right | down
 ///     id: Label {shape: box | pill | circle | diamond | database}
-///     a -> b: label {style: dashed}   # also <-, <->, -- and mixed chains
+///     a -> b: label {type: forward | backward | bidirectional | undirected, style: dashed}
 ///     group id "Title" {  ...nodes...  }
 ///     step "Title": caption
 ///       send a -> b: label    focus a, b    tag a: status    mark a: good
@@ -44,6 +44,12 @@ private struct Reader {
                                       "gray": "muted", "grey": "muted", "clear": "none"]
     private static let tones = FlowTone.allCases.map(\.rawValue) + ["none"]
     private static let shapes = FlowShape.allCases.map(\.rawValue)
+    private static let edgeKinds = FlowEdgeKind.allCases.map(\.rawValue)
+    private static let edgeKindAliases = [
+        "fwd": "forward", "bwd": "backward", "back": "backward", "reverse": "backward",
+        "bi": "bidirectional", "both": "bidirectional", "two-way": "bidirectional", "twoway": "bidirectional",
+        "none": "undirected", "plain": "undirected", "line": "undirected", "link": "undirected",
+    ]
 
     private mutating func fail(_ line: Int, _ message: String) { issues.append(FlowIssue(line: line, message: message)) }
 
@@ -164,15 +170,33 @@ private struct Reader {
     }
 
     private mutating func targets(_ list: String, _ line: Int, allowEdges: Bool) -> [FlowTarget] {
-        let parts = list.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let parts = Self.splitTopLevel(list, by: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         if parts.isEmpty { fail(line, "name at least one node") }
         var out: [FlowTarget] = []
         for part in parts {
-            if let ref = Self.edgeRef(part) {
+            let block = Self.attributeBlock(part)
+            let target = block?.rest ?? part
+            if let pair = Self.pair(target) {
                 guard allowEdges else { fail(line, "this takes nodes or groups, not edges"); continue }
-                guard knownNode(ref.from, line) != nil, knownNode(ref.to, line) != nil else { continue }
-                if let index = edge(matching: ref.from, kind: ref.kind, to: ref.to) { out.append(.edge(index)) }
-                else { fail(line, "no edge `\(ref.from) \(ref.kind.operatorSymbol) \(ref.to)`") }
+                var kind: FlowEdgeKind?
+                if let block {
+                    let parsed = parseEdgeTargetKind(block.inner, line)
+                    guard parsed.valid else { continue }
+                    kind = parsed.kind
+                }
+                guard knownNode(pair.0, line) != nil, knownNode(pair.1, line) != nil else { continue }
+                if let index = edge(matching: pair.0, kind: kind, to: pair.1) {
+                    out.append(.edge(index))
+                } else if let kind {
+                    fail(line, "no edge `\(pair.0) -> \(pair.1) {type: \(kind.rawValue)}`")
+                } else {
+                    fail(line, "no edge `\(pair.0) -> \(pair.1)`")
+                }
+            } else if let hint = Self.legacyEdgeHint(target) {
+                if allowEdges { fail(line, "cannot read edge `\(part)`.\(hint)") }
+                else { fail(line, "this takes nodes or groups, not edges") }
+            } else if block != nil {
+                fail(line, "only edge targets take `{type: ...}`")
             } else if nodeAt[part] != nil {
                 out.append(.node(part))
             } else if groupAt[part] != nil {
@@ -217,7 +241,12 @@ private struct Reader {
         return nil
     }
 
-    private func edge(matching a: String, kind: FlowEdgeKind, to b: String) -> Int? {
+    private func edge(matching a: String, kind: FlowEdgeKind?, to b: String) -> Int? {
+        guard let kind else {
+            // plain `a -> b` matches an edge pointing a -> b first, then a symmetric edge
+            if let index = diagram.edges.firstIndex(where: { $0.points(from: a, to: b) }) { return index }
+            return diagram.edges.firstIndex { $0.kind.isSymmetric && $0.connects(a, b) }
+        }
         if kind.isSymmetric {
             return diagram.edges.firstIndex { $0.kind == kind && $0.connects(a, b) }
         }
@@ -225,12 +254,61 @@ private struct Reader {
         return diagram.edges.firstIndex { $0.points(from: src, to: dst) }
     }
 
-    private func hasDuplicateEdge(from a: String, kind: FlowEdgeKind, to b: String) -> Bool {
+    private func duplicateEdgeMessage(from a: String, kind: FlowEdgeKind, to b: String) -> String? {
         if kind.isSymmetric {
-            return diagram.edges.contains { $0.kind.isSymmetric && $0.connects(a, b) }
+            guard let existing = diagram.edges.first(where: { $0.kind.isSymmetric && $0.connects(a, b) }) else { return nil }
+            if existing.kind == kind {
+                let article = kind == .undirected ? "an" : "a"
+                return "\(article) \(kind.rawValue) edge between `\(a)` and `\(b)` is already declared on line \(existing.line)"
+            }
+            return "a symmetric (`\(existing.kind.rawValue)`) edge between `\(a)` and `\(b)` is already declared on line \(existing.line)"
         }
         let (src, dst) = kind == .forward ? (a, b) : (b, a)
-        return diagram.edges.contains { $0.points(from: src, to: dst) }
+        guard let existing = diagram.edges.first(where: { $0.points(from: src, to: dst) }) else { return nil }
+        if existing.from == a && existing.to == b && existing.kind == kind {
+            let suffix = kind == .forward ? "" : " {type: \(kind.rawValue)}"
+            return "`\(a) -> \(b)\(suffix)` is already declared on line \(existing.line)"
+        }
+        return "an edge pointing from `\(src)` to `\(dst)` is already declared on line \(existing.line)"
+    }
+
+    private mutating func parseAttributes(_ inner: String, _ line: Int) -> (attrs: [(key: String, value: String)], valid: Bool) {
+        var out: [(key: String, value: String)] = []
+        var valid = true
+        for part in inner.split(whereSeparator: { $0 == "," || $0 == ";" }).map({ $0.trimmingCharacters(in: .whitespaces) }) where !part.isEmpty {
+            let pieces = part.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if pieces.count == 2, !pieces[0].isEmpty, pieces[0].allSatisfy(\.isLetter), !pieces[1].isEmpty {
+                out.append((pieces[0].lowercased(), pieces[1].lowercased()))
+            } else {
+                fail(line, "attributes are written `{key: value}`, got `\(part)`")
+                valid = false
+            }
+        }
+        return (out, valid)
+    }
+
+    private mutating func parseEdgeKind(_ value: String, _ line: Int) -> FlowEdgeKind? {
+        if let kind = FlowEdgeKind(rawValue: value) { return kind }
+        let guess = Self.edgeKindAliases[value] ?? Self.closest(value, in: Self.edgeKinds)
+        fail(line, "type must be one of \(Self.edgeKinds.joined(separator: ", "))" + Self.didYouMean(guess))
+        return nil
+    }
+
+    private mutating func parseEdgeTargetKind(_ inner: String, _ line: Int) -> (kind: FlowEdgeKind?, valid: Bool) {
+        let parsed = parseAttributes(inner, line)
+        var valid = parsed.valid
+        var kind: FlowEdgeKind?
+        for (key, value) in parsed.attrs {
+            if key != "type" {
+                fail(line, "edge targets take `type`, got `\(key)`")
+                valid = false
+            } else if let found = parseEdgeKind(value, line) {
+                kind = found
+            } else {
+                valid = false
+            }
+        }
+        return (kind, valid)
     }
 
     // MARK: Declarations
@@ -240,32 +318,31 @@ private struct Reader {
         var attributes: [(key: String, value: String)] = []
         if let block = Self.attributeBlock(s) {
             s = block.rest
-            for part in block.inner.split(whereSeparator: { $0 == "," || $0 == ";" }).map({ $0.trimmingCharacters(in: .whitespaces) }) where !part.isEmpty {
-                let pieces = part.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                if pieces.count == 2, !pieces[0].isEmpty, pieces[0].allSatisfy(\.isLetter), !pieces[1].isEmpty {
-                    attributes.append((pieces[0].lowercased(), pieces[1].lowercased()))
-                } else {
-                    fail(line, "attributes are written `{key: value}`, got `\(part)`")
-                }
-            }
+            attributes = parseAttributes(block.inner, line).attrs
         }
         let colon = s.firstIndex(of: ":")
         let head = (colon.map { String(s[..<$0]) } ?? s).trimmingCharacters(in: .whitespaces)
         let label = colon.map { Self.unquote(String(s[s.index(after: $0)...])) } ?? ""
         let enter = diagram.steps.count - 1
 
-        if let chain = Self.edgeChain(head) {
+        if let ids = Self.arrowChain(head) {
+            var kind = FlowEdgeKind.forward
             var dashed = false
             for (key, value) in attributes {
-                if key != "style" { fail(line, "edges take `style`, got `\(key)`") }
-                else if value == "dashed" || value == "solid" { dashed = value == "dashed" }
-                else { fail(line, "style must be `dashed` or `solid`") }
+                if key == "type" {
+                    if let parsed = parseEdgeKind(value, line) { kind = parsed }
+                } else if key == "style" {
+                    if value == "dashed" || value == "solid" { dashed = value == "dashed" }
+                    else { fail(line, "style must be `dashed` or `solid`") }
+                } else {
+                    fail(line, "edges take `type` or `style`, got `\(key)`")
+                }
             }
-            for (a, kind, b) in chain {
+            for (a, b) in zip(ids, ids.dropFirst()) {
                 guard knownNode(a, line) != nil, knownNode(b, line) != nil else { continue }
                 if a == b { fail(line, "`\(a)` cannot point at itself"); continue }
-                if hasDuplicateEdge(from: a, kind: kind, to: b) {
-                    fail(line, "`\(a) \(kind.operatorSymbol) \(b)` is already declared")
+                if let conflict = duplicateEdgeMessage(from: a, kind: kind, to: b) {
+                    fail(line, conflict)
                     continue
                 }
                 if diagram.edges.count >= FlowParser.maxEdges { fail(line, "a diagram can have at most \(FlowParser.maxEdges) edges"); continue }
@@ -298,6 +375,8 @@ private struct Reader {
         var hint = ""
         if statement.contains("-->") || statement.contains("<--") || statement.contains("==>") || statement.contains("-.->") || statement.contains("---") {
             hint = " Edges are written `a -> b: label`."
+        } else if let edgeHint = Self.legacyEdgeHint(head) {
+            hint = edgeHint
         } else if statement.contains("[") || statement.contains("(") {
             hint = " Nodes are written `id: Label {shape: box}`."
         }
@@ -319,63 +398,47 @@ private struct Reader {
         return String(s.prefix(while: isIDPart))
     }
 
-    /// `a -> b` with both sides valid ids (used by `send`).
+    private static func hasInvalidArrow(_ s: String) -> Bool {
+        s.contains("-->") || s.contains("<--") || s.contains("-.->") || s.contains("<->")
+    }
+
+    private static func legacyEdgeHint(_ s: String) -> String? {
+        if s.contains("<->") { return " Use `a -> b {type: bidirectional}` for a two-way edge." }
+        if s.contains("<-") && !s.contains("<--") { return " Use `a -> b {type: backward}` for a backward edge." }
+        if s.contains(" -- ") || s.hasSuffix(" --") { return " Use `a -> b {type: undirected}` for an undirected edge." }
+        return nil
+    }
+
+    /// `a -> b -> c` where every segment is a valid id.
+    private static func arrowChain(_ s: String) -> [String]? {
+        guard s.contains("->"), !hasInvalidArrow(s) else { return nil }
+        let ids = s.components(separatedBy: "->").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard ids.count >= 2, ids.allSatisfy(isID) else { return nil }
+        return ids
+    }
+
+    /// `a -> b` with both sides valid ids.
     private static func pair(_ s: String) -> (String, String)? {
-        guard let ref = edgeRef(s), ref.kind == .forward else { return nil }
-        return (ref.from, ref.to)
+        guard let ids = arrowChain(s), ids.count == 2 else { return nil }
+        return (ids[0], ids[1])
     }
 
-    /// A single edge reference using any of `->`, `<-`, `<->`, or `--`.
-    private static func edgeRef(_ s: String) -> (from: String, kind: FlowEdgeKind, to: String)? {
-        guard let chain = edgeChain(s), chain.count == 1 else { return nil }
-        return chain[0]
-    }
-
-    /// Parses `a op b (op c)*` left-to-right where each `op` is `<->`, `<-`, `->`, or `--`.
-    private static func edgeChain(_ s: String) -> [(from: String, kind: FlowEdgeKind, to: String)]? {
-        var i = s.startIndex
-        func skipSpaces() {
-            while i < s.endIndex, s[i].isWhitespace { i = s.index(after: i) }
-        }
-        func match(_ token: String) -> Bool {
-            guard s[i...].hasPrefix(token) else { return false }
-            i = s.index(i, offsetBy: token.count)
-            return true
-        }
-        func readID() -> String? {
-            guard i < s.endIndex, isIDStart(s[i]) else { return nil }
-            let start = i
-            i = s.index(after: i)
-            while i < s.endIndex, isIDPart(s[i]) {
-                if s[i] == "-" {
-                    let next = s.index(after: i)
-                    if next < s.endIndex, s[next] == ">" || s[next] == "-" { break }
-                }
-                i = s.index(after: i)
+    /// Splits by `separator` outside `{...}` so comma-separated attributes inside an edge target stay together.
+    private static func splitTopLevel(_ s: String, by separator: Character) -> [String] {
+        var out: [String] = []
+        var start = s.startIndex
+        var depth = 0
+        for index in s.indices {
+            let c = s[index]
+            if c == "{" { depth += 1 }
+            else if c == "}", depth > 0 { depth -= 1 }
+            else if c == separator, depth == 0 {
+                out.append(String(s[start..<index]))
+                start = s.index(after: index)
             }
-            return String(s[start..<i])
         }
-        func readOp() -> FlowEdgeKind? {
-            if match("<->") { return .bidirectional }
-            if match("<-") { return .backward }
-            if match("->") { return .forward }
-            if match("--") { return .undirected }
-            return nil
-        }
-
-        skipSpaces()
-        guard var current = readID() else { return nil }
-        var out: [(from: String, kind: FlowEdgeKind, to: String)] = []
-        while true {
-            skipSpaces()
-            if i == s.endIndex { break }
-            guard let kind = readOp() else { return nil }
-            skipSpaces()
-            guard let next = readID() else { return nil }
-            out.append((current, kind, next))
-            current = next
-        }
-        return out.isEmpty ? nil : out
+        out.append(String(s[start...]))
+        return out
     }
 
     /// `#` starts a comment when it begins the line or follows a space, outside quotes.

@@ -48,15 +48,6 @@ extension FlowEdgeKind {
         }
     }
 
-    var operatorSymbol: String {
-        switch self {
-        case .forward: "->"
-        case .backward: "<-"
-        case .bidirectional: "<->"
-        case .undirected: "--"
-        }
-    }
-
     var isSymmetric: Bool { self == .bidirectional || self == .undirected }
 }
 
@@ -77,7 +68,7 @@ extension FlowEdge {
         (from == a && to == b) || (from == b && to == a)
     }
 
-    /// Whether this is a directed edge (`->` or `<-`) whose effective direction is `src -> dst`.
+    /// Whether this is a directed edge (`forward` or `backward`) whose effective direction is `src -> dst`.
     func points(from src: String, to dst: String) -> Bool {
         switch kind {
         case .forward: from == src && to == dst

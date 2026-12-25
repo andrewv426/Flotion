@@ -196,7 +196,10 @@ enum SelfTest {
             c: Gamma
             d: Delta
             e: Epsilon
-            a -> b <- c <-> d -- e
+            a -> b
+            b -> c {type: backward}
+            c -> d {type: bidirectional}
+            d -> e {type: undirected}
             step "Resting"
             step "Send"
               send a -> b: fwd

@@ -114,7 +114,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
                  lineBoth: Self.line(path.points, horizontal: H, trimStart: true, trimEnd: true),
                  lineNone: Self.line(path.points, horizontal: H, trimStart: false, trimEnd: false),
                  headHi: Self.head(path.points, horizontal: H, atEnd: true), headLo: Self.head(path.points, horizontal: H, atEnd: false),
-                 lx: path.label.x, ly: path.label.y, anchor: path.labelStartsAtPoint ? "start" : "middle",
+                 lx: path.label.x, ly: path.label.y, anchor: path.labelAnchor.rawValue,
                  solid: !edge.dashed, inGroup: path.insideGroup)
         }
         groups = zip(diagram.groups, layout.groups).map { group, box in
