@@ -823,7 +823,7 @@ enum SelfTest {
             // SwiftUI keeps its accessibility identifier off the AppKit view, so find the field by its hint.
             func findField(_ view: NSView?, placeholder: String) -> NSTextField? {
                 guard let view else { return nil }
-                if let field = view as? NSTextField, field.isEditable, field.placeholderString == placeholder { return field }
+                if let field = view as? NSTextField, field.isEditable, field.placeholderText == placeholder { return field }
                 for sub in view.subviews { if let found = findField(sub, placeholder: placeholder) { return found } }
                 return nil
             }
@@ -838,7 +838,9 @@ enum SelfTest {
             // that does not have focus (the user is working in another app) cannot check this.
             if !NSApp.isActive {
                 log.append("skip Shift-Return in the chat composer: needs keyboard focus; run FLOTION_FOREGROUND=1 Scripts/selftest.sh")
-            } else if let field = findField(window()?.contentView, placeholder: "Ask, or say what to change…"), window()?.makeFirstResponder(field) == true,
+            } else if let field = findField(window()?.contentView, placeholder: AIPanelView.placeholder(
+                pageTitle: model.title, hasSelection: model.selection != nil, workspaceTools: ai.provider.supportsWorkspaceTools)),
+                      window()?.makeFirstResponder(field) == true,
                let editor = window()?.firstResponder as? NSTextView {
                 let sent = ai.chat.messages.count
                 editor.insertText("line one", replacementRange: editor.selectedRange())

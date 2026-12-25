@@ -139,12 +139,12 @@ struct SlashMenuView: View {
         guard session.query.isEmpty else { return [] }
         let blocksStart = session.matches.firstIndex { $0.action != .askAI } ?? session.matches.count
         var result: [(String, Int)] = []
-        if blocksStart > 0 { result.append(("AI", 0)) }
+        if blocksStart > 0 { result.append(("Assistant", 0)) }
         if blocksStart < session.matches.count { result.append(("Basic blocks", blocksStart)) }
         return result
     }
 
-    private static let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+    private static let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -179,7 +179,7 @@ struct SlashMenuView: View {
                     ForEach(Array(session.matches.enumerated()), id: \.element.id) { index, command in
                         if let section = sections.first(where: { $0.start == index }) {
                             Text(section.title)
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.system(size: 11.5))
                                 .foregroundStyle(Color(nsColor: Theme.secondary))
                                 .padding(.horizontal, 12)
                                 .padding(.bottom, 5)
@@ -233,7 +233,7 @@ private struct SlashMenuRow: View {
         }
         .padding(.horizontal, 8)
         .frame(height: SlashMenuPresenter.rowHeight)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: isSelected ? Theme.wash : .clear)))
+        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color(nsColor: isSelected ? Theme.accentWash : .clear)))
         .padding(.horizontal, SlashMenuPresenter.listPadding)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(command.title), \(command.detail)")
@@ -241,21 +241,24 @@ private struct SlashMenuRow: View {
     }
 
     @ViewBuilder private var icon: some View {
-        switch command.action {
-        case .askAI:
-            Image(systemName: "sparkles").font(.system(size: 14)).foregroundStyle(Color(nsColor: Theme.accent))
-        case .turnInto(let type):
-            switch type {
-            case .heading1: badge("H1")
-            case .heading2: badge("H2")
-            case .heading3: badge("H3")
-            default: Image(systemName: Self.symbol(for: type)).font(.system(size: 14))
+        Group {
+            switch command.action {
+            case .askAI:
+                Image(systemName: "text.cursor").font(.system(size: 13))
+            case .turnInto(let type):
+                switch type {
+                case .heading1: badge("H1")
+                case .heading2: badge("H2")
+                case .heading3: badge("H3")
+                default: Image(systemName: Self.symbol(for: type)).font(.system(size: 13))
+                }
             }
         }
+        .foregroundStyle(Color(nsColor: Theme.secondary))
     }
 
     private func badge(_ text: String) -> some View {
-        Text(text).font(.system(size: 12, weight: .semibold))
+        Text(text).font(.system(size: 11.5, weight: .semibold))
     }
 
     private static func symbol(for type: BlockType) -> String {

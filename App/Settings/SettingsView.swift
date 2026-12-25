@@ -48,6 +48,9 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(Color(nsColor: Theme.page))
+        .tint(Color(nsColor: Theme.accent))
         .frame(width: 560, height: 580)
         .task { await model.ai?.refreshStatus() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

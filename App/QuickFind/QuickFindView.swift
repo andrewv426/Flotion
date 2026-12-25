@@ -17,46 +17,71 @@ struct QuickFindView: View {
         }
     }
 
+    private var isRecent: Bool { query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    /// The page above a hit's page, shown on the right of its row.
+    private func parentTitle(of pageID: String) -> String? {
+        guard let parentID = model.pages.first(where: { $0.id == pageID })?.parentID else { return nil }
+        return model.title(of: parentID)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Color(nsColor: Theme.secondary))
-                TextField("Search pages…", text: $query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 16))
-                    .focused($focused)
-                    .onSubmit { open(index) }
-                    .accessibilityIdentifier("quick-find-field")
-            }
-            .padding(14)
+            TextField("Search pages", text: $query)
+                .textFieldStyle(.plain)
+                .font(.system(size: 16))
+                .foregroundStyle(Color(nsColor: Theme.ink))
+                .focused($focused)
+                .onSubmit { open(index) }
+                .accessibilityIdentifier("quick-find-field")
+                .padding(.horizontal, 16)
+                .frame(height: 48)
 
             if !rows.isEmpty {
                 Rectangle().fill(Color(nsColor: Theme.rule)).frame(height: 1)
-                VStack(spacing: 1) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if isRecent {
+                        Text("Recent")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color(nsColor: Theme.secondary))
+                            .padding(.horizontal, 10)
+                            .padding(.top, 4)
+                            .padding(.bottom, 4)
+                    }
                     ForEach(Array(rows.enumerated()), id: \.offset) { i, hit in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(hit.pageTitle.isEmpty ? "Untitled" : hit.pageTitle).font(.system(size: 14, weight: .medium)).lineLimit(1)
-                            if !hit.snippet.isEmpty {
-                                Text(hit.snippet).font(.system(size: 12)).foregroundStyle(Color(nsColor: Theme.secondary)).lineLimit(1)
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(hit.pageTitle.isEmpty ? "Untitled" : hit.pageTitle)
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(Color(nsColor: Theme.ink))
+                                    .lineLimit(1)
+                                if !hit.snippet.isEmpty {
+                                    Text(hit.snippet).font(.system(size: 12)).foregroundStyle(Color(nsColor: Theme.secondary)).lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                            if let parent = parentTitle(of: hit.pageID) {
+                                Text(parent).font(.system(size: 12)).foregroundStyle(Color(nsColor: Theme.secondary)).lineLimit(1)
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: i == index ? Theme.wash : .clear)))
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: i == index ? Theme.accentWash : .clear)))
                         .contentShape(Rectangle())
                         .onTapGesture { open(i) }
                     }
                 }
                 .padding(6)
             } else if !query.isEmpty {
-                Text("No pages match").font(.system(size: 13)).foregroundStyle(Color(nsColor: Theme.secondary)).padding(14)
+                Rectangle().fill(Color(nsColor: Theme.rule)).frame(height: 1)
+                Text("No pages match").font(.system(size: 13)).foregroundStyle(Color(nsColor: Theme.secondary))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
             }
         }
-        .foregroundStyle(Color(nsColor: Theme.ink))
         .frame(width: 560)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: Theme.page)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: Theme.rule), lineWidth: 1))
-        .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: Theme.raised)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: Theme.rule), lineWidth: 1))
+        .shadow(color: Color(nsColor: Theme.shadow), radius: 20, y: 8)
         .onAppear { focused = true }
         .onChange(of: query) { search() }
         .onKeyPress(.downArrow) { index = min(index + 1, max(0, rows.count - 1)); return .handled }

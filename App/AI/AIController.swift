@@ -52,6 +52,8 @@ final class AIController {
             prewarm()
         }
     }
+    /// What is typed in the composer, not yet sent. Kept here so it survives the panel closing.
+    var draft = ""
 
     var allModels: [AssistantModel] {
         var seen = Set<String>()

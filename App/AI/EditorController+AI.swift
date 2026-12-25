@@ -37,7 +37,7 @@ extension EditorController {
     private func showAIButton(near tv: BlockTextView, range: NSRange) {
         guard ai != nil, let rect = rect(of: range, in: tv) else { return }
         if aiButton.superview == nil {
-            aiButton.title = "✦ Edit with AI"
+            aiButton.title = "Edit with AI"
             aiButton.bezelStyle = .accessoryBarAction
             aiButton.controlSize = .small
             aiButton.font = .systemFont(ofSize: 12, weight: .medium)

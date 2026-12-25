@@ -92,7 +92,7 @@ struct InlineEditView: View {
 
     private static let presets: [(String, String)] = [
         ("Improve writing", "Improve the writing: clearer and tighter, same meaning."),
-        ("Fix spelling & grammar", "Fix spelling, grammar and punctuation. Change nothing else."),
+        ("Fix spelling and grammar", "Fix spelling, grammar and punctuation. Change nothing else."),
         ("Make shorter", "Make it shorter while keeping the key points."),
         ("Make longer", "Expand it with more detail, in the same voice."),
         ("More professional", "Rewrite it in a professional tone."),
@@ -103,14 +103,15 @@ struct InlineEditView: View {
         VStack(alignment: .leading, spacing: 10) {
             switch model.phase {
             case .idle:
-                Text(model.modelLabel).font(.caption).foregroundStyle(.secondary)
+                Text(model.modelLabel).font(.system(size: 11.5)).foregroundStyle(Color(nsColor: Theme.secondary))
                 prompt
                 if !model.isGenerating { presets }
             case .running, .done:
-                Text(model.instruction).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
+                Text(model.instruction).font(.system(size: 12.5)).foregroundStyle(Color(nsColor: Theme.secondary)).lineLimit(2)
                 ScrollView {
                     Text(MessagePreview.rendered(model.preview))
-                        .font(.system(size: 14)).lineSpacing(3)
+                        .font(.system(size: 14)).lineSpacing(4)
+                        .foregroundStyle(Color(nsColor: Theme.ink))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                 }
@@ -118,7 +119,7 @@ struct InlineEditView: View {
                 .accessibilityIdentifier("inline-preview")
                 actions
             case .failed(let message, let needsSignIn):
-                Text(message).font(.system(size: 13))
+                Text(message).font(.system(size: 13)).foregroundStyle(Color(nsColor: Theme.ink))
                 HStack {
                     if needsSignIn { SettingsLink { Text("Open Settings") } }
                     Button("Try again") { model.run(model.instruction) }
@@ -128,6 +129,7 @@ struct InlineEditView: View {
         }
         .padding(14)
         .frame(width: 440, alignment: .leading)
+        .tint(Color(nsColor: Theme.accent))
         .onAppear {
             focused = true
             model.prewarm()
@@ -136,14 +138,12 @@ struct InlineEditView: View {
     }
 
     private var prompt: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "sparkles").foregroundStyle(.secondary)
-            TextField(model.isGenerating ? "What should the assistant write?" : "How should the assistant change this?", text: $draft)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .focused($focused)
-                .onSubmit { model.run(draft) }
-        }
+        TextField(model.isGenerating ? "What should the assistant write?" : "How should the assistant change this?", text: $draft)
+            .textFieldStyle(.plain)
+            .font(.system(size: 14))
+            .foregroundStyle(Color(nsColor: Theme.ink))
+            .focused($focused)
+            .onSubmit { model.run(draft) }
     }
 
     private var presets: some View {
@@ -155,7 +155,7 @@ struct InlineEditView: View {
                     }
                 }
             }
-            if model.canCreateDiagram { Button("Turn into a diagram", action: onDiagram) }
+            if model.canCreateDiagram { Button("Turn into a figure", action: onDiagram) }
         }
         .controlSize(.small)
     }
