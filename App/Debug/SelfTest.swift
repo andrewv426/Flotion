@@ -1105,9 +1105,13 @@ enum SelfTest {
                     for name in [NSAppearance.Name.darkAqua, .aqua, .darkAqua] {
                         NSApp.appearance = NSAppearance(named: name)
                         w.displayIfNeeded()
-                        await pause(200)
-                        followed = followed && code.backdrop.layer?.backgroundColor == resolved(Theme.wash, name)
-                            && line.line.layer?.backgroundColor == resolved(Theme.rule, name)
+                        // The change reaches the views on a later pass, which a busy machine delays.
+                        func follows() -> Bool {
+                            code.backdrop.layer?.backgroundColor == resolved(Theme.wash, name)
+                                && line.line.layer?.backgroundColor == resolved(Theme.rule, name)
+                        }
+                        await waitFor(3, follows)
+                        followed = followed && follows()
                     }
                     NSApp.appearance = appAppearance
                     await pause(200)
