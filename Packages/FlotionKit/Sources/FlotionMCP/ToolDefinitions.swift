@@ -24,10 +24,13 @@ private let diagramGuide = """
     Diagrams are written in Flow, a small text language. You say what exists and what changes at each step; \
     Flotion places everything, draws the arrows and animates between steps. There are no coordinates, colours or sizes.
 
+    The reader sees each diagram as a figure in a textbook: "Fig. N" and its title above the drawing, the step \
+    titles side by side along a line under it, and the current step's caption in full beneath them.
+
     flow right | down                          direction (default right)
     id: Label {shape: box|pill|circle|diamond|database}
     a -> b: label {type: forward|backward|bidirectional|undirected, style: solid|dashed}
-    group id "Title" {                         a shaded region around the nodes declared inside it
+    group id "Title" {                         a thin border around the nodes declared inside it
       ...nodes...
     }
     step "Title": caption                      every line after this belongs to the step
@@ -49,20 +52,29 @@ private let diagramGuide = """
     in the message direction for that step. Multiple `send` lines in one step travel concurrently (at most one \
     `send` per edge in a step); put sequential hops in separate steps. `send` and `focus` last for their step only; \
     tag, mark, set, hide and show carry on until changed. `# ` starts a comment. A diagram without steps is a still \
-    picture. Keep labels to a few words and put the explanation in step captions; 3 to 8 nodes and 3 to 6 steps reads best.
+    picture.
 
-    Example:
+    Writing a good figure:
+    - One idea per figure. 3 to 8 nodes and 3 to 6 steps read best.
+    - The diagram `title` names the idea in a few plain words, such as "Reading through a cache", never "Diagram of ...".
+    - Step titles are one to three words, because they sit side by side on one line.
+    - Each caption is one or two full sentences: what happens in this step and why.
+    - Keep node and arrow labels to a few words; the explanation belongs in the captions.
+    - Mark good, warn or bad only when the colour means something, such as a cache hit, a miss or a failure.
+    - Figures are numbered in page order, so when the user says "Fig. 2" they mean the second diagram on the page.
+
+    Example, titled "Opening a TCP connection":
     flow right
     client: Client
-    server: Server {shape: database}
+    server: Server
     client -> server
-    step "SYN": The client asks to open a connection.
+    step "SYN": The client asks to open a connection and waits for an answer.
       send client -> server: SYN
       tag client: SYN sent
-    step "SYN-ACK": The server acknowledges and asks back.
+    step "SYN-ACK": The server agrees and asks the client to confirm.
       send server -> client: SYN-ACK
       tag server: SYN received
-    step "ACK": The connection is open.
+    step "ACK": The client confirms, so both sides know the connection is open.
       send client -> server: ACK
       mark client, server: good
 
@@ -131,7 +143,8 @@ public extension FlotionTools {
              annotations: .init(destructiveHint: true)),
         Tool(name: "create_diagram",
              description: "Create a diagram, optionally animated step by step, and insert it into a page as a block. " + diagramGuide,
-             inputSchema: object(["page_id": string("The page to insert into."), "title": string("Diagram title."),
+             inputSchema: object(["page_id": string("The page to insert into."),
+                                  "title": string("The figure's title: the idea in a few plain words, shown after \"Fig. N\"."),
                                   "source": string("The diagram in Flow."),
                                   "html": string(htmlNote),
                                   "after_block_id": string("Insert directly after this block; otherwise at the end."),
