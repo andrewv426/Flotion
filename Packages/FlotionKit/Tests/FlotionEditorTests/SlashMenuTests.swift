@@ -26,6 +26,12 @@ import FlotionEditor
         #expect(session(ai: false).matches.first?.title == "Text")
     }
 
+    @Test func aiAndClaudeStillFindTheAssistant() {
+        for query in ["/ai", "/claude", "/assistant"] {
+            #expect(session(query).selectedCommand?.action == .askAI, "\(query) finds the assistant")
+        }
+    }
+
     @Test func figureIsOfferedOnlyWhenTheAssistantCanEditPages() {
         var s = SlashMenuSession(blockID: "b", anchor: 0, commands: SlashMenu.commands(includingAI: true, figure: true))
         #expect(s.matches.map(\.action).prefix(2) == [.askAI, .figure])

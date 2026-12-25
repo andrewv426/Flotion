@@ -843,7 +843,7 @@ enum SelfTest {
                 check(model.editor?.blocks.count == before, "Undo on the reply removes its change from the page")
             }
 
-            // Edit with AI on a selection.
+            // Edit with assistant on a selection.
             func findTextView(_ view: NSView?, containing text: String) -> BlockTextView? {
                 guard let view else { return nil }
                 if let tv = view as? BlockTextView, tv.string == text { return tv }
@@ -856,7 +856,7 @@ enum SelfTest {
                 tv.setSelectedRange(NSRange(location: 0, length: 4))
                 await waitFor(2) { model.selection != nil }
                 check(model.selection?.text == "Last", "selecting text is tracked for the assistant (first responder is the block: \(window()?.firstResponder === tv), responder: \(String(describing: window()?.firstResponder).prefix(60)), delegate set: \(tv.delegate != nil), controller selection: \(String(describing: controller.currentSelection?.text)))")
-                check(controller.aiButton.isHidden == false && controller.aiButton.superview != nil, "the Edit with AI button appears at the selection")
+                check(controller.aiButton.isHidden == false && controller.aiButton.superview != nil, "the Edit with assistant button appears at the selection")
                 controller.editSelectionWithAI()
                 await pause(300)
                 check(controller.inlinePopover?.isShown == true, "the inline prompt opens")
@@ -956,7 +956,7 @@ enum SelfTest {
             check(model.editor?.blocks.first?.plainText == "/", "an edit reaches the page after another text view is freed")
             check(controller.slashMenu != nil, "typing / on an empty line opens the slash menu")
             check(controller.slashMenu?.session.matches.count == SlashMenu.blockCommands.count + 2,
-                  "the menu lists Ask AI, Figure and every block type")
+                  "the menu lists Ask the assistant to write, Figure and every block type")
             check(responder() === tv, "the caret stays in the line while the menu is open")
             await pause(300)
             if let view = controller.slashMenu?.window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
@@ -1636,7 +1636,7 @@ enum SelfTest {
                   "a successful retry records the status")
             await retryController.refreshStatus(force: true)
             check(retryController.failedStatusChecks == [.claude],
-                  "Couldn't check returns when a forced retry fails again")
+                  "Could not check returns when a forced retry fails again")
 
             let stubFolder = FileManager.default.temporaryDirectory.appendingPathComponent("flotion-codex-\(UUID().uuidString)")
             try? FileManager.default.createDirectory(at: stubFolder, withIntermediateDirectories: true)

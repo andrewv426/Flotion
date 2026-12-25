@@ -148,7 +148,7 @@ struct FlotionApp: App {
                     .keyboardShortcut("e", modifiers: [.command, .shift])
             }
             CommandGroup(after: .toolbar) {
-                Button("Quick Find") { model.showQuickFind.toggle() }
+                Button("Search Pages") { model.showQuickFind.toggle() }
                     .keyboardShortcut("k")
             }
             CommandGroup(replacing: .undoRedo) {

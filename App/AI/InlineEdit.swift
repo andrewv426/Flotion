@@ -2,7 +2,7 @@ import FlotionAI
 import Observation
 import SwiftUI
 
-/// One "Edit with AI" interaction: an instruction, a streamed preview, then accept or discard.
+/// One "Edit with assistant" interaction: an instruction, a streamed preview, then accept or discard.
 /// Nothing touches the page until the user accepts.
 @MainActor @Observable
 final class InlineEditModel {
@@ -91,7 +91,7 @@ struct InlineEditView: View {
     @FocusState private var focused: Bool
 
     private static let presets: [(String, String)] = [
-        ("Improve writing", "Improve the writing: clearer and tighter, same meaning."),
+        ("Improve writing", "Make the writing clearer and tighter, with the same meaning."),
         ("Fix spelling and grammar", "Fix spelling, grammar and punctuation. Change nothing else."),
         ("Make shorter", "Make it shorter while keeping the key points."),
         ("Make longer", "Expand it with more detail, in the same voice."),

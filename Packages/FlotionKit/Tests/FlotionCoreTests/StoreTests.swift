@@ -270,7 +270,7 @@ import FlotionCore
         #expect(!page.contains("<script>alert"), "labels cannot open a tag")
         #expect(page.contains("\\u003cscript>alert(1)\\u003c"))
         let broken = DiagramTemplate.document(for: Diagram(title: "t", format: .flow, source: "a --> b"))
-        #expect(broken.contains("could not be read") && broken.contains("Content-Security-Policy"))
+        #expect(broken.contains("could not read this figure") && broken.contains("Content-Security-Policy"))
     }
 
     @Test(arguments: [

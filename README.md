@@ -6,7 +6,7 @@ A minimal, native notes app for macOS in the style of Notion, built so that LLMs
 - **Native and fast.** SwiftUI and AppKit, no web runtime for the editor. A 5,000-block page opens in under 30 ms.
 - **MCP built in.** A bundled server lets Claude Code, Claude Desktop or any MCP client search, read and edit the workspace.
 - **Diagrams in your notes.** Flow describes a system and how it changes over time. Flotion lays out the nodes and arrows and plays the steps in the page.
-- **An assistant in the app.** A side panel that knows the open page, and "Edit with AI" on selected text. Choose Claude, ChatGPT, or Antigravity from the Assistant panel.
+- **An assistant in the app.** A side panel that knows the open page, and "Edit with assistant" on selected text. Choose Claude, ChatGPT, or Antigravity from the Assistant panel.
 
 ## Diagrams with Flow
 
@@ -109,7 +109,7 @@ After signing in to ChatGPT or Antigravity in Settings, Flotion loads the models
 
 Use **Check again** in Settings after signing in.
 
-Press ⌘J and choose a model above the composer. All three providers can search, read and edit notes in Assistant chat through Flotion's workspace tools. The reply shows tool activity and offers **Undo** for its edits. **Edit with AI** produces a preview you can apply.
+Press ⌘J and choose a model above the composer. All three providers can search, read and edit notes in Assistant chat through Flotion's workspace tools. The reply shows tool activity and offers **Undo** for its edits. **Edit with assistant** produces a preview you can apply.
 
 Flotion keeps the open chat in memory. After a model switch, your next message sends the selected provider up to 12 recent completed exchanges (about 16 KB of text), plus the current page and selection. A long page can be fetched with the workspace tools. **New Chat** or quitting Flotion clears the app's transcript. The workspace database keeps a separate change log for Undo. Claude Code and Antigravity CLI may save their own local session files.
 

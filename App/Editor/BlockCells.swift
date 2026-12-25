@@ -286,7 +286,7 @@ private extension BlockType {
         case .heading1: "Heading 1"
         case .heading2: "Heading 2"
         case .heading3: "Heading 3"
-        case .bullet, .numbered: "List"
+        case .bullet, .numbered: "List item"
         case .todo: "To-do"
         case .quote: "Quote"
         default: ""

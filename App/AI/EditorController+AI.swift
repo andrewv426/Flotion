@@ -2,7 +2,7 @@ import AppKit
 import FlotionCore
 import SwiftUI
 
-/// "Edit with AI" on a selection, and "Ask AI to write" on an empty line.
+/// "Edit with assistant" on a selection, and "Ask the assistant to write" on an empty line.
 extension EditorController {
     /// Called from the text view delegate whenever a block's selection changes.
     func selectionChanged(in tv: BlockTextView) {
@@ -37,7 +37,7 @@ extension EditorController {
     private func showAIButton(near tv: BlockTextView, range: NSRange) {
         guard ai != nil, let rect = rect(of: range, in: tv) else { return }
         if aiButton.superview == nil {
-            aiButton.title = "Edit with AI"
+            aiButton.title = "Edit with assistant"
             aiButton.bezelStyle = .accessoryBarAction
             aiButton.controlSize = .small
             aiButton.font = .systemFont(ofSize: 12, weight: .medium)

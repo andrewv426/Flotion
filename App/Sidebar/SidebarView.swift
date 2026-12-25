@@ -107,7 +107,7 @@ private struct PageRow: View {
             .contextMenu {
                 Button("New page inside") { Task { await model.newPage(under: page.id) } }
                 Divider()
-                Button("Move to trash") { Task { await model.archive(page.id) } }
+                Button("Move to Trash") { Task { await model.archive(page.id) } }
             }
             .accessibilityIdentifier("page-row-\(page.title)")
 
@@ -196,7 +196,7 @@ private struct TrashView: View {
                 pendingDelete = nil
             }
         } message: {
-            Text("The page and its sub-pages will be removed for good. This cannot be undone.")
+            Text("This also deletes any pages inside it. You cannot undo this.")
         }
     }
 }

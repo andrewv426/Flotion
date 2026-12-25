@@ -33,7 +33,7 @@ public struct SlashCommand: Equatable, Sendable, Identifiable {
 }
 
 public enum SlashMenu {
-    public static let askAI = SlashCommand(title: "Ask AI to write", detail: "Draft new text here with Claude",
+    public static let askAI = SlashCommand(title: "Ask the assistant to write", detail: "Draft new text here",
                                            keywords: ["ai", "claude", "write", "generate"], action: .askAI)
 
     public static let figure = SlashCommand(title: "Figure", detail: "Ask the assistant to draw one",
@@ -52,7 +52,7 @@ public enum SlashMenu {
         SlashCommand(title: "Divider", detail: "Line between blocks", keywords: ["hr", "rule", "separator", "line"], shortcut: "---", action: .turnInto(.divider)),
     ]
 
-    /// The entries offered, with "Ask AI" first when an assistant is available, then "Figure" when
+    /// The entries offered, with "Ask the assistant to write" first when an assistant is available, then "Figure" when
     /// it can also edit pages.
     public static func commands(includingAI: Bool, figure: Bool = false) -> [SlashCommand] {
         (includingAI ? [askAI] : []) + (includingAI && figure ? [Self.figure] : []) + blockCommands

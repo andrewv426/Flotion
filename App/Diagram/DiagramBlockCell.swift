@@ -129,7 +129,7 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
             diagram.format != .flow || FlowScenes.scene(for: diagram)?.stepped == true
         } ?? false
         numberLabel.stringValue = "Fig. \(number)"
-        titleLabel.stringValue = diagram?.title ?? "Diagram unavailable"
+        titleLabel.stringValue = diagram?.title ?? "Figure unavailable"
         isBlockSelected = controller.selectedDiagramID == block.id
         needsLayout = true
         guard let diagram else { return }

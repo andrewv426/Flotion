@@ -126,7 +126,7 @@ struct AIPanelView: View {
                 .buttonStyle(.plain)
                 .fixedSize()
                 .disabled(ai.chat.isRunning)
-                .help("The selected provider receives recent chat turns and the open page.")
+                .help("The selected provider receives the recent conversation and the open page.")
                 .accessibilityIdentifier("assistant-model")
                 Spacer(minLength: 0)
                 if ai.chat.isRunning {
@@ -179,7 +179,7 @@ private struct EmptyChat: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(workspaceTools ? "Ask about this page or the rest of your notes, or have them edited for you."
+            Text(workspaceTools ? "Ask about this page or your other pages, or say what to change."
                      : "Ask about the open page or draft text to paste into your notes.")
                 .font(.system(size: 13))
                 .foregroundStyle(Color(nsColor: Theme.secondary))
@@ -258,7 +258,7 @@ private struct MessageView: View {
                 }
                 if message.changeCount > 0, !message.isStreaming {
                     HStack(spacing: 10) {
-                        Text(message.isUndone ? "Changes undone" : "\(message.changeCount) change\(message.changeCount == 1 ? "" : "s") to your notes")
+                        Text(message.isUndone ? "Undone" : "\(message.changeCount) change\(message.changeCount == 1 ? "" : "s") to your notes")
                             .foregroundStyle(Color(nsColor: Theme.secondary))
                         if !message.isUndone {
                             UnderlinedButton(title: "Undo", action: undo)

@@ -10,7 +10,7 @@ flowchart TB
         sidebar["Sidebar<br/>page tree, Trash"]
         editor["Editor<br/>NSTableView, one NSTextView per block"]
         diagram["Diagram blocks<br/>sandboxed WKWebView, no network"]
-        panel["Assistant panel<br/>and Edit with AI"]
+        panel["Assistant panel<br/>and Edit with assistant"]
     end
 
     cli["claude CLI<br/>the user's own install,<br/>signed in with their subscription"]

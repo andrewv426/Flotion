@@ -8,21 +8,21 @@ public struct ToolActivity: Identifiable, Sendable, Equatable {
     public var isDone = false
     public var isError = false
 
-    /// What the user sees while a tool runs, e.g. "Reading page".
+    /// What the user sees while a tool runs, e.g. "Reading a page".
     public var label: String {
         switch name {
         case "search_pages": "Searching pages"
         case "list_pages": "Listing pages"
-        case "get_page": "Reading page"
+        case "get_page": "Reading a page"
         case "create_page": "Creating a page"
         case "update_page": "Updating page details"
         case "append_blocks": "Adding content"
         case "update_block": "Editing a block"
         case "delete_block": "Removing a block"
         case "archive_page": "Moving a page to Trash"
-        case "create_diagram": "Drawing a diagram"
-        case "get_diagram": "Reading a diagram"
-        case "update_diagram": "Revising a diagram"
+        case "create_diagram": "Drawing a figure"
+        case "get_diagram": "Reading a figure"
+        case "update_diagram": "Revising a figure"
         default: name
         }
     }

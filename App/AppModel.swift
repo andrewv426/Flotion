@@ -20,7 +20,7 @@ final class AppModel {
     var title: String = ""
     var expanded: Set<String> = []
     var showQuickFind = false
-    /// Text selected in the editor; the AI panel and "Edit with AI" act on it.
+    /// Text selected in the editor; the AI panel and "Edit with assistant" act on it.
     var selection: EditorSelection?
     @ObservationIgnored private(set) var ai: AIController?
 
@@ -261,17 +261,17 @@ final class AppModel {
 
     nonisolated static func createWelcome(in workspace: Workspace) throws {
         let markdown = """
-            Flotion is a quiet place for notes. A few things to try:
+            A few things to try:
 
-            - Type `/` on an empty line to pick a block type
+            - Type `/` to pick a block type
             - Or use Markdown: `#` for a heading, `-` for a list, `[]` for a to-do, `>` for a quote
             - **Tab** and **Shift-Tab** indent and outdent list items
             - Drag a block by the space to its left to reorder it
 
-            ## Connect an AI
+            ## Connect the assistant
 
-            - [ ] Open Settings and connect an Assistant model
-            - [ ] Ask it to add a figure to a page, or type `/figure`
+            - [ ] Open Settings and sign in to Claude, ChatGPT or Antigravity
+            - [ ] Ask the assistant to add a figure to a page, or type `/figure`
 
             ---
 

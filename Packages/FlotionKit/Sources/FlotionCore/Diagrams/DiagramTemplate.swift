@@ -39,7 +39,7 @@ public enum DiagramTemplate {
         switch diagram.format {
         case .html: htmlDocument(diagram.source)
         case .steps: stepsDocument((try? decodeJSON([DiagramStep].self, diagram.source)) ?? [])
-        case .flow: (try? FlowScene(source: diagram.source)).map(flowDocument) ?? htmlDocument("<p style=\"color:var(--fl-muted)\">This diagram could not be read.</p>")
+        case .flow: (try? FlowScene(source: diagram.source)).map(flowDocument) ?? htmlDocument("<p style=\"color:var(--fl-muted)\">Flotion could not read this figure. Ask the assistant to redraw it, or delete it.</p>")
         }
     }
 
