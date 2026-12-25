@@ -83,6 +83,14 @@ import Testing
             """#)
         let provider = AccountCLIProvider(.codex, executable: rejected, directory: folder)
         #expect(await provider.availableModels() == nil)
+        let empty = try stub(in: folder, script: #"""
+            read -r line
+            echo '{"id":0,"result":{"userAgent":"codex"}}'
+            read -r line
+            read -r line
+            echo '{"id":1,"result":{"data":[],"nextCursor":null}}'
+            """#)
+        #expect(await AccountCLIProvider(.codex, executable: empty, directory: folder).availableModels() == nil)
         let sleeping = try stub(in: folder, script: "exec /bin/sleep 30")
         let stalled = AccountCLIProvider(.codex, executable: sleeping, directory: folder)
         let task = Task { await stalled.availableModels() }
@@ -117,6 +125,54 @@ import Testing
             .toolStarted(id: "edit", name: "update_block"), .toolFinished(id: "edit", isError: true),
             .text("The edit failed."), .finished(AIResult(text: "The edit failed.")),
         ])
+    }
+
+    @Test func codexStatusProbeDistinguishesSignedOutFromTransientFailure() async throws {
+        let folder = try directory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let signedOut = try stub(in: folder, script: #"""
+            echo "Not logged in" >&2
+            exit 1
+            """#)
+        #expect(await AccountCLIProvider(.codex, executable: signedOut, directory: folder).probeStatus() == .signedOut)
+
+        let apiKey = try stub(in: folder, script: #"echo "Logged in using an API key""#)
+        #expect(await AccountCLIProvider(.codex, executable: apiKey, directory: folder).probeStatus() == .signedOut)
+
+        let crashed = try stub(in: folder, script: #"""
+            echo "error: config lock busy" >&2
+            exit 1
+            """#)
+        let crashedProvider = AccountCLIProvider(.codex, executable: crashed, directory: folder)
+        #expect(await crashedProvider.probeStatus() == nil)
+        #expect(await crashedProvider.status() == .signedOut)
+
+        let emptyError = try stub(in: folder, script: "exit 2")
+        #expect(await AccountCLIProvider(.codex, executable: emptyError, directory: folder).probeStatus() == nil)
+    }
+
+    @Test func codexStatusProbeRespectsTimeoutAndCancellation() async throws {
+        let folder = try directory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sleeping = try stub(in: folder, script: "exec /bin/sleep 30")
+        let stalled = AccountCLIProvider(.codex, executable: sleeping, directory: folder)
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        #expect(await stalled.probeStatus(timeout: .milliseconds(120)) == nil)
+        #expect(start.duration(to: clock.now) < .seconds(5))
+
+        let inspectStart = clock.now
+        #expect(await stalled.inspect(timeout: .milliseconds(120)) == AccountInspection(status: nil, models: nil))
+        #expect(inspectStart.duration(to: clock.now) < .seconds(5))
+
+        let cancelStart = clock.now
+        let task = Task { await stalled.probeStatus() }
+        try await Task.sleep(for: .milliseconds(50))
+        task.cancel()
+        #expect(await task.value == nil)
+        #expect(cancelStart.duration(to: clock.now) < .seconds(5))
     }
 
     @Test func terminalErrorsAndInterruptedStreamsFail() {

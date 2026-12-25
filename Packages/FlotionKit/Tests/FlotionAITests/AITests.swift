@@ -189,6 +189,70 @@ private func tempDirectory() throws -> URL {
         #expect(result.failure == .notInstalled)
     }
 
+    @Test func statusProbeRespectsTimeoutAndCancellation() async throws {
+        let dir = try tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        #expect(await ClaudeCLI.probeStatus(executable: nil) == .notInstalled)
+
+        let ready = dir.appendingPathComponent("claude-ready")
+        try "#!/bin/bash\necho '{\"loggedIn\":true,\"subscriptionType\":\"pro\"}'\n".write(to: ready, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: ready.path)
+        #expect(await ClaudeCLI.probeStatus(executable: ready) == .ready(plan: "pro"))
+
+        let signedOut = dir.appendingPathComponent("claude-signed-out")
+        try "#!/bin/bash\necho '{\"loggedIn\":false,\"authMethod\":\"none\"}'\nexit 1\n".write(to: signedOut, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: signedOut.path)
+        #expect(await ClaudeCLI.probeStatus(executable: signedOut) == .signedOut)
+
+        let signedOutZero = dir.appendingPathComponent("claude-signed-out-zero")
+        try "#!/bin/bash\necho '{\"loggedIn\":false}'\n".write(to: signedOutZero, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: signedOutZero.path)
+        #expect(await ClaudeCLI.probeStatus(executable: signedOutZero) == .signedOut)
+
+        let crashed = dir.appendingPathComponent("claude-crashed")
+        try "#!/bin/bash\necho 'fatal: config unreadable' >&2\nexit 1\n".write(to: crashed, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: crashed.path)
+        #expect(await ClaudeCLI.probeStatus(executable: crashed) == nil)
+        #expect(await ClaudeCLI.status(executable: crashed) == .signedOut)
+
+        let malformed = dir.appendingPathComponent("claude-malformed")
+        try "#!/bin/bash\necho 'not json'\n".write(to: malformed, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: malformed.path)
+        #expect(await ClaudeCLI.probeStatus(executable: malformed) == nil)
+
+        let readyNonZero = dir.appendingPathComponent("claude-ready-nonzero")
+        try "#!/bin/bash\necho '{\"loggedIn\":true}'\nexit 1\n".write(to: readyNonZero, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: readyNonZero.path)
+        #expect(await ClaudeCLI.probeStatus(executable: readyNonZero) == nil)
+
+        let stalled = dir.appendingPathComponent("claude-stalled")
+        let pidFile = dir.appendingPathComponent("pid")
+        try "#!/bin/bash\necho $$ > '\(pidFile.path)'\nexec /bin/sleep 30\n".write(to: stalled, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stalled.path)
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        #expect(await ClaudeCLI.probeStatus(executable: stalled, timeout: .milliseconds(300)) == nil)
+        #expect(start.duration(to: clock.now) < .seconds(5))
+        // The timed-out child is terminated rather than left running.
+        let pid = try #require(Int32(String(decoding: Data(contentsOf: pidFile), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        var alive = true
+        for _ in 0..<50 where alive {
+            alive = kill(pid, 0) == 0
+            if alive { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        #expect(!alive)
+
+        let cancelStart = clock.now
+        let task = Task { await ClaudeCLI.probeStatus(executable: stalled) }
+        try await Task.sleep(for: .milliseconds(50))
+        task.cancel()
+        #expect(await task.value == nil)
+        #expect(cancelStart.duration(to: clock.now) < .seconds(5))
+    }
+
     @Test func aProcessThatDiesMidReplyEndsTheStreamWithAFailure() async throws {
         let dir = try tempDirectory()
         let url = dir.appendingPathComponent("claude")

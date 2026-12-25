@@ -220,6 +220,30 @@ private func object(_ json: String) throws -> [String: Any] {
         #expect(blocks.filter { $0.plainText.hasPrefix("server") }.count == 40)
     }
 
+    @Test func terminateDoesNotWaitForABlockedWrite() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // A server that never reads stdin, so a large request fills the pipe and blocks.
+        let server = dir.appendingPathComponent("deaf-server")
+        try "#!/bin/sh\nexec sleep 5\n".write(to: server, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: server.path)
+        let client = try MCPStdioClient(executable: server, database: dir.appendingPathComponent("unused.sqlite"))
+
+        let finished = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            _ = try? client.request("tools/call", ["padding": String(repeating: "x", count: 1 << 20)], timeout: 1)
+            finished.signal()
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+
+        let start = Date()
+        client.terminate()
+        let elapsed = Date().timeIntervalSince(start)
+        #expect(elapsed < 2, "terminate took \(elapsed)s behind a blocked write")
+        #expect(finished.wait(timeout: .now() + 2) == .success, "the blocked request must fail once the server is gone")
+    }
+
     @Test func serverWritesPingTheAppProcess() async throws {
         let ws = try Workspace.temporary()
         let page = try ws.createPage(title: "Watched")

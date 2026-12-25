@@ -59,32 +59,38 @@ public enum ClaudeCLI {
     }
 
     public static func parseStatus(_ output: Data) -> AIProviderStatus {
-        guard let object = try? JSONSerialization.jsonObject(with: output) as? [String: Any],
-              object["loggedIn"] as? Bool == true else { return .signedOut }
-        return .ready(plan: object["subscriptionType"] as? String)
+        parseProbeStatus(output) ?? .signedOut
     }
 
-    public static func status(executable: URL?) async -> AIProviderStatus {
+    static func parseProbeStatus(_ output: Data) -> AIProviderStatus? {
+        guard let object = try? JSONSerialization.jsonObject(with: output) as? [String: Any],
+              let loggedIn = object["loggedIn"] as? Bool else { return nil }
+        return loggedIn ? .ready(plan: object["subscriptionType"] as? String) : .signedOut
+    }
+
+    public static func probeStatus(executable: URL?, timeout: Duration = .seconds(15)) async -> AIProviderStatus? {
         guard let executable else { return .notInstalled }
-        return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                let pipe = Pipe()
-                process.executableURL = executable
-                process.arguments = ["auth", "status", "--json"]
-                process.environment = childEnvironment()
-                process.standardInput = FileHandle.nullDevice
-                process.standardOutput = pipe
-                process.standardError = FileHandle.nullDevice
-                do {
-                    try process.run()
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    process.waitUntilExit()
-                    continuation.resume(returning: parseStatus(data))
-                } catch {
-                    continuation.resume(returning: .notInstalled)
-                }
-            }
+        let result = await ProcessProbe.run(
+            executable: executable,
+            arguments: ["auth", "status", "--json"],
+            environment: childEnvironment(),
+            includeStandardError: false,
+            timeout: timeout
+        )
+        switch result {
+        case .exited(let status, let data):
+            guard let parsed = parseProbeStatus(data) else { return nil }
+            // claude auth status exits 1 when loggedIn is false, so only reject non-zero on ready
+            if case .ready = parsed, status != 0 { return nil }
+            return parsed
+        case .launchFailed(let executableMissing):
+            return executableMissing ? .notInstalled : nil
+        case .timedOutOrCancelled:
+            return nil
         }
+    }
+
+    public static func status(executable: URL?, timeout: Duration = .seconds(15)) async -> AIProviderStatus {
+        await probeStatus(executable: executable, timeout: timeout) ?? .signedOut
     }
 }

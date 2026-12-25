@@ -994,6 +994,45 @@ enum SelfTest {
         } else {
             check(true, "a test run does not restore or save the window")
         }
+        do {
+            let settings = AppDelegate.ReopenWindow(
+                identifier: "com_apple_SwiftUI_Settings_window", canBecomeMain: true, isVisible: true
+            )
+            let closedMain = AppDelegate.ReopenWindow(
+                identifier: "main-1", canBecomeMain: false, isVisible: false
+            )
+            let minimizedMain = AppDelegate.ReopenWindow(
+                identifier: "main-1", canBecomeMain: false, isVisible: false, isMiniaturized: true
+            )
+            let visibleMain = AppDelegate.ReopenWindow(
+                identifier: "main-1", canBecomeMain: true, isVisible: true
+            )
+            check(AppDelegate.reopenTargetIndex(in: [settings], currentMainIndex: 0) == nil,
+                  "reopen ignores a Settings-only window list")
+            check(AppDelegate.reopenTargetIndex(in: [settings, closedMain], currentMainIndex: 0) == nil,
+                  "reopen returns nil when main is closed and only Settings is open")
+            check(AppDelegate.reopenTargetIndex(in: [settings, minimizedMain], currentMainIndex: 0) == 1,
+                  "reopen selects a minimized main window even when canBecomeMain is false")
+            check(AppDelegate.reopenTargetIndex(in: [settings, visibleMain], currentMainIndex: 0) == 1,
+                  "reopen prefers the main window over Settings")
+        }
+        if TestHost.isBackground {
+            let focusBefore = TestHost.focusTakenCount
+            let handled = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: true)
+            check(handled == false && !NSApp.isActive && TestHost.focusTakenCount == focusBefore,
+                  "Dock reopen is ignored during a background test run")
+        } else if needsFocus("Dock reopen restores and focuses the main window") {
+            if let main = AppDelegate.mainWindow(in: NSApp.windows, currentMain: NSApp.mainWindow) {
+                main.miniaturize(nil)
+                await waitFor { main.isMiniaturized }
+                let handled = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false)
+                await waitFor { !main.isMiniaturized && main.isKeyWindow }
+                check(handled == false && !main.isMiniaturized && main.isKeyWindow,
+                      "Dock reopen restores the miniaturized main window and makes it key")
+            } else {
+                check(false, "a main window exists for the Dock reopen test")
+            }
+        }
         // Run the follow-up edit checks after the focus-sensitive editor interactions.
         if let ai = model.ai, let smokeID = model.pages.first(where: { $0.title == "Smoke test" })?.id {
             await model.open(smokeID)
@@ -1009,8 +1048,17 @@ enum SelfTest {
                 ai.selectModel(model.id)
                 check(ai.selectedModel == model, "a discovered model can be selected")
                 let restored = AIController(workspace: ai.workspace)
+                check(restored.selectedModel == model && restored.visibleModels.contains(model),
+                      "cached discovered models load immediately on relaunch before refreshing")
                 await restored.refreshStatus()
                 check(restored.selectedModel == model, "the discovered model selection survives relaunch")
+                restored.applyInspection(AccountInspection(status: nil, models: nil), for: model.service)
+                check(restored.statuses[model.service] == .ready(plan: "test") && restored.failedStatusChecks.contains(model.service)
+                      && restored.visibleModels.contains(model) && restored.selectedModel == model,
+                      "a transient status failure preserves provider status, cached models, and selection")
+                restored.applyInspection(AccountInspection(status: .ready(plan: nil), models: nil), for: model.service)
+                check(restored.visibleModels.contains(model) && restored.selectedModel == model,
+                      "a failed catalog fetch preserves previously cached models and selection")
                 ai.setEnabled(false, for: model)
                 await ai.refreshStatus()
                 check(!ai.visibleModels.contains(model), "refreshing keeps a discovered model hidden")
@@ -1070,6 +1118,8 @@ enum SelfTest {
             let defaults = AppDefaults.store
             defaults.set(Data(#"[{"service":"openAI","alias":"saved-custom","name":"Saved model"},{"service":"gemini","alias":"gemini-3.5-flash","name":"Old Gemini"}]"#.utf8),
                          forKey: "assistantCustomModels")
+            defaults.set(Data(#"{"gemini":[{"service":"gemini","alias":"gemini-3.5-flash","name":"Old Gemini"}],"antigravity":[{"service":"antigravity","alias":"agy-cached","name":"Cached Antigravity"}]}"#.utf8),
+                         forKey: "assistantCachedCatalogs")
             defaults.set(["gemini:gemini-3.5-flash", "openAI:saved-custom"], forKey: "assistantEnabledModels")
             defaults.set("gemini:gemini-3.5-flash", forKey: "assistantModel")
             let migrated = AIController(workspace: workspace)
@@ -1079,6 +1129,177 @@ enum SelfTest {
                   "migrating Gemini preserves custom models for other providers")
             check(!migrated.allModels.contains { $0.alias == "gemini-3.5-flash" },
                   "obsolete Gemini CLI IDs are removed from the picker")
+            check(migrated.allModels.contains { $0.id == "antigravity:agy-cached" },
+                  "migrating cached catalogs drops legacy Gemini entries while keeping valid providers")
+
+            defaults.set(Data(#"{"openAI":"corrupt","antigravity":[{"service":"antigravity","alias":"agy-kept","name":"Kept Antigravity"},{"service":"antigravity","alias":"agy-stale","name":"Stale Antigravity"}]}"#.utf8),
+                         forKey: "assistantCachedCatalogs")
+            let isolated = AIController(workspace: workspace)
+            check(isolated.modelCatalogs[.openAI] == nil
+                  && isolated.modelCatalogs[.antigravity]?.map(\.alias) == ["agy-kept", "agy-stale"],
+                  "a corrupt cached catalog for one provider does not discard valid cached catalogs for other providers")
+            check(isolated.unverifiedCatalogServices == [.antigravity],
+                  "hydrated disk catalogs start in unverifiedCatalogServices")
+
+            isolated.applyInspection(AccountInspection(status: .ready(plan: nil), models: []), for: .antigravity)
+            isolated.applyInspection(AccountInspection(status: .ready(plan: nil), models: []), for: .openAI)
+            check(isolated.modelCatalogs[.antigravity]?.map(\.alias) == ["agy-kept", "agy-stale"]
+                  && isolated.unverifiedCatalogServices.contains(.antigravity)
+                  && isolated.modelCatalogs[.openAI] == nil,
+                  "an empty live catalog is non-authoritative and preserves existing cached or nil catalogs")
+
+            isolated.applyInspection(AccountInspection(status: .ready(plan: nil), models: [AccountModel(id: "agy-kept", name: "Kept Antigravity")]),
+                                     for: .antigravity)
+            check(!isolated.unverifiedCatalogServices.contains(.antigravity)
+                  && isolated.modelCatalogs[.antigravity]?.map(\.alias) == ["agy-kept"],
+                  "an authoritative live catalog clears unverified state and prunes removed cached models")
+
+            let failing = ControllableProbeProvider { _ in nil }
+            let cooldownController = AIController(workspace: workspace, injectedProviders: [
+                .claude: failing, .openAI: failing, .antigravity: failing,
+            ])
+            await cooldownController.refreshStatus(force: false)
+            let afterFirstFailure = failing.calls
+            check(afterFirstFailure == 3 && cooldownController.failedStatusChecks == Set(AssistantService.allCases),
+                  "an all-failed refresh marks all providers failed")
+            await cooldownController.refreshStatus(force: false)
+            check(failing.calls == 6,
+                  "an all-failed refresh does not engage the 45-second refresh cooldown")
+
+            failing.setHandler { _ in .ready(plan: "pro") }
+            await cooldownController.refreshStatus(force: false)
+            check(failing.calls == 9 && cooldownController.statuses[.claude] == .ready(plan: "pro"),
+                  "a subsequent refresh runs and records definitive status")
+            await cooldownController.refreshStatus(force: false)
+            check(failing.calls == 9,
+                  "a refresh with a definitive status engages the 45-second cooldown")
+
+            let generationProbe = ControllableProbeProvider { call in
+                if call == 1 {
+                    try? await Task.sleep(for: .seconds(5))
+                    return .signedOut
+                }
+                return .ready(plan: "max")
+            }
+            let steadyProbe = ControllableProbeProvider { _ in .ready(plan: nil) }
+            let genController = AIController(workspace: workspace, injectedProviders: [
+                .claude: generationProbe, .openAI: steadyProbe, .antigravity: steadyProbe,
+            ])
+            let staleTask = Task { await genController.refreshStatus(force: false) }
+            await waitFor(2) { generationProbe.calls >= 1 }
+            genController.invalidateModelCaches()
+            await genController.refreshStatus(force: false)
+            await staleTask.value
+            check(generationProbe.calls == 2 && genController.statuses[.claude] == .ready(plan: "max"),
+                  "invalidateModelCaches bumps generation and supersedes an older in-flight refresh")
+
+            let missing = ControllableProbeProvider { _ in .notInstalled }
+            let timingOut = ControllableProbeProvider { _ in nil }
+            let installed = ControllableProbeProvider { _ in .ready(plan: nil) }
+            let mixedController = AIController(workspace: workspace, injectedProviders: [
+                .claude: missing, .openAI: timingOut, .antigravity: installed,
+            ])
+            await mixedController.refreshStatus(force: false)
+            await mixedController.refreshStatus(force: false)
+            check(timingOut.calls == 2 && mixedController.failedStatusChecks == [.openAI],
+                  "a refresh where one provider times out does not engage the cooldown, even when another is not installed")
+
+            let recovering = ControllableProbeProvider { call in
+                if call == 1 { return nil }
+                try? await Task.sleep(for: .milliseconds(600))
+                return call == 2 ? .ready(plan: nil) : nil
+            }
+            let retryController = AIController(workspace: workspace, injectedProviders: [
+                .claude: recovering, .openAI: installed, .antigravity: installed,
+            ])
+            await retryController.refreshStatus(force: false)
+            let coldFailure = retryController.failedStatusChecks == [.claude]
+            let retry = Task { await retryController.refreshStatus(force: true) }
+            await waitFor(1) { recovering.calls >= 2 }
+            check(coldFailure && recovering.calls == 2 && retryController.failedStatusChecks.isEmpty
+                  && retryController.statuses[.claude] == nil,
+                  "Check again after a cold failure shows Checking while the probe runs")
+            await retry.value
+            check(retryController.statuses[.claude] == .ready(plan: nil) && retryController.failedStatusChecks.isEmpty,
+                  "a successful retry records the status")
+            await retryController.refreshStatus(force: true)
+            check(retryController.failedStatusChecks == [.claude],
+                  "Couldn't check returns when a forced retry fails again")
+
+            let stubFolder = FileManager.default.temporaryDirectory.appendingPathComponent("flotion-codex-\(UUID().uuidString)")
+            try? FileManager.default.createDirectory(at: stubFolder, withIntermediateDirectories: true)
+            let codexStub = stubFolder.appendingPathComponent("codex")
+            try? """
+                #!/bin/bash
+                if [[ "$1 $2" == "login status" ]]; then
+                    sleep 0.6
+                    echo "Logged in using ChatGPT" >&2
+                    exit 0
+                fi
+                exit 1
+                """.write(to: codexStub, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: codexStub.path)
+            let codex = AccountCLIProvider(.codex, executable: codexStub, directory: stubFolder)
+            let catalogController = AIController(workspace: workspace, injectedProviders: [
+                .claude: installed, .openAI: codex, .antigravity: installed,
+            ])
+            await catalogController.refreshStatus(force: false)
+            let readyWithoutCatalog = catalogController.statuses[.openAI] == .ready(plan: nil)
+                && catalogController.modelCatalogs[.openAI] == nil && catalogController.loadingModelCatalogs.isEmpty
+            let first = Task { await catalogController.refreshStatus(force: true) }
+            await pause(250)
+            let loadingDuringProbe = catalogController.loadingModelCatalogs == [.openAI]
+            let second = Task { await catalogController.refreshStatus(force: true) }
+            await pause(250)
+            let loadingAfterSupersede = catalogController.loadingModelCatalogs == [.openAI]
+            await first.value
+            await second.value
+            check(readyWithoutCatalog && loadingDuringProbe && loadingAfterSupersede,
+                  "Check again keeps showing the model list as loading while a ready provider is probed")
+            check(catalogController.loadingModelCatalogs.isEmpty,
+                  "a superseded refresh does not leave a model list loading")
+            try? FileManager.default.removeItem(at: stubFolder)
+        }
+
+        // Last, since it replaces the main window the earlier checks hold on to.
+        if needsFocus("Dock reopen with only Settings open brings the main window back") {
+            let settingsItem = NSApp.mainMenu?.items.first?.submenu?.items.first { $0.keyEquivalent == "," }
+            if let settingsItem, let appMenu = settingsItem.menu,
+               let main = AppDelegate.mainWindow(in: NSApp.windows, currentMain: NSApp.mainWindow) {
+                let pageID = model.selectedPageID
+                let pageCount = model.pages.count
+                func settingsWindow() -> NSWindow? {
+                    NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue.contains("Settings") == true }
+                }
+                appMenu.performActionForItem(at: appMenu.index(of: settingsItem))
+                await waitFor { settingsWindow() != nil }
+                main.performClose(nil)
+                await waitFor { !main.isVisible }
+                let onlySettings = settingsWindow() != nil && !main.isVisible
+                let handled = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: true)
+                func reopened() -> NSWindow? { AppDelegate.mainWindow(in: NSApp.windows, currentMain: NSApp.mainWindow) }
+                await waitFor { reopened()?.isKeyWindow == true && model.editor != nil }
+                check(onlySettings && handled == false && reopened()?.isVisible == true && reopened()?.isKeyWindow == true,
+                      "Dock reopen with only Settings open reopens the main window and makes it key")
+                check(model.selectedPageID == pageID && model.pages.count == pageCount,
+                      "the reopened main window keeps the open page and does not reload the workspace")
+                //closing Settings without a main window would quit the app before the results are written
+                if reopened()?.isVisible == true { settingsWindow()?.close() }
+                await waitFor { window() === reopened() && findView(BlockTextView.self, in: window()?.contentView) != nil }
+                if window() === reopened(), let title = findView(BlockTextView.self, in: window()?.contentView), title.isTitle,
+                   let pageID, let workspace = model.workspace {
+                    window()?.makeFirstResponder(title)
+                    title.setSelectedRange(NSRange(location: (title.string as NSString).length, length: 0))
+                    let expected = title.string + " reopened"
+                    type(" reopened")
+                    await waitFor { (try? workspace.page(id: pageID))?.title == expected }
+                    check((try? workspace.page(id: pageID))?.title == expected, "typing in the reopened main window saves")
+                } else {
+                    check(false, "the reopened main window shows the page title")
+                }
+            } else {
+                check(false, "the Settings menu item and main window exist for the Settings-only reopen test")
+            }
         }
 
         if TestHost.focusTakenCount > 0 {
@@ -1361,6 +1582,42 @@ extension SelfTest {
         try? lines.joined(separator: "\n").write(to: output.appendingPathComponent("result.txt"), atomically: true, encoding: .utf8)
         model.flushNow()
         exit(failed == 0 ? 0 : 1)
+    }
+}
+
+private final class ControllableProbeProvider: AIProvider, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls = 0
+    private var handler: @Sendable (Int) async -> AIProviderStatus?
+
+    init(_ handler: @escaping @Sendable (Int) async -> AIProviderStatus?) {
+        self.handler = handler
+    }
+
+    var calls: Int {
+        lock.lock(); defer { lock.unlock() }
+        return _calls
+    }
+
+    func setHandler(_ handler: @escaping @Sendable (Int) async -> AIProviderStatus?) {
+        lock.lock(); self.handler = handler; lock.unlock()
+    }
+
+    private func nextCall() -> (Int, @Sendable (Int) async -> AIProviderStatus?) {
+        lock.lock(); defer { lock.unlock() }
+        _calls += 1
+        return (_calls, handler)
+    }
+
+    func status() async -> AIProviderStatus { await probeStatus() ?? .signedOut }
+
+    func probeStatus() async -> AIProviderStatus? {
+        let (call, current) = nextCall()
+        return await current(call)
+    }
+
+    func run(_ request: AIRequest) -> AsyncStream<AIEvent> {
+        AsyncStream { $0.finish() }
     }
 }
 #endif
