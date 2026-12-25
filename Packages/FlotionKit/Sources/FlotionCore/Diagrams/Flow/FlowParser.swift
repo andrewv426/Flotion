@@ -118,9 +118,10 @@ private struct Reader {
         }
         title = title.trimmingCharacters(in: .whitespaces)
         if title.isEmpty { fail(line, "a step needs a title: `step \"Title\": caption`") }
+        //clear before the maxSteps guard so oversized steps don't bleed prior sends into later lines
+        stepSendEdges.removeAll(keepingCapacity: true)
         if diagram.steps.count >= FlowParser.maxSteps { return fail(line, "a diagram can have at most \(FlowParser.maxSteps) steps") }
         diagram.steps.append(FlowStep(title: title, caption: caption.trimmingCharacters(in: .whitespaces), line: line))
-        stepSendEdges.removeAll(keepingCapacity: true)
     }
 
     // MARK: Step verbs

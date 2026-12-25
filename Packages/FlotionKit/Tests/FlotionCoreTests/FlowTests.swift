@@ -278,6 +278,40 @@ private let growth = """
         #expect(states[1].edges.map(\.live) == [false, false, true, true])
         #expect(states[1].nodes[3].tag == "done")
     }
+
+    @Test func nodeCanSendAndReceiveInSameStep() throws {
+        let source = """
+            flow right
+            a: Source
+            b: Relay
+            c: Sink
+            a -> b -> c
+            step "Pass through"
+              send a -> b: in
+              send b -> c: out
+              tag b: relayed
+              tag c: received
+            """
+        let (diagram, issues) = FlowParser.parse(source)
+        #expect(issues.isEmpty, "\(issues)")
+        let states = diagram.states()
+        #expect(states.count == 1)
+        #expect(states[0].sends == [
+            FlowState.Send(edge: 0, against: false, to: "b"),
+            FlowState.Send(edge: 1, against: false, to: "c"),
+        ])
+        #expect(states[0].edges.map(\.live) == [true, true])
+        #expect(states[0].nodes.map(\.tag) == ["", "relayed", "received"])
+
+        let scene = try FlowScene(source: source)
+        #expect(scene.steps.count == 1)
+        #expect(scene.steps[0].sends == [
+            FlowScene.Send(edge: 0, forward: true, to: 1),
+            FlowScene.Send(edge: 1, forward: true, to: 2),
+        ])
+        #expect(scene.steps[0].edges.map(\.live) == [true, true])
+        #expect(scene.steps[0].nodes.map(\.tag) == ["", "relayed", "received"])
+    }
 }
 
 @Suite struct FlowLayoutTests {

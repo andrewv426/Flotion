@@ -94,7 +94,7 @@ enum SelfTest {
                   let emits = true, responds = true, landings = 0, growsIn = true, absorbs = true, absorbing = false;
                   const departed = new Set(), landed = new Set();
                   document.getElementById('play').click();
-                  let maxVisible = 0, held = true, curve = false, fanInHeld = true, sawEarlyArrival = false, traveled = false;
+                  let maxVisible = 0, held = true, curve = false, fanInHeld = true, fanOutUpdated = true, sawEarlyArrival = false, sawEarlyFanOut = false, traveled = false;
                   let completedAt = null;
                   for (let frame = 0; frame < 400; frame++) {
                     window.flowClock.step();
@@ -123,10 +123,11 @@ enum SelfTest {
                       });
                       if (beforeDepart === 0 && departed.size > 0) departedTogether &&= departed.size === sends.length;
                       liveOnDeparture &&= unlit(1) && sends.every(s => departed.size > 0 ? lit(s.edge) : unlit(s.edge));
-                      // Fan-in to d: c->d (declared last, shorter) arrives before a->d (declared first, longer).
-                      // d must stay un-updated until a->d lands, even after c->d has already landed.
+                      // Fan-out receiver b updates as soon as a->b lands; fan-in receiver d waits until a->d lands.
+                      fanOutUpdated &&= arrived(1) === landed.has(1);
                       if (!landed.has(0)) {
                         fanInHeld &&= joinPending();
+                        if (landed.has(1)) sawEarlyFanOut = true;
                         if (landed.has(2)) sawEarlyArrival = true;
                       } else {
                         fanInHeld &&= joinUpdated();
@@ -137,9 +138,9 @@ enum SelfTest {
                     } else if (completedAt === null) completedAt = frame;
                     if (completedAt !== null && frame - completedAt < 50) held &&= window.flotion.index() === 1;
                   }
-                  const finished = maxVisible >= 2 && held && curve && fanInHeld && sawEarlyArrival && traveled &&
-                    completedAt !== null && arrived(1) && joinUpdated() && !document.querySelector('.message-trail') &&
-                    window.flotion.index() === 2;
+                  const finished = maxVisible >= 2 && held && curve && fanInHeld && fanOutUpdated && sawEarlyArrival &&
+                    sawEarlyFanOut && traveled && completedAt !== null && arrived(1) && joinUpdated() &&
+                    !document.querySelector('.message-trail') && window.flotion.index() === 2;
                   const after = matches(2);
                   // A seek the moment a message lands cancels the receiver's bump and pulse.
                   window.flotion.go(0);
@@ -149,13 +150,15 @@ enum SelfTest {
                     window.flowClock.step();
                     landing = running(nodes[1].querySelector('.inner')) && running(nodes[3].querySelector('.inner'));
                   }
+                  const preSeekAnimations = nodes.flatMap(n =>
+                    [...n.querySelector('.inner').getAnimations(), ...n.querySelector('.ring').getAnimations()]);
                   const arrivalAnimations = [nodes[1], nodes[3]].flatMap(n =>
                     [...n.querySelector('.inner').getAnimations(), ...n.querySelector('.ring').getAnimations()]);
                   window.flotion.go(0);
+                  // go(0) cancels every pre-seek animation, then starts a fresh change pulse on b because its early tag clears.
                   const cancelled = landing && arrivalAnimations.length > 0 &&
-                    arrivalAnimations.every(a => a.playState !== 'running') &&
-                    nodes.every(n => !running(n.querySelector('.inner'))) &&
-                    !running(nodes[3].querySelector('.ring'));
+                    preSeekAnimations.every(a => a.playState !== 'running') &&
+                    nodes.every(n => !running(n.querySelector('.inner')) && (n === nodes[1] || !running(n.querySelector('.ring'))));
                   // Seeks in mid-journey (both before and after an early fan-in landing) settle on the target step's own state.
                   for (let i = 0; i < 250; i++) window.flowClock.step();
                   let settled = matches(0);
