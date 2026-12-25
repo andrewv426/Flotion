@@ -18,7 +18,7 @@ Each diagram is set as a numbered figure, like one in a textbook: "Fig. N" and i
 
 The diagram branches at the test result. The dashed arrow shows where the team retries after a failure.
 
-<img src="docs/images/flow-release-pipeline.png" alt="Release pipeline from push to build and tests, then deploy on success or fix and rebuild on failure" width="792">
+<img src="docs/images/flow-release-pipeline.png" alt="Release pipeline from push to build and tests, then deploy on success or fix and rebuild on failure" width="756">
 
 ```text
 flow right
@@ -38,9 +38,9 @@ fix -> build {style: dashed}
 
 The player can reveal each part of a request in order. These two frames show the cache miss and the response going back to the browser. The `miss` tag and its warning color carry forward after the cache lookup.
 
-<img src="docs/images/flow-cache-miss.png" alt="Cache miss step with the API and Redis in focus and a warning on Redis" width="616">
+<img src="docs/images/flow-cache-miss.png" alt="Cache miss step with the API and Redis in focus and a warning on Redis" width="756">
 
-<img src="docs/images/flow-cache-response.png" alt="Respond step with a 200 OK arrow from the API to the browser and the Redis miss tag still visible" width="616">
+<img src="docs/images/flow-cache-response.png" alt="Respond step with a 200 OK arrow from the API to the browser and the Redis miss tag still visible" width="756">
 
 ```text
 flow right
