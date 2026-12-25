@@ -801,6 +801,7 @@ enum SelfTest {
                 controller.editSelectionWithAI()
                 await pause(300)
                 check(controller.inlinePopover?.isShown == true, "the inline prompt opens")
+                if let view = controller.inlinePopover?.contentViewController?.view { snapshot("10b-inline-edit", view: view) }
                 controller.inlineModel?.run("Make shorter")
                 await waitFor { controller.inlineModel?.phase != .running }
                 check(controller.inlineModel?.phase == .done && controller.inlineModel?.preview == "A shorter **sentence**.",
@@ -938,6 +939,227 @@ enum SelfTest {
             await pause(300)
             snapshot("09-quick-find")
             model.showQuickFind = false
+        }
+
+        // The Textbook look, on nested pages with every kind of block: the breadcrumb, the edited line,
+        // figure numbers, the assistant's prefill, to-dos, appearance changes and page icons.
+        func visibleCells<Cell: NSView>(_ type: Cell.Type, in table: NSTableView) -> [Cell] {
+            let rows = table.rows(in: table.visibleRect)
+            return (rows.lowerBound..<rows.upperBound).compactMap { table.view(atColumn: 0, row: $0, makeIfNecessary: false) as? Cell }
+        }
+        if let workspace = model.workspace, let ai = model.ai, let controller = findController(),
+           let parent = try? workspace.createPage(title: "Distributed systems") {
+            let flow = """
+                flow right
+                client: Client
+                api: API
+                redis: Redis
+                client -> api -> redis
+                """
+            let everyBlock = """
+                Reads go to Redis first. A write goes to Postgres, then deletes the key with `DEL post:7` so nobody reads a stale copy. The [design notes](https://example.com/notes) have more.
+
+                ## Read path
+
+                ### What went wrong
+
+                - Two writers raced, and the older value won
+                - The key had no time to live
+
+                1. Read the key
+                2. Fall back to the database
+
+                - [x] Pick a time to live for post keys
+                - [ ] Measure the hit rate for a week
+
+                > A cache is a promise that something was true recently.
+
+                ```
+                GET post:7
+                ```
+
+                ---
+
+                # Further reading
+                """
+            let page = try? workspace.createPage(title: "Caching", parentID: parent.id, blocks: MarkdownCodec.parse(everyBlock))
+            let consensus = try? workspace.createPage(title: "Consensus", parentID: parent.id, icon: "📐")
+            let queues = try? workspace.createPage(title: "Queues", parentID: parent.id)
+            if let page, let consensus, let queues,
+               let blocks = try? workspace.blocks(pageID: page.id),
+               let readPath = blocks.first(where: { $0.plainText == "Read path" }),
+               let divider = blocks.first(where: { $0.type == .divider }) {
+                _ = try? workspace.createDiagram(pageID: page.id, title: "Reading through a cache", format: .flow, source: flow, at: .after(readPath.id))
+                _ = try? workspace.insertBlocks(pageID: page.id, MarkdownCodec.parse("""
+                    [Consensus](\(MarkdownCodec.pageLinkPrefix)\(consensus.id))
+
+                    [Queues](\(MarkdownCodec.pageLinkPrefix)\(queues.id))
+                    """), at: .after(divider.id))
+                await model.reloadPages()
+                await model.reveal(page.id)
+                await pause(400)
+                let table = controller.table
+
+                // The breadcrumb names the page's place in the tree, and each page above opens it.
+                check(PageBar.ancestors(of: page.id, in: model.pages).map(\.title) == ["Distributed systems"],
+                      "the breadcrumb lists the pages above the open one")
+                // The breadcrumb's links open the pages above, as its buttons do.
+                if let above = PageBar.ancestors(of: page.id, in: model.pages).first {
+                    await model.reveal(above.id)
+                    check(model.selectedPageID == parent.id, "a page in the breadcrumb opens that page")
+                    await model.open(page.id)
+                    await pause(300)
+                }
+
+                // Page icons show only where the user set one: in the sidebar and in sub-page links.
+                let links = visibleCells(StaticBlockCell.self, in: table).filter { !$0.label.isHidden }.map(\.label.attributedTitle.string)
+                check(links == ["📐  Consensus", "Queues"], "a sub-page link shows the page's icon only when it has one, got \(links)")
+                check(model.pages.first { $0.id == welcomeID }?.icon == nil, "the welcome page has no icon of its own")
+                let icons = [consensus, queues].map { page in model.pages.first { $0.id == page.id }.flatMap(SidebarView.icon(for:)) }
+                check(icons == ["📐", nil], "the sidebar shows an icon only for a page that has one, got \(icons)")
+
+                ai.isPanelOpen = false
+                await pause(400)
+                window()?.displayIfNeeded()
+                snapshot("13-textbook-page")
+                ai.isPanelOpen = true
+                if let w = window() {
+                    let frame = w.frame
+                    w.setFrame(NSRect(origin: frame.origin, size: NSSize(width: 820, height: frame.height)), display: true)
+                    await pause(500)
+                    snapshot("14-narrow-with-assistant")
+                    w.setFrame(frame, display: true)
+                    await pause(300)
+                }
+                model.showQuickFind = true
+                await pause(300)
+                snapshot("09b-quick-find-nested")
+                model.showQuickFind = false
+
+                // A to-do's box is still a real checkbox: clicking it toggles the block.
+                if let todo = visibleCells(TextBlockCell.self, in: table).first(where: { $0.blockTextView.string == "Measure the hit rate for a week" }) {
+                    let id = todo.blockTextView.blockID
+                    todo.checkbox.performClick(nil)
+                    check(model.editor?.blocks.first { $0.id == id }?.props.checked == true && todo.checkbox.state == .on,
+                          "clicking an empty box checks the to-do")
+                    todo.checkbox.performClick(nil)
+                    check(model.editor?.blocks.first { $0.id == id }?.props.checked != true && todo.checkbox.state == .off,
+                          "clicking it again clears it")
+                } else {
+                    check(false, "the open to-do is on screen")
+                }
+
+                // Layer colours are fixed CGColors; they must follow a switch between light and dark.
+                if let w = window(), let code = visibleCells(TextBlockCell.self, in: table).first(where: { $0.blockTextView.string == "GET post:7" }),
+                   let line = visibleCells(StaticBlockCell.self, in: table).first(where: { !$0.line.isHidden }) {
+                    func resolved(_ color: NSColor, _ name: NSAppearance.Name) -> CGColor? {
+                        var out: CGColor?
+                        NSAppearance(named: name)?.performAsCurrentDrawingAppearance { out = color.cgColor }
+                        return out
+                    }
+                    var followed = true
+                    let appAppearance = NSApp.appearance
+                    for name in [NSAppearance.Name.darkAqua, .aqua, .darkAqua] {
+                        NSApp.appearance = NSAppearance(named: name)
+                        w.displayIfNeeded()
+                        await pause(200)
+                        followed = followed && code.backdrop.layer?.backgroundColor == resolved(Theme.wash, name)
+                            && line.line.layer?.backgroundColor == resolved(Theme.rule, name)
+                    }
+                    NSApp.appearance = appAppearance
+                    await pause(200)
+                    check(followed, "code backdrops and dividers change colour with the appearance")
+                } else {
+                    check(false, "a code block and a divider are on screen for the appearance check")
+                }
+
+                // The assistant's prefill, from a slash command, keeps what the user had typed.
+                ai.draft = "Keep this draft"
+                let sentBefore = ai.chat.messages.count
+                controller.focusEnd()
+                await pause()
+                type("/")
+                type("fig")
+                check(controller.slashMenu?.session.selectedCommand?.action == .figure, "/fig finds the Figure command")
+                key(newline)
+                await pause()
+                check(ai.isPanelOpen && ai.draft == "Keep this draft\nAdd a figure to this page that shows ",
+                      "/figure opens the assistant with a request to finish, after the draft, got \(ai.draft.debugDescription)")
+                check(model.editor?.blocks.last?.plainText == "" && ai.chat.messages.count == sentBefore,
+                      "choosing Figure removes /fig from the line and sends nothing")
+                if needsFocus("the prefilled composer has the keyboard, caret after the text") {
+                    let editor = window()?.firstResponder as? NSTextView
+                    check(editor?.isFieldEditor == true && editor?.selectedRange() == NSRange(location: (ai.draft as NSString).length, length: 0),
+                          "the prefilled composer has the keyboard, caret after the text")
+                }
+                ai.draft = ""
+            } else {
+                check(false, "the nested pages with every block type are created")
+            }
+
+            // Figures are numbered from the top; changing only the number never reloads a drawing.
+            if let figures = try? workspace.createPage(title: "Figures", blocks: MarkdownCodec.parse("Two small figures.")),
+               let (_, first) = try? workspace.createDiagram(pageID: figures.id, title: "First", format: .flow, source: flow),
+               let (_, second) = try? workspace.createDiagram(pageID: figures.id, title: "Second", format: .flow, source: flow) {
+                await model.reloadPages()
+                await model.open(figures.id)
+                await pause(800)
+                let table = controller.table
+                func figure(_ id: String) -> DiagramBlockCell? { visibleCells(DiagramBlockCell.self, in: table).first { $0.blockID == id } }
+                func numbers() -> [String] {
+                    (model.editor?.blocks ?? []).filter { $0.type == .diagram }.map { figure($0.id)?.numberLabel.stringValue ?? "none" }
+                }
+                let title = table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? TitleCell
+                check(title?.editedLabel.stringValue.hasPrefix("Edited today at ") == true,
+                      "under the title: when the page was edited, got \(title?.editedLabel.stringValue ?? "nil")")
+                check(numbers() == ["Fig. 1", "Fig. 2"], "figures are numbered from the top, got \(numbers())")
+                if let editor = model.editor, let cell = figure(second.id) {
+                    let loads = cell.loads
+                    editor.delete(first.id)
+                    await pause()
+                    check(numbers() == ["Fig. 1"] && figure(second.id) === cell && cell.loads == loads,
+                          "deleting a figure renumbers the next without reloading it, got \(numbers())")
+                    check(title?.editedLabel.stringValue == "Edited just now", "after an edit the line says just now")
+                    editor.undo()
+                    await pause(600)
+                    check(numbers() == ["Fig. 1", "Fig. 2"] && figure(second.id)?.loads == loads,
+                          "undo numbers both again, got \(numbers())")
+                    let firstLoads = figure(first.id)?.loads
+                    if let from = editor.index(of: second.id), let to = editor.index(of: first.id) { editor.move(from: from, to: to) }
+                    await pause()
+                    check(editor.blocks.filter { $0.type == .diagram }.map(\.id) == [second.id, first.id] && numbers() == ["Fig. 1", "Fig. 2"]
+                          && figure(second.id)?.numberLabel.stringValue == "Fig. 1" && figure(second.id)?.loads == loads
+                          && figure(first.id)?.loads == firstLoads,
+                          "moving a figure up renumbers both without reloading either")
+                    if let item = controller.diagramMenu(for: first.id)?.items.first(where: { $0.title == "Change with assistant" }), let action = item.action {
+                        ai.draft = "Keep this draft"
+                        NSApp.sendAction(action, to: item.target, from: item)
+                        check(ai.isPanelOpen && ai.draft == "Keep this draft\nChange Fig. 2 so that ",
+                              "Change with assistant prefills the composer with the figure's number, got \(ai.draft.debugDescription)")
+                        ai.draft = ""
+                    } else {
+                        check(false, "a figure's menu offers Change with assistant")
+                    }
+                    controller.clearDiagramSelection()
+                    _ = try? workspace.createDiagram(pageID: figures.id, title: "Third", format: .flow, source: flow, at: .start,
+                                                    context: ChangeContext(actor: "selftest"))
+                    await waitFor { (model.editor?.blocks.filter { $0.type == .diagram }.count ?? 0) == 3 }
+                    await pause(300)
+                    check(numbers() == ["Fig. 1", "Fig. 2", "Fig. 3"] && figure(second.id)?.numberLabel.stringValue == "Fig. 2"
+                          && figure(second.id)?.loads == loads && figure(first.id)?.loads == firstLoads,
+                          "a figure inserted above renumbers the rest without reloading them, got \(numbers())")
+                } else {
+                    check(false, "the figures are on screen")
+                }
+            } else {
+                check(false, "a page with two figures is created")
+            }
+            let now = Date()
+            let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: now) ?? now
+            let older = Calendar.current.date(byAdding: .day, value: -30, to: now) ?? now
+            check(EditorController.editedText(yesterday, justNow: false, now: now).hasPrefix("Edited yesterday at ")
+                  && EditorController.editedText(older, justNow: false, now: now) == "Edited " + older.formatted(.dateTime.day().month(.abbreviated).year()),
+                  "older edits read yesterday at a time, then a date")
         }
 
         if let welcomeID {

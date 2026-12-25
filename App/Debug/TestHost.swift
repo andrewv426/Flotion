@@ -30,6 +30,12 @@ enum TestHost {
     private static var activity: NSObjectProtocol?
 
     static func willFinishLaunching() {
+        // FLOTION_APPEARANCE=light|dark renders a run in that appearance, whatever the system's.
+        switch environment["FLOTION_APPEARANCE"] {
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        default: break
+        }
         guard isActive else { return }
         // Each run starts from empty preferences, like a first launch.
         UserDefaults.standard.removePersistentDomain(forName: defaultsSuite)
