@@ -72,7 +72,7 @@ extension EditorController {
             onInsertBelow: { [weak self] markdown in self?.finishInlineEdit(markdown, blockID: blockID, range: range, below: true) },
             onDiagram: { [weak self] in
                 self?.closeInlineEdit()
-                self?.onAskChat?("Turn the selected text into a step-by-step diagram and place it right after that text on this page.")
+                self?.onAskChat?("Turn the selected text into a step-by-step figure and place it right after that text on this page.")
             },
             onClose: { [weak self] in self?.closeInlineEdit() })
         popover.contentViewController = NSHostingController(rootView: view)

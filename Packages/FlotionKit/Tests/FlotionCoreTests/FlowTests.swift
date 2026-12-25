@@ -141,6 +141,8 @@ private let growth = """
         ("a: A\nb: B\na -> b\nstep \"One\"\n  send a -> b: req\n  send b -> a: res", 6, "one `send` per step"),
         ("a: A\nstep \"One\"\n  mark a: green", 3, "did you mean `good`?"),
         ("a: A\nstep \"One\"\n  focus b", 3, "unknown node or group `b`"),
+        ("a: A\nstep \"One\"\n  hide ,", 3, "name at least one node, group or edge"),
+        ("a: A\nstep \"One\"\n  focus ,", 3, "name at least one node or group"),
         ("group g \"G\" {\n  a: A", 1, "never closed"),
         ("step: Step", 1, "reserved word"),
         ("# only a comment", 1, "no nodes"),

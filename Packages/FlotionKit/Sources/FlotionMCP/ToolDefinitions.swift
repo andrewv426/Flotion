@@ -48,8 +48,8 @@ private let diagramGuide = """
     or `{type: undirected}`, in one block with any style (`{type: backward, style: dashed}`). `show` and `hide` take \
     `a -> b` (an edge pointing that way, else a symmetric one, else one pointing back) or `a -> b {type: ...}` to \
     pick a specific edge between the same nodes. \
-    `send` always writes `a -> b` over any declared edge between the two nodes, temporarily pointing the arrowhead \
-    in the message direction for that step. Multiple `send` lines in one step travel concurrently (at most one \
+    In a `send` line, always write `a -> b`, whatever type of edge joins the two nodes. For that step the arrowhead \
+    points the way the message travels. Multiple `send` lines in one step travel concurrently (at most one \
     `send` per edge in a step); put sequential hops in separate steps. `send` and `focus` last for their step only; \
     tag, mark, set, hide and show carry on until changed. `# ` starts a comment. A diagram without steps is a still \
     picture.
@@ -148,7 +148,7 @@ public extension FlotionTools {
                                   "source": string("The diagram in Flow."),
                                   "html": string(htmlNote),
                                   "after_block_id": string("Insert directly after this block; otherwise at the end."),
-                                  "height": number("For `html` only: display height in points (120–1200, default 360). Flow diagrams size themselves.")],
+                                  "height": number("For `html` only: display height in points (120 to 1200, default 360). Flow diagrams size themselves.")],
                           required: ["page_id", "title"])),
         Tool(name: "get_diagram",
              description: "Read a diagram block's title, format and source so it can be revised.",
