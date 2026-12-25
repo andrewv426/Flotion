@@ -49,8 +49,9 @@ public final class MCPStdioClient: @unchecked Sendable {
     public func terminate() {
         output.fileHandleForReading.readabilityHandler = nil
         closeOutput()
-        closeInput()
+        // Signal first: a send blocked on a full pipe holds writeLock until the reader goes away.
         if process.isRunning { process.terminate() }
+        closeInput()
     }
 
     private func closeInput() {
