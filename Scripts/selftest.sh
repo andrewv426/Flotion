@@ -5,6 +5,7 @@
 # and its own preferences. Checks that need keyboard focus are then skipped and listed as "skip".
 # FLOTION_FOREGROUND=1 shows the window and asks for focus so those checks run too.
 # FLOTION_APPEARANCE=light or dark renders the run in that appearance, whatever the system's.
+# FLOTION_DOCSHOTS=<absolute dir> also writes the README's pictures there (docs/images, light appearance).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 OUT=${1:-.build/selftest}

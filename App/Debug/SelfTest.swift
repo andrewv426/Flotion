@@ -418,13 +418,13 @@ enum SelfTest {
                                                charactersIgnoringModifiers: character, isARepeat: false, keyCode: code) else { return }
             table.keyDown(with: event)
         }
-        func snapshot(_ name: String, view explicitView: NSView? = nil) {
+        func snapshot(_ name: String, view explicitView: NSView? = nil, in folder: URL? = nil) {
             guard let view = explicitView ?? window()?.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
                 failures.append("no window to snapshot for \(name)")
                 return
             }
             view.cacheDisplay(in: view.bounds, to: rep)
-            try? rep.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent("\(name).png"))
+            try? rep.representation(using: .png, properties: [:])?.write(to: (folder ?? output).appendingPathComponent("\(name).png"))
         }
         let newline = #selector(NSResponder.insertNewline(_:))
 
@@ -1383,6 +1383,9 @@ enum SelfTest {
                 if alternative.service == .openAI {
                     await pause(150)
                     snapshot("08b-assistant-model-switch")
+                    if let dir = ProcessInfo.processInfo.environment["FLOTION_DOCSHOTS"] {
+                        snapshot("assistant-panel", in: URL(fileURLWithPath: dir))
+                    }
                 }
                 if let followUp {
                     await ai.chat.undo(followUp.id)
@@ -1395,6 +1398,86 @@ enum SelfTest {
             }
         } else {
             check(false, "the smoke page is available for ChatGPT and Antigravity")
+        }
+
+        // FLOTION_DOCSHOTS=<dir>: the README's figures, from its own Flow sources, set on a page as the app shows them.
+        if let dir = ProcessInfo.processInfo.environment["FLOTION_DOCSHOTS"], let workspace = model.workspace,
+           let ai = model.ai, let controller = findController() {
+            let pipeline = """
+                flow right
+                push: Push commit {shape: pill}
+                build: Build
+                test: Tests pass? {shape: diamond}
+                deploy: Deploy
+                fix: Fix failure
+
+                push -> build -> test
+                test -> deploy: yes
+                test -> fix: no
+                fix -> build {style: dashed}
+                """
+            let cache = """
+                flow right
+                browser: Browser {shape: pill}
+                api: Feed API
+                group storage "Storage" {
+                  redis: Redis {shape: database}
+                  db: Postgres {shape: database}
+                }
+
+                browser -> api
+                api -> redis
+                api -> db
+
+                step "Request": The browser asks for its feed.
+                  send browser -> api: GET /feed
+
+                step "Cache miss": The API checks Redis and finds no cached feed.
+                  focus api, redis
+                  send api -> redis: lookup
+                  tag redis: miss
+                  mark redis: warn
+
+                step "Read from storage": The API fetches the feed from Postgres.
+                  focus api, db
+                  send api -> db: read feed
+
+                step "Respond": The API returns the feed to the browser.
+                  send api -> browser: 200 OK
+                  tag browser: feed loaded
+                  mark browser: good
+                """
+            ai.isPanelOpen = false
+            let shots: [(file: String, title: String, source: String, step: Int)] = [
+                ("flow-release-pipeline", "Release pipeline", pipeline, 0),
+                ("flow-cache-miss", "Feed request with a cache miss", cache, 1),
+                ("flow-cache-response", "Feed request with a cache miss", cache, 3),
+            ]
+            for shot in shots {
+                guard let page = try? workspace.createPage(title: shot.title),
+                      (try? workspace.createDiagram(pageID: page.id, title: shot.title, format: .flow, source: shot.source)) != nil else { continue }
+                await model.reloadPages()
+                await model.open(page.id)
+                await pause(500)
+                guard let cell = visibleCells(DiagramBlockCell.self, in: controller.table).first, let web = cell.webView,
+                      let root = window()?.contentView else { continue }
+                for _ in 0..<100 {
+                    if (try? await web.evaluateJavaScript("!!window.flotion") as? Bool) == true { break }
+                    await pause(50)
+                }
+                _ = try? await web.evaluateJavaScript("window.flotion.go(\(shot.step))")
+                await pause(2500) // the step's messages land and its transitions finish
+                window()?.displayIfNeeded()
+                // The figure with a margin of page around it: from the caption to the end of the step controls.
+                let column = Theme.contentColumn(in: cell.bounds.width)
+                let area = root.convert(NSRect(x: column.x - 24, y: 0, width: column.width + 48, height: cell.bounds.height + 8), from: cell)
+                if let rep = root.bitmapImageRepForCachingDisplay(in: area) {
+                    root.cacheDisplay(in: area, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(shot.file + ".png"))
+                }
+            }
+            ai.isPanelOpen = true
+            await pause(300)
         }
 
         // Render the Settings window after the tests that use the editor's first responder.
