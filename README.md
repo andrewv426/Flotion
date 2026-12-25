@@ -12,6 +12,8 @@ A minimal, native notes app for macOS in the style of Notion, built so that LLMs
 
 Flow is Flotion’s line-based language for diagrams. Declare nodes and arrows to draw a still picture, then add `step` blocks if you want to walk through changes. Flotion calculates the layout and keeps node positions fixed as you step through the diagram.
 
+Each diagram is set as a numbered figure, like one in a textbook: "Fig. N" and its title above the drawing, arrows in straight runs with rounded corners, and under the drawing a line with one station per step. The step titles sit side by side along that line, and the current step's caption is shown in full beneath it. The nodes a step is about are drawn in ink; the rest stay quiet.
+
 ### A release pipeline
 
 The diagram branches at the test result. The dashed arrow shows where the team retries after a failure.
@@ -74,7 +76,7 @@ step "Respond": The API returns the feed to the browser.
 
 - `flow right` and `flow down` set the layout direction. Declare each node before referencing its ID in an edge or step.
 - Edges connect nodes with `->` and can be chained (`a -> b -> c`). Add `{type: backward}` (keeps the left node earlier in layout), `{type: bidirectional}`, or `{type: undirected}`, in one block with any style: `{type: backward, style: dashed}`.
-- `group` draws a boundary around related nodes. `step "Title": caption` adds a frame to the player and starts that step’s list of changes.
+- `group` draws a thin border around related nodes. `step "Title": caption` adds a station to the figure's step line and starts that step’s list of changes. Keep step titles to one to three words and write each caption as one or two full sentences.
 - `send` always uses `->` to animate a message along any declared edge in either direction (temporarily pointing the arrowhead that way), and `focus` dims the surrounding nodes for that step. Multiple `send` lines in one step travel concurrently (at most one per edge); put sequential hops in separate steps. `show` and `hide` take `a -> b` (an edge pointing that way, else a symmetric one, else one pointing back) or `a -> b {type: ...}` for one specific edge. Changes made with `tag`, `mark`, `set`, `hide`, and `show` carry forward.
 
 To try an example, open the assistant with ⌘J and ask it to insert a diagram in the current page using the pasted Flow source. From an MCP client, call `create_diagram` with `page_id`, `title`, and the Flow text as `source`.
