@@ -573,7 +573,8 @@ public enum DiagramTemplate {
           }
 
           function icon(playing) {
-            $('play-icon').setAttribute('d', playing ? 'M4.5 3.5h2.4v9H4.5zM9.1 3.5h2.4v9H9.1z' : 'M5 3.2v9.6L12.6 8z');
+            // Drawn in the same 12-unit box as the chevrons and centred on its middle line, like them.
+            $('play-icon').setAttribute('d', playing ? 'M3.3 2.5h2v7h-2zM6.7 2.5h2v7h-2z' : 'M3.5 2.2v7.6L9.8 6z');
             $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
           }
           function stop() {
