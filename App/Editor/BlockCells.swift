@@ -59,6 +59,13 @@ final class BlockTextView: NSTextView {
         refreshPlaceholder()
     }
 
+    /// When a text view is freed, AppKit keeps its shared data until the autorelease pool drains and then
+    /// stops the delegate's notices for the view's old address, which a new row's text view may have taken.
+    /// Clearing the delegate here stops them while the address is still this view's.
+    deinit {
+        if Thread.isMainThread { MainActor.assumeIsolated { delegate = nil } }
+    }
+
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         refreshPlaceholder()

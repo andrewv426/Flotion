@@ -862,7 +862,36 @@ enum SelfTest {
         await pause(400)
         key(newline)
         if let tv = responder(), !tv.isTitle, let controller = tv.controller {
+            // AppKit drops a freed text view's delegate notices only when the event loop's autorelease pool
+            // drains, by address, and a new row's text view at that address then never told the editor about
+            // edits. Rebuild that order: free one, make one at its address, let the pool drain, edit the new one.
+            let counter = EditCounter()
+            weak var freed: BlockTextView?
+            var freedAt: UnsafeMutableRawPointer?
+            autoreleasepool {
+                let spare = BlockTextView.make()
+                spare.delegate = counter
+                freed = spare
+                freedAt = Unmanaged.passUnretained(spare).toOpaque()
+            }
+            await waitFor { freed == nil }
+            var fresh: [BlockTextView] = []
+            while fresh.count < 100, fresh.last.map({ Unmanaged.passUnretained($0).toOpaque() }) != freedAt {
+                fresh.append(BlockTextView.make())
+            }
+            if let reused = fresh.last, Unmanaged.passUnretained(reused).toOpaque() == freedAt {
+                reused.delegate = counter
+                let drained = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
+                                                 windowNumber: 0, context: nil, subtype: 0x7e, data1: 0, data2: 0)!
+                NSApp.postEvent(drained, atStart: false)
+                await waitFor { NSApp.currentEvent?.type == .applicationDefined && NSApp.currentEvent?.subtype.rawValue == 0x7e }
+                reused.insertText("x", replacementRange: reused.selectedRange())
+                check(counter.edits == 1, "a text view made where a freed one was still tells its delegate about edits")
+            } else {
+                log.append("skip a text view made where a freed one was: no new text view took its memory")
+            }
             type("/")
+            check(model.editor?.blocks.first?.plainText == "/", "an edit reaches the page after another text view is freed")
             check(controller.slashMenu != nil, "typing / on an empty line opens the slash menu")
             check(controller.slashMenu?.session.matches.count == SlashMenu.blockCommands.count + 1, "the menu lists Ask AI and every block type")
             check(responder() === tv, "the caret stays in the line while the menu is open")
@@ -1619,5 +1648,12 @@ private final class ControllableProbeProvider: AIProvider, @unchecked Sendable {
     func run(_ request: AIRequest) -> AsyncStream<AIEvent> {
         AsyncStream { $0.finish() }
     }
+}
+
+/// Counts the edits a text view reports to its delegate.
+@MainActor
+private final class EditCounter: NSObject, NSTextViewDelegate {
+    var edits = 0
+    func textDidChange(_ notification: Notification) { edits += 1 }
 }
 #endif
