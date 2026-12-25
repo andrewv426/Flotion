@@ -50,6 +50,9 @@ enum SelfTest {
               const pending = frames; frames = []; pending.forEach(f => f(now));
               const due = timers.filter(t => t.at <= now); timers = timers.filter(t => t.at > now);
               due.forEach(t => t.callback());
+            }, stall: ms => {
+              now += ms;
+              const pending = frames; frames = []; pending.forEach(f => f(now));
             } };
             """
         for reduced in [false, true] {
@@ -178,9 +181,15 @@ enum SelfTest {
                   for (let i = 0; i < 250; i++) window.flowClock.step();
                   document.getAnimations().forEach(a => a.finish());
                   settled &&= matches(0) && window.flotion.index() === 0;
+                  // The first frame lands after the whole journey, as after a stall or a hidden window.
+                  window.flotion.go(1);
+                  const inFlight = document.querySelectorAll('.token').length;
+                  window.flowClock.stall(60000);
+                  const stalled = window.flotion.index() === 1 && sends.every(s => lit(s.edge)) && arrived(1) && joinUpdated() &&
+                    document.querySelectorAll('.token').length === inFlight - sends.length;
                   return { journey: finished && initial && after, live: liveOnDeparture && departedTogether && departed.size === sends.length,
                            respond: emits && responds && landings === sends.length && growsIn && absorbs && absorbing,
-                           cancelled, settled };
+                           cancelled, settled, stalled };
                 })()
                 """) as? [String: Bool]
             let label = reduced ? " (with macOS Reduce Motion enabled)" : ""
@@ -189,6 +198,7 @@ enum SelfTest {
             check(result?["respond"] == true, "concurrent messages grow out of pulsing senders and shrink into receivers that bump and pulse" + label)
             check(result?["cancelled"] == true, "a seek cancels the receiver's bump and pulse" + label)
             check(result?["settled"] == true, "seeks mid-journey settle every node and arrow on the target step's state" + label)
+            check(result?["stalled"] == true, "a first frame after the whole journey still lights the arrows and lands the messages" + label)
             if !reduced {
                 for (name, script) in [
                     ("06b-flow-before", "window.flotion.go(0)"),

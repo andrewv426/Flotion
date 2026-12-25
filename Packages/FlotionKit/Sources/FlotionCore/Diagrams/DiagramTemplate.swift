@@ -466,6 +466,8 @@ public enum DiagramTemplate {
             const tick = now => {
               if (tokens !== activeTokens) return;
               const t = (now - startAt) / duration;
+              // Before the arrival check, so a first frame late enough to land still lights the arrow.
+              if (t >= 0 && !departed) { departed = true; depart(); }
               if (t >= 1) {
                 dot.remove();
                 trails.forEach(trail => trail.remove());
@@ -474,7 +476,6 @@ public enum DiagramTemplate {
                 return;
               }
               if (t >= 0) {
-                if (!departed) { departed = true; depart(); }
                 const u = M.travel(t), distance = u * length;
                 const position = send.forward ? distance : length - distance;
                 const tail = Math.min(longest, (u - M.travel(t - M.trailWindow / duration)) * length, length - distance);
