@@ -994,6 +994,17 @@ enum SelfTest {
             await staleTask.value
             check(generationProbe.calls == 2 && genController.statuses[.claude] == .ready(plan: "max"),
                   "invalidateModelCaches bumps generation and supersedes an older in-flight refresh")
+
+            let missing = ControllableProbeProvider { _ in .notInstalled }
+            let timingOut = ControllableProbeProvider { _ in nil }
+            let installed = ControllableProbeProvider { _ in .ready(plan: nil) }
+            let mixedController = AIController(workspace: workspace, injectedProviders: [
+                .claude: missing, .openAI: timingOut, .antigravity: installed,
+            ])
+            await mixedController.refreshStatus(force: false)
+            await mixedController.refreshStatus(force: false)
+            check(timingOut.calls == 2 && mixedController.failedStatusChecks == [.openAI],
+                  "a refresh where one provider times out does not engage the cooldown, even when another is not installed")
         }
 
         if TestHost.focusTakenCount > 0 {

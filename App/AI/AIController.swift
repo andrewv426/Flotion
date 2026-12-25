@@ -203,12 +203,13 @@ final class AIController {
     }
 
     private func performRefresh(token: UUID, generation: Int) async {
-        var gotDefinitiveStatus = false
+        //one timed-out provider is reason enough to retry before the cooldown ends
+        var everyStatusDefinitive = false
         defer {
             if inFlightRefresh?.token == token {
                 inFlightRefresh = nil
             }
-            if gotDefinitiveStatus, cacheGeneration == generation, !Task.isCancelled {
+            if everyStatusDefinitive, cacheGeneration == generation, !Task.isCancelled {
                 lastRefreshCompletedAt = ContinuousClock().now
                 lastCompletedGeneration = generation
             }
@@ -229,39 +230,42 @@ final class AIController {
 
         let snapshot = providers
         if usesFakeProviders {
-            await withTaskGroup(of: (AssistantService, AIProviderStatus?).self) { group in
+            let allDefinitive = await withTaskGroup(of: (AssistantService, AIProviderStatus?).self) { group in
                 for (service, provider) in snapshot {
                     group.addTask { (service, await provider.probeStatus()) }
                 }
+                var allDefinitive = true
                 for await (service, status) in group {
-                    guard isCurrentRefresh(token: token, generation: generation) else { return }
+                    guard isCurrentRefresh(token: token, generation: generation) else { return false }
                     if let status {
-                        gotDefinitiveStatus = true
                         setStatus(status, for: service)
                     } else {
+                        allDefinitive = false
                         markStatusCheckFailed(for: service)
                     }
                 }
+                return allDefinitive
             }
             guard isCurrentRefresh(token: token, generation: generation) else { return }
+            everyStatusDefinitive = allDefinitive
             prewarm()
             applyCatalog([AccountModel(id: "codex-test", name: "Codex Test")], for: .openAI)
             applyCatalog([AccountModel(id: "agy-test", name: "Antigravity Test")], for: .antigravity)
             return
         }
 
-        gotDefinitiveStatus = await withTaskGroup(of: Bool.self) { group in
+        everyStatusDefinitive = await withTaskGroup(of: Bool.self) { group in
             for (service, provider) in snapshot {
                 group.addTask { [weak self] in
                     guard let self else { return false }
                     return await self.refreshProvider(service: service, provider: provider, token: token, generation: generation)
                 }
             }
-            var anyDefinitive = false
-            for await definitive in group {
-                if definitive { anyDefinitive = true }
+            var allDefinitive = true
+            for await definitive in group where !definitive {
+                allDefinitive = false
             }
-            return anyDefinitive
+            return allDefinitive
         }
     }
 
