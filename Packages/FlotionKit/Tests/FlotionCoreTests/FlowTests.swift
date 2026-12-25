@@ -856,7 +856,7 @@ private let growth = """
     @Test func sizesItselfAndOnlyEverShrinks() throws {
         let scene = try FlowScene(source: handshake)
         let strip = scene.displayHeight(forWidth: 2000) - scene.h
-        #expect(strip == FlowScene.stripHeight + 2 * FlowScene.captionLine + 4, "the step line and two caption lines")
+        #expect(strip == FlowScene.stripHeight + FlowScene.captionLine + 4, "the step line and one caption line, as the captions are short")
         let half = scene.displayHeight(forWidth: scene.w / 2) - (scene.h / 2).rounded(.up)
         #expect(half >= strip, "the drawing halves, and a narrower caption only gains lines")
         let still = try FlowScene(source: pipeline)
@@ -1189,7 +1189,9 @@ private let figures = [handshake, cache, pipeline, growth, """
         let short = try FlowScene(source: "a: A\nb: B\na -> b\nstep \"One\": Short.")
         let long = try FlowScene(source: "a: A\nb: B\na -> b\nstep \"One\": Short.\nstep \"Two\": " + String(repeating: "A much longer caption that wraps. ", count: 8))
         func caption(_ s: FlowScene, _ width: Double) -> Double { s.displayHeight(forWidth: width) - (s.h * min(1, width / s.w)).rounded(.up) - FlowScene.stripHeight }
-        #expect(caption(short, 708) == 2 * FlowScene.captionLine + 4, "two lines at least")
+        #expect(caption(short, 708) == FlowScene.captionLine + 4, "a short caption takes one line")
+        let empty = try FlowScene(source: "a: A\nb: B\na -> b\nstep \"One\"\nstep \"Two\"")
+        #expect(caption(empty, 708) == FlowScene.captionLine + 4, "steps without captions still keep one line for the controls")
         #expect(caption(long, 708) > caption(short, 708))
         #expect(caption(long, 420) > caption(long, 708), "a narrower column takes more lines")
         #expect(long.displayHeight(forWidth: 420) == long.displayHeight(forWidth: 420), "and asking again is answered from the cache")

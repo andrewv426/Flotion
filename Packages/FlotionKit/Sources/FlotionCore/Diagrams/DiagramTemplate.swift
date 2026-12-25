@@ -249,7 +249,7 @@ public enum DiagramTemplate {
         .numbered .dot .title { display: none; }
         .numbered .dot .num { display: inline; }
 
-        .cap { flex: 1; min-height: 42px; display: flex; gap: 16px; align-items: flex-start; margin-top: 10px; }
+        .cap { flex: 1; min-height: 21px; display: flex; gap: 16px; align-items: flex-start; margin-top: 10px; }
         .cap-box { position: relative; flex: 1; align-self: stretch; }
         .cap-copy { position: absolute; top: 0; left: 0; right: 0; font-size: 14px; line-height: 21px; color: var(--fl-text); }
         .cap-copy[aria-hidden] { pointer-events: none; user-select: none; }

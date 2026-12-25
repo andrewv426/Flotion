@@ -90,8 +90,8 @@ public struct FlowScene: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey { case x, y, w, h, stepped, titleWidth, nodes, edges, groups, steps }
 
-    /// The step line under the drawing with the space around it, and the caption under that: lines of
-    /// `captionLine` points next to the step controls, which take `controlsWidth`.
+    /// The step line under the drawing with the space around it, and the caption under that: as many lines
+    /// of `captionLine` points as the longest caption needs, next to the step controls, which take `controlsWidth`.
     public static let stripHeight = 58.0
     public static let captionLine = 21.0
     public static let controlsWidth = 96.0
@@ -119,7 +119,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
                 ? FlowText.lines(step.title + "  " + step.caption, size: 14, width: measure, boldPrefix: step.title.utf16.count)
                 : FlowText.lines(step.caption, size: 14, width: measure)
         }.max() ?? 0
-        return Double(max(2, lines)) * Self.captionLine + 4
+        return Double(max(1, lines)) * Self.captionLine + 4
     }
 
     /// Parses and lays out Flow source. Throws `FlotionError.invalid` listing every problem by line.
