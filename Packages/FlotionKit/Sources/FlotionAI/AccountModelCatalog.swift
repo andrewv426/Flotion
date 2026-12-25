@@ -119,7 +119,7 @@ private func codexCatalog(_ process: AIProcess) async -> [AccountModel]? {
         } else {
             guard let page = try? JSONDecoder().decode(Response.self, from: line).result else { return nil }
             models += page.data.filter { $0.hidden != true }.map { AccountModel(id: $0.model, name: $0.displayName) }
-            guard let cursor = page.nextCursor else { return models }
+            guard let cursor = page.nextCursor else { return models.isEmpty ? nil : models }
             guard cursors.insert(cursor).inserted else { return nil }
             params["cursor"] = cursor
         }

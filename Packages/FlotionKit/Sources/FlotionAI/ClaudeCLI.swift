@@ -59,9 +59,13 @@ public enum ClaudeCLI {
     }
 
     public static func parseStatus(_ output: Data) -> AIProviderStatus {
+        parseProbeStatus(output) ?? .signedOut
+    }
+
+    static func parseProbeStatus(_ output: Data) -> AIProviderStatus? {
         guard let object = try? JSONSerialization.jsonObject(with: output) as? [String: Any],
-              object["loggedIn"] as? Bool == true else { return .signedOut }
-        return .ready(plan: object["subscriptionType"] as? String)
+              let loggedIn = object["loggedIn"] as? Bool else { return nil }
+        return loggedIn ? .ready(plan: object["subscriptionType"] as? String) : .signedOut
     }
 
     public static func probeStatus(executable: URL?, timeout: Duration = .seconds(15)) async -> AIProviderStatus? {
@@ -74,8 +78,11 @@ public enum ClaudeCLI {
             timeout: timeout
         )
         switch result {
-        case .exited(_, let data):
-            return parseStatus(data)
+        case .exited(let status, let data):
+            guard let parsed = parseProbeStatus(data) else { return nil }
+            // claude auth status exits 1 when loggedIn is false, so only reject non-zero on ready
+            if case .ready = parsed, status != 0 { return nil }
+            return parsed
         case .launchFailed(let executableMissing):
             return executableMissing ? .notInstalled : nil
         case .timedOutOrCancelled:

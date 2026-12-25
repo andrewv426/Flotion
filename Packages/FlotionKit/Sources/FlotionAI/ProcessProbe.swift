@@ -41,6 +41,7 @@ private final class ProbeProcess: @unchecked Sendable {
     private var output = Data()
     private var exitStatus: Int32?
     private var reachedEnd = false
+    private var readHandleClosed = false
     private var stopped = false
 
     init(executable: URL, arguments: [String], directory: URL?, environment: [String: String], includeStandardError: Bool) {
@@ -61,13 +62,21 @@ private final class ProbeProcess: @unchecked Sendable {
             return
         }
         self.continuation = continuation
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in self?.received(handle.availableData) }
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            guard let self else {
+                handle.readabilityHandler = nil
+                try? handle.close()
+                return
+            }
+            self.readAvailable(from: handle)
+        }
         process.terminationHandler = { [weak self] process in self?.exited(process.terminationStatus) }
         do {
             try process.run()
             lock.unlock()
         } catch {
-            pipe.fileHandleForReading.readabilityHandler = nil
+            closeReadHandleLocked()
+            try? pipe.fileHandleForWriting.close()
             process.terminationHandler = nil
             self.continuation = nil
             stopped = true
@@ -83,7 +92,7 @@ private final class ProbeProcess: @unchecked Sendable {
         stopped = true
         let pending = continuation
         continuation = nil
-        pipe.fileHandleForReading.readabilityHandler = nil
+        closeReadHandleLocked()
         let running = process.isRunning
         lock.unlock()
         if running {
@@ -97,17 +106,30 @@ private final class ProbeProcess: @unchecked Sendable {
         pending?.resume(returning: .timedOutOrCancelled)
     }
 
-    private func received(_ chunk: Data) {
+    private func readAvailable(from handle: FileHandle) {
         lock.lock()
+        guard !stopped, !readHandleClosed else {
+            lock.unlock()
+            return
+        }
+        let chunk = handle.availableData
         if chunk.isEmpty {
             reachedEnd = true
-            pipe.fileHandleForReading.readabilityHandler = nil
+            closeReadHandleLocked()
         } else {
             output.append(chunk)
         }
         let finished = takeFinished()
         lock.unlock()
         if let (continuation, result) = finished { continuation.resume(returning: result) }
+    }
+
+    // called with lock held so availableData and close never race
+    private func closeReadHandleLocked() {
+        guard !readHandleClosed else { return }
+        readHandleClosed = true
+        pipe.fileHandleForReading.readabilityHandler = nil
+        try? pipe.fileHandleForReading.close()
     }
 
     private func exited(_ status: Int32) {

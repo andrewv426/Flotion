@@ -933,6 +933,67 @@ enum SelfTest {
                   "obsolete Gemini CLI IDs are removed from the picker")
             check(migrated.allModels.contains { $0.id == "antigravity:agy-cached" },
                   "migrating cached catalogs drops legacy Gemini entries while keeping valid providers")
+
+            defaults.set(Data(#"{"openAI":"corrupt","antigravity":[{"service":"antigravity","alias":"agy-kept","name":"Kept Antigravity"},{"service":"antigravity","alias":"agy-stale","name":"Stale Antigravity"}]}"#.utf8),
+                         forKey: "assistantCachedCatalogs")
+            let isolated = AIController(workspace: workspace)
+            check(isolated.modelCatalogs[.openAI] == nil
+                  && isolated.modelCatalogs[.antigravity]?.map(\.alias) == ["agy-kept", "agy-stale"],
+                  "a corrupt cached catalog for one provider does not discard valid cached catalogs for other providers")
+            check(isolated.unverifiedCatalogServices == [.antigravity],
+                  "hydrated disk catalogs start in unverifiedCatalogServices")
+
+            isolated.applyInspection(AccountInspection(status: .ready(plan: nil), models: []), for: .antigravity)
+            isolated.applyInspection(AccountInspection(status: .ready(plan: nil), models: []), for: .openAI)
+            check(isolated.modelCatalogs[.antigravity]?.map(\.alias) == ["agy-kept", "agy-stale"]
+                  && isolated.unverifiedCatalogServices.contains(.antigravity)
+                  && isolated.modelCatalogs[.openAI] == nil,
+                  "an empty live catalog is non-authoritative and preserves existing cached or nil catalogs")
+
+            isolated.applyInspection(AccountInspection(status: .ready(plan: nil), models: [AccountModel(id: "agy-kept", name: "Kept Antigravity")]),
+                                     for: .antigravity)
+            check(!isolated.unverifiedCatalogServices.contains(.antigravity)
+                  && isolated.modelCatalogs[.antigravity]?.map(\.alias) == ["agy-kept"],
+                  "an authoritative live catalog clears unverified state and prunes removed cached models")
+
+            let failing = ControllableProbeProvider { _ in nil }
+            let cooldownController = AIController(workspace: workspace, injectedProviders: [
+                .claude: failing, .openAI: failing, .antigravity: failing,
+            ])
+            await cooldownController.refreshStatus(force: false)
+            let afterFirstFailure = failing.calls
+            check(afterFirstFailure == 3 && cooldownController.failedStatusChecks == Set(AssistantService.allCases),
+                  "an all-failed refresh marks all providers failed")
+            await cooldownController.refreshStatus(force: false)
+            check(failing.calls == 6,
+                  "an all-failed refresh does not engage the 45-second refresh cooldown")
+
+            failing.setHandler { _ in .ready(plan: "pro") }
+            await cooldownController.refreshStatus(force: false)
+            check(failing.calls == 9 && cooldownController.statuses[.claude] == .ready(plan: "pro"),
+                  "a subsequent refresh runs and records definitive status")
+            await cooldownController.refreshStatus(force: false)
+            check(failing.calls == 9,
+                  "a refresh with a definitive status engages the 45-second cooldown")
+
+            let generationProbe = ControllableProbeProvider { call in
+                if call == 1 {
+                    try? await Task.sleep(for: .seconds(5))
+                    return .signedOut
+                }
+                return .ready(plan: "max")
+            }
+            let steadyProbe = ControllableProbeProvider { _ in .ready(plan: nil) }
+            let genController = AIController(workspace: workspace, injectedProviders: [
+                .claude: generationProbe, .openAI: steadyProbe, .antigravity: steadyProbe,
+            ])
+            let staleTask = Task { await genController.refreshStatus(force: false) }
+            await waitFor(2) { generationProbe.calls >= 1 }
+            genController.invalidateModelCaches()
+            await genController.refreshStatus(force: false)
+            await staleTask.value
+            check(generationProbe.calls == 2 && genController.statuses[.claude] == .ready(plan: "max"),
+                  "invalidateModelCaches bumps generation and supersedes an older in-flight refresh")
         }
 
         if TestHost.focusTakenCount > 0 {
@@ -1215,6 +1276,42 @@ extension SelfTest {
         try? lines.joined(separator: "\n").write(to: output.appendingPathComponent("result.txt"), atomically: true, encoding: .utf8)
         model.flushNow()
         exit(failed == 0 ? 0 : 1)
+    }
+}
+
+private final class ControllableProbeProvider: AIProvider, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls = 0
+    private var handler: @Sendable (Int) async -> AIProviderStatus?
+
+    init(_ handler: @escaping @Sendable (Int) async -> AIProviderStatus?) {
+        self.handler = handler
+    }
+
+    var calls: Int {
+        lock.lock(); defer { lock.unlock() }
+        return _calls
+    }
+
+    func setHandler(_ handler: @escaping @Sendable (Int) async -> AIProviderStatus?) {
+        lock.lock(); self.handler = handler; lock.unlock()
+    }
+
+    private func nextCall() -> (Int, @Sendable (Int) async -> AIProviderStatus?) {
+        lock.lock(); defer { lock.unlock() }
+        _calls += 1
+        return (_calls, handler)
+    }
+
+    func status() async -> AIProviderStatus { await probeStatus() ?? .signedOut }
+
+    func probeStatus() async -> AIProviderStatus? {
+        let (call, current) = nextCall()
+        return await current(call)
+    }
+
+    func run(_ request: AIRequest) -> AsyncStream<AIEvent> {
+        AsyncStream { $0.finish() }
     }
 }
 #endif

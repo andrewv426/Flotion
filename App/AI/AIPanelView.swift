@@ -15,6 +15,8 @@ struct AIPanelView: View {
             header
             if let status = ai.status, !ai.isReady {
                 ConnectCard(status: status, ai: ai)
+            } else if ai.status == nil, ai.failedStatusChecks.contains(ai.selectedModel.service) {
+                StatusCheckFailedCard(ai: ai)
             }
             messages
             composer
@@ -232,6 +234,28 @@ struct ConnectCard: View {
                 Button("Check again") { Task { await ai.refreshStatus(force: true) } }
             }
             .font(.system(size: 12))
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: Theme.hover)))
+        .padding(.horizontal, 12)
+    }
+}
+
+/// Shown on cold launch when the first status check for the selected provider fails.
+private struct StatusCheckFailedCard: View {
+    let ai: AIController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            let service = ai.selectedModel.service
+            Text("Couldn’t check \(service.label)")
+                .font(.system(size: 13, weight: .semibold))
+            Text("Check your \(service.cliName) installation or try again.")
+                .font(.system(size: 12))
+                .foregroundStyle(Color(nsColor: Theme.secondary))
+            Button("Check again") { Task { await ai.refreshStatus(force: true) } }
+                .font(.system(size: 12))
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

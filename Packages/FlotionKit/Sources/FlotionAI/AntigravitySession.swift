@@ -35,7 +35,7 @@ struct AntigravitySession {
                         guard let id = entry["modelId"] as? String, !id.isEmpty else { return nil }
                         return AccountModel(id: id, name: entry["name"] as? String ?? id)
                     }
-                    return AccountInspection(status: .ready(plan: nil), models: catalog)
+                    return AccountInspection(status: .ready(plan: nil), models: catalog.isEmpty ? nil : catalog)
                 } catch is CancellationError {
                     return AccountInspection(status: nil, models: nil)
                 } catch let error as SessionError {

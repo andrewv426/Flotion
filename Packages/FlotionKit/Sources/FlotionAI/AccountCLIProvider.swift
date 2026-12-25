@@ -77,8 +77,15 @@ public struct AccountCLIProvider: AIProvider {
         switch result {
         case .exited(let status, let data):
             let text = String(decoding: data, as: UTF8.self)
-            let signedIn = status == 0 && text.split(whereSeparator: \.isNewline).contains("Logged in using ChatGPT")
-            return signedIn ? .ready(plan: nil) : .signedOut
+            let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            if status == 0 && lines.contains("Logged in using ChatGPT") {
+                return .ready(plan: nil)
+            }
+            let lower = text.lowercased()
+            if ["not logged in", "logged in using an api key", "logged out"].contains(where: lower.contains) {
+                return .signedOut
+            }
+            return nil
         case .launchFailed(let executableMissing):
             return executableMissing ? .notInstalled : nil
         case .timedOutOrCancelled:
