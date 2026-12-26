@@ -1,3 +1,4 @@
+import FlotionCore
 import MCP
 
 private func object(_ properties: [String: Value], required: [String] = []) -> Value {
@@ -28,31 +29,37 @@ private let diagramGuide = """
     titles side by side along a line under it, and the current step's caption in full beneath them.
 
     flow right | down                          direction (default right)
-    id: Label {shape: box|pill|circle|diamond|database}
-    a -> b: label {type: forward|backward|bidirectional|undirected, style: solid|dashed}
+    id: Label {shape: box|pill|circle|diamond|database|start|end}
+    table id "Title" {                         a box of rows (max 24); split on first top-level `:`
+      name: type
+    }
+    a -> b: label {type: forward|backward|bidirectional|undirected, style: solid|dashed, from: 1, to: many}
     group id "Title" {                         a thin border around the nodes declared inside it
       ...nodes...
     }
     step "Title": caption                      every line after this belongs to the step
       send a -> b: label                       a message travels between a and b, in that direction
-      focus a, b                               dim everything else
+      focus a, b                               dim everything else (`focus a -> b` keeps one arrow and its ends)
       tag a, b: status                         a short status line inside the node
-      mark a: accent|good|warn|bad|muted|none  color by meaning
+      mark a: accent|good|warn|bad|muted|none  color by meaning (or `mark table.row: accent`)
+      mark a -> b: good                        color an arrow; `mark a -> b: label: good` picks one of several
       set a: New label
       hide a, b
       show a, b
       x: New node                              a node or edge declared in a step appears at that step
 
-    Rules: ids use letters, digits, _ and -. Declare a node before using it. Edges always use `->` and can be \
-    chained (`a -> b -> c`); set `{type: backward}` (keeps the left node earlier in layout), `{type: bidirectional}`, \
-    or `{type: undirected}`, in one block with any style (`{type: backward, style: dashed}`). `show` and `hide` take \
-    `a -> b` (an edge pointing that way, else a symmetric one, else one pointing back) or `a -> b {type: ...}` to \
-    pick a specific edge between the same nodes. \
-    In a `send` line, always write `a -> b`, whatever type of edge joins the two nodes. For that step the arrowhead \
-    points the way the message travels. Multiple `send` lines in one step travel concurrently (at most one \
-    `send` per edge in a step); put sequential hops in separate steps. `send` and `focus` last for their step only; \
-    tag, mark, set, hide and show carry on until changed. `# ` starts a comment. A diagram without steps is a still \
-    picture.
+    Rules: ids use letters, digits, _ and -. Declare a node before using it. `start` (filled dot) and `end` \
+    (ringed dot) have optional labels shown outside the dot. Edges always use `->` and can chain (`a -> b -> c`), \
+    fan out (`a -> b, c, d: label`), loop (`a -> a: retry`, up to 3 per node), or run in parallel with distinct \
+    labels. Set `{type: backward}` (keeps the left node earlier in layout), `{type: bidirectional}`, or \
+    `{type: undirected}`, plus optional `{style: dashed, from: 1, to: many}`. `show` and `hide` take `a -> b`, \
+    `a -> b: label`, or `a -> b {type: ...}` to pick a specific edge. \
+    In a `send` line, always write `a -> b`, whatever type of edge joins the two nodes; a matching declared \
+    label picks that parallel edge, otherwise the first matching edge is used. Multiple `send` lines in one step \
+    travel concurrently (at most one `send` per edge in a step); put sequential hops in separate steps. `send` \
+    and `focus` last for their step only; tag, mark, set, hide and show carry on until changed. `# ` starts a \
+    comment. A diagram without steps is a still picture; `mark`, `tag` \
+    and `focus` also work before the first step, to color a still picture or set the starting one.
 
     Writing a good figure:
     - One idea per figure. 3 to 8 nodes and 3 to 6 steps read best.
@@ -80,7 +87,8 @@ private let diagramGuide = """
 
     If the source has mistakes the call fails with `line N: problem` for each one and nothing is saved: fix those \
     lines and call again.
-    """
+
+    """ + FlowForms.guideTable
 
 private let htmlNote = """
     Only when Flow cannot express the visual: one self-contained HTML document (inline CSS, JS and SVG) that runs \

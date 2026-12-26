@@ -132,7 +132,7 @@ private let growth = """
         ("a: A {shape: cylinder}", 1, "did you mean `database`?"),
         ("a: A {color: red}", 1, "nodes take `shape`, got `color`"),
         ("a: A\na: Again", 2, "already declared on line 1"),
-        ("a: A\na -> a", 2, "cannot point at itself"),
+        ("a: A\na -> a\na -> a", 3, "already declared"),
         ("a: A\nb: B\na -> b\na -> b", 4, "already declared"),
         ("flow LR\na: A", 1, "did you mean `flow right`?"),
         ("a: A\nsend a -> a", 2, "only works inside a step"),
@@ -142,7 +142,7 @@ private let growth = """
         ("a: A\nstep \"One\"\n  mark a: green", 3, "did you mean `good`?"),
         ("a: A\nstep \"One\"\n  focus b", 3, "unknown node or group `b`"),
         ("a: A\nstep \"One\"\n  hide ,", 3, "name at least one node, group or edge"),
-        ("a: A\nstep \"One\"\n  focus ,", 3, "name at least one node or group"),
+        ("a: A\nstep \"One\"\n  focus ,", 3, "name at least one node, group or edge"),
         ("group g \"G\" {\n  a: A", 1, "never closed"),
         ("step: Step", 1, "reserved word"),
         ("# only a comment", 1, "no nodes"),
@@ -262,7 +262,7 @@ private let growth = """
         #expect(revIssues.isEmpty, "\(revIssues)")
         #expect(rev.steps[0].ops == [.hide([.edge(0)])])
 
-        // typed targets with the wrong direction/type, unknown edge target attributes, legacy operators, or edges passed to node-only verbs fail
+        // typed targets with the wrong direction/type, unknown edge target attributes, legacy operators, or edges passed to `tag` fail
         let bad = FlowParser.parse("""
             a: A
             b: B
@@ -273,7 +273,7 @@ private let growth = """
               hide a -> b {type: undirected}
               hide a -> b {style: dashed}
               hide a <- b
-              focus a -> b
+              tag a -> b: busy
             """).issues
         #expect(bad.map(\.line) == [5, 6, 7, 8, 9, 10], "\(bad)")
         #expect(bad[3].message.contains("edge targets take `type`"))
@@ -400,10 +400,10 @@ private let growth = """
         ("a: A\nb: B\na -- b", 3, "Use `a -> b {type: undirected}`"),
         ("a: A\nb: B\na -> b {type: back}", 3, "did you mean `backward`?"),
         ("a: A\nb: B\na -> b {type: undirect}", 3, "did you mean `undirected`?"),
-        ("a: A\nb: B\na -> b {color: red}", 3, "edges take `type` or `style`, got `color`"),
-        ("a: A\na -> a {type: backward}", 2, "`a` cannot point at itself"),
-        ("a: A\na -> a {type: bidirectional}", 2, "`a` cannot point at itself"),
-        ("a: A\na -> a {type: undirected}", 2, "`a` cannot point at itself"),
+        ("a: A\nb: B\na -> b {color: red}", 3, "edges take `type`, `style`, `from` or `to`, got `color`"),
+        ("a: A\na -> a: one\na -> a: two\na -> a: three\na -> a: four", 5, "at most 3 self arrows"),
+        ("a: A\na -> a: retry\na -> a: retry {type: backward}", 3, "already declared"),
+        ("a: A\na -> a\na -> a: retry", 3, "unlabeled self arrow"),
         ("a: A\nb: B\na -> b {type: bidirectional}\nb -> a {type: bidirectional}", 4, "a bidirectional edge between `b` and `a` is already declared on line 3"),
         ("a: A\nb: B\na -> b {type: undirected}\nb -> a {type: undirected}", 4, "an undirected edge between `b` and `a` is already declared on line 3"),
         ("a: A\nb: B\na -> b {type: bidirectional}\na -> b {type: undirected}", 4, "a symmetric (`bidirectional`) edge between `a` and `b` is already declared on line 3"),
@@ -663,6 +663,111 @@ private let growth = """
     }
 }
 
+@Suite struct FlowArrowMarkTests {
+    @Test func aStillGraphTakesMarksTagsAndFocus() throws {
+        let scene = try FlowScene(source: """
+            flow right
+            a: A
+            b: B
+            c: C
+            a -> b
+            b -> c
+            mark a: accent
+            mark b -> c: bad
+            tag b: idle
+            focus a -> b
+            """)
+        #expect(!scene.stepped)
+        let step = scene.steps[0]
+        #expect(step.nodes.map(\.tone) == ["accent", nil, nil])
+        #expect(step.nodes.map(\.tag) == ["", "idle", ""])
+        #expect(step.nodes.map(\.dim) == [false, false, true])
+        #expect(step.edges.map(\.tone) == [nil, "bad"])
+        #expect(step.edges.map(\.dim) == [false, true])
+    }
+
+    @Test func marksBeforeTheFirstStepCarryOnAndFocusDoesNot() throws {
+        let scene = try FlowScene(source: "a: A\nb: B\na -> b\nmark a -> b: warn\nfocus a\nstep \"One\"\nstep \"Two\"\n  mark a -> b: none")
+        #expect(scene.steps.map { $0.edges[0].tone } == ["warn", nil])
+        #expect(scene.steps.map { $0.nodes[1].dim } == [true, false])
+    }
+
+    @Test func aLabelPicksOneParallelArrow() throws {
+        let scene = try FlowScene(source: "a: A\nb: B\na -> b: syn\na -> b: ack\nmark a -> b: ack: good\nstep \"One\"\n  focus a -> b: syn")
+        #expect(scene.steps[0].edges.map(\.tone) == [nil, "good"])
+        #expect(scene.steps[0].edges.map(\.dim) == [false, true])
+    }
+
+    @Test func aStepThatMarksAnArrowIsAboutTheNodesItJoins() throws {
+        let scene = try FlowScene(source: "a: A\nb: B\nc: C\na -> b\nb -> c\nstep \"One\"\n  mark b -> c: good\nstep \"Two\"\n  mark a -> b: good")
+        #expect(scene.steps.map { $0.nodes.map(\.active) } == [[false, true, true], [true, true, false]])
+    }
+
+    @Test func sequenceMessagesTakeMarkAndFocus() throws {
+        let scene = try FlowScene(source: """
+            sequence
+            a: A
+            b: B
+            a -> b: hi
+            b -> a: ok
+            a -> b: bye
+            mark a -> b: accent
+            step "One"
+              mark a -> b: bye: good
+              focus b -> a
+            step "Two"
+            """)
+        #expect(scene.steps[0].edges.map(\.tone) == ["accent", nil, "good"])
+        #expect(scene.steps[0].edges.map(\.dim) == [true, false, true])
+        #expect(scene.steps[0].nodes.allSatisfy { !$0.dim })
+        #expect(scene.steps[1].edges.map(\.dim) == [false, false, false])
+    }
+
+    @Test func anUnmarkedArrowAddsNothingToTheSavedScene() throws {
+        let json = String(decoding: try JSONEncoder().encode(FlowScene(source: "a: A\nb: B\na -> b").steps[0].edges), as: UTF8.self)
+        #expect(!json.contains("tone"))
+    }
+}
+
+/// Lines people write from habit. Each gives one problem, on the right line, that says what to write instead.
+@Suite struct FlowHabitTests {
+    @Test(arguments: [
+        ("graph TD\nA[Client] --> B", 1, "did you mean `flow down`?"),
+        ("flowchart LR\na: A", 1, "did you mean `flow right`?"),
+        ("venn\na: A\nb: B", 1, "did you mean `sets`?"),
+        ("mindmap\na -> b", 1, "did you mean `flow mind`?"),
+        ("pie\na = 1\nb = 2", 1, "did you mean `plot pie`?"),
+        ("a: A\nb: B\na --> b: reply", 3, "`{style: dashed}`"),
+        ("sequence\na: A\nb: B\nb --> a: ok\na -> b: hi", 4, "`{style: dashed}`"),
+        ("plot bars\na = 20%", 2, "Write `20`, and `unit %` on its own line"),
+        ("plot pie\na = $20\nb = 4", 2, "Write `20`, and `unit $` on its own line"),
+        ("plot bars\n\"Main memory\" = 80", 2, "`main_memory: Main memory = 80`"),
+        ("plot bars\na = 1\nstep \"One\"\n  highlight a", 4, "did you mean `mark`?"),
+        ("a: A\nstep \"One\"\n  remove a", 3, "did you mean `hide`?"),
+        ("cells\nrow a: 1, 2\nstep \"One\"\n  set a[0] = 9", 4, "`set a[0]: 9`"),
+        ("flow sankey\nA -> B: 5", 2, "`A -> B = 5`"),
+        ("flow mind\nVirtual memory -> Paging", 2, "Declare `virtual_memory: Virtual memory`"),
+        ("flow mind\nMemory\nPaging", 3, "`Memory -> Paging`"),
+        ("lanes git\ncommit a", 2, "`on main: a, b`"),
+        ("sequence\na: A\nb: B\na -> b: hi\nstep \"One\"\n  hide a -> b", 6, "messages work with `mark` and `focus`"),
+    ] as [(String, Int, String)])
+    func saysWhatToWriteInstead(source: String, line: Int, fix: String) {
+        let issues = FlowForms.validate(source)
+        #expect(issues.map(\.line) == [line], "\(issues)")
+        #expect(issues.first?.message.contains(fix) == true, "\(issues)")
+    }
+
+    @Test func aNodeMayStillBeNamedAfterAFigure() throws {
+        #expect(try FlowScene(source: "tree\nleaf: Leaf\ntree -> leaf").nodes.count == 2)
+    }
+
+    @Test func setSymbolsWorkLikeAmpersandAndBar() throws {
+        let words = try FlowScene(source: "sets\na: A\nb: B\na & b: 2\nmark a | b: accent")
+        let symbols = try FlowScene(source: "sets\na: A\nb: B\na \u{2229} b: 2\nmark a \u{222A} b: accent")
+        #expect(words == symbols)
+    }
+}
+
 @Suite struct FlowLayoutTests {
     private func layout(_ source: String) -> (FlowDiagram, FlowLayout) {
         let d = FlowParser.parse(source).diagram
@@ -748,6 +853,13 @@ private let growth = """
         let (_, down) = layout("flow down\na: Top\nb: Bottom\na -> b {type: backward}")
         #expect(down.nodes[0].y < down.nodes[1].y)
         #expect(!down.edges[0].flipped)
+    }
+
+    @Test func nestedSelfArrowsLeaveRoomBetweenTheirHeads() throws {
+        let source = "flow down\na: A\nb: B\na -> a: one\na -> a: two\na -> a: three\na -> b"
+        let layout = FlowLayout.compute(FlowParser.parse(source).diagram)
+        let ends = [0, 2].map { layout.edges[$0].points.last!.y }
+        #expect(abs(ends[0] - ends[1]) >= 2 * FlowMetrics.headHalf + 4)
     }
 
     @Test func parallelEdgesPushLabelsOutwardWithoutOverlap() {

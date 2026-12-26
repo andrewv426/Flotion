@@ -20,6 +20,9 @@ public enum DiagramTemplate {
           --fl-line: #8C877B; --fl-node-border: #8C877B; --fl-node: #FCFBF8; --fl-group: #F7F5F0; --fl-raised: #FFFFFF;
           --fl-accent-wash: rgba(47,69,197,0.09); --fl-on-accent: #FFFFFF;
           --fl-good: #2C6A48; --fl-warn: #8F5B00; --fl-bad: #A8322D;
+          --fl-n1: rgba(28,27,24,0.22); --fl-n2: rgba(28,27,24,0.12); --fl-n3: rgba(28,27,24,0.05);
+          --fl-area-accent: rgba(47,69,197,0.18); --fl-area-good: rgba(44,106,72,0.18);
+          --fl-area-warn: rgba(143,91,0,0.18); --fl-area-bad: rgba(168,50,45,0.18); --fl-area-muted: rgba(28,27,24,0.07);
           --fl-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
           --fl-serif: ui-serif, "New York", Georgia, serif;
         }
@@ -28,10 +31,13 @@ public enum DiagramTemplate {
                   --fl-border: #312F2A; --fl-rule: #312F2A; --fl-soft: rgba(233,230,223,0.07); --fl-wash: rgba(233,230,223,0.07);
                   --fl-line: #777268; --fl-node-border: #777268; --fl-node: #181715; --fl-group: #1D1C19; --fl-raised: #23211E;
                   --fl-accent-wash: rgba(157,170,255,0.13); --fl-on-accent: #15141F;
-                  --fl-good: #82C29D; --fl-warn: #DDAA4C; --fl-bad: #E88F86; }
+                  --fl-good: #82C29D; --fl-warn: #DDAA4C; --fl-bad: #E88F86;
+                  --fl-n1: rgba(233,230,223,0.28); --fl-n2: rgba(233,230,223,0.16); --fl-n3: rgba(233,230,223,0.07);
+                  --fl-area-accent: rgba(157,170,255,0.25); --fl-area-good: rgba(130,194,157,0.24);
+                  --fl-area-warn: rgba(221,170,76,0.24); --fl-area-bad: rgba(232,143,134,0.24); --fl-area-muted: rgba(233,230,223,0.08); }
         }
         html, body { margin: 0; height: 100%; background: transparent; color: var(--fl-text);
-                     font-family: var(--fl-font); font-size: 14px; -webkit-font-smoothing: antialiased; }
+                     font-family: var(--fl-font); font-size: 14px; -webkit-font-smoothing: antialiased; text-rendering: geometricPrecision; }
         </style>
         """
 
@@ -205,31 +211,101 @@ public enum DiagramTemplate {
         .tag { fill: var(--fl-muted); font-size: 12px; transition: fill .26s ease; }
         .node.active .shape { stroke: var(--fl-text); }
         .node.active .label { fill: var(--fl-text); }
-        .node[data-tone="accent"] { --tone: var(--fl-accent); }
-        .node[data-tone="good"] { --tone: var(--fl-good); }
-        .node[data-tone="warn"] { --tone: var(--fl-warn); }
-        .node[data-tone="bad"] { --tone: var(--fl-bad); }
+        /* One palette of roles for nodes, table rows, arrows and marks. */
+        [data-tone="accent"] { --tone: var(--fl-accent); --area: var(--fl-area-accent); }
+        [data-tone="good"] { --tone: var(--fl-good); --area: var(--fl-area-good); }
+        [data-tone="warn"] { --tone: var(--fl-warn); --area: var(--fl-area-warn); }
+        [data-tone="bad"] { --tone: var(--fl-bad); --area: var(--fl-area-bad); }
+        [data-tone="muted"] { --tone: var(--fl-muted); --area: var(--fl-area-muted); }
+        [data-tone="n1"] { --area: var(--fl-n1); }
+        [data-tone="n2"] { --area: var(--fl-n2); }
+        [data-tone="n3"] { --area: var(--fl-n3); }
         .node[data-tone]:not([data-tone="muted"]) .shape { stroke: var(--tone); }
         .node[data-tone]:not([data-tone="muted"]) .tag { fill: var(--tone); }
         .node[data-tone="muted"] .shape { stroke: var(--fl-line); stroke-dasharray: 3 3; }
         .node[data-tone="muted"] .label { fill: var(--fl-muted); }
+
+        .node.shape-start .shape { fill: var(--fl-muted); stroke: var(--fl-muted); }
+        .node.shape-start.active .shape { fill: var(--fl-text); stroke: var(--fl-text); }
+        .node.shape-start[data-tone]:not([data-tone="muted"]) .shape { fill: var(--tone); stroke: var(--tone); }
+        .node.shape-start[data-tone="muted"] .shape { fill: var(--fl-line); stroke: var(--fl-line); stroke-dasharray: none; }
+        .end-core { fill: var(--fl-muted); transition: fill .26s ease; }
+        .node.shape-end.active .end-core { fill: var(--fl-text); }
+        .node.shape-end[data-tone]:not([data-tone="muted"]) .end-core { fill: var(--tone); }
+        .node.shape-end[data-tone="muted"] .end-core { fill: var(--fl-line); }
+
+        .tsep { stroke: var(--fl-rule); stroke-width: 1; }
+        .trow-bg { fill: transparent; transition: fill .24s ease; }
+        .trow[data-tone] .trow-bg { fill: var(--area); }
+        .trow[data-tone]:not([data-tone="muted"]) .tname { fill: var(--tone); font-weight: 500; }
+        .trow[data-tone]:not([data-tone="muted"]) .ttype { fill: var(--tone); opacity: .82; }
+        .tname { fill: var(--fl-text); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .ttype { fill: var(--fl-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .eend { fill: var(--fl-muted); font-size: 11px; font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--fl-bg);
+                stroke-width: 4px; stroke-linejoin: round; transition: opacity .26s var(--motion-ease); }
 
         .line { fill: none; stroke: var(--fl-line); stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round;
                 transition: stroke .18s ease, stroke-width .18s ease, stroke-dashoffset .32s ease; }
         .edge.solid .line { stroke-dasharray: 1; stroke-dashoffset: 0; }
         .edge.solid.off .line { stroke-dashoffset: 1; }
         .edge.dashed .line { stroke-dasharray: 4 4; }
+        .edge.solid.off .head { opacity: 0; transition: opacity .1s ease; }
         .head { fill: var(--fl-line); stroke: var(--fl-line); stroke-width: 1; stroke-linejoin: round;
-                transition: fill .25s ease, stroke .25s ease; }
+                transition: fill .25s ease, stroke .25s ease, opacity .14s ease .2s; } /* A new line reaches its head first. */
         .direction { opacity: 0; transition: opacity .26s var(--motion-ease); }
         .edge.at-hi .direction.hi, .edge.at-lo .direction.lo, .edge.at-both .direction.both, .edge.at-none .direction.none { opacity: 1; }
         .edge.live .line { stroke: var(--fl-accent); stroke-width: 1.75; }
         .edge.live .head { fill: var(--fl-accent); stroke: var(--fl-accent); }
+        .edge[data-tone] .line { stroke: var(--tone); stroke-width: 1.75; }
+        .edge[data-tone] .head { fill: var(--tone); stroke: var(--tone); }
         .elabel { fill: var(--fl-muted); font-size: 12px; font-weight: 500; paint-order: stroke; stroke: var(--fl-bg);
                   stroke-width: 5px; stroke-linejoin: round; transition: opacity .26s var(--motion-ease), fill .18s ease; }
         .elabel.live { fill: var(--fl-accent); }
+        .elabel[data-tone] { fill: var(--tone); }
         .token { fill: var(--fl-accent); stroke: var(--fl-bg); stroke-width: 1.5; }
         .message-trail { fill: none; stroke: var(--fl-accent); stroke-linecap: round; pointer-events: none; }
+
+        .mark { transition: opacity .26s var(--motion-ease); }
+        .mark.dim { opacity: .28; }
+        /* A dimmed dot stays opaque, tinted toward the page, so a line behind it does not show through. */
+        .mark.dim.m-dot { opacity: 1; }
+        .mark.dim.m-dot path { fill: color-mix(in srgb, var(--fl-bg) 72%, var(--tone, var(--fl-text))); }
+        .mark.off { opacity: 0; }
+        .mark path, .mark text { transition: fill .24s ease, stroke .24s ease; }
+        .mark.enter path, .mark.enter text { transition: none; }
+        .m-axis path { fill: none; stroke: var(--fl-line); stroke-width: 1.25; stroke-linecap: round; }
+        .m-grid path { fill: none; stroke: var(--fl-rule); stroke-width: 1; }
+        .m-tick path { fill: none; stroke: var(--fl-line); stroke-width: 1; }
+        .m-tick text { fill: var(--fl-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .m-area path { fill: var(--area, var(--fl-n2)); stroke: var(--fl-bg); stroke-width: 1.1; stroke-linejoin: round; }
+        .m-area.active[data-tone]:not([data-tone="n1"]):not([data-tone="n2"]):not([data-tone="n3"]):not([data-tone="muted"]) path {
+          stroke: var(--fl-bg);
+        }
+        .m-band path { fill: var(--area, var(--fl-n2)); stroke: none; }
+        /* Bars are opaque tints of the band tones, so grid and `at` lines behind a bar do not show through it. */
+        .m-bar[data-tone="accent"] { --bar-ink: var(--fl-accent); --bar-pct: 18%; }
+        .m-bar[data-tone="good"] { --bar-ink: var(--fl-good); --bar-pct: 18%; }
+        .m-bar[data-tone="warn"] { --bar-ink: var(--fl-warn); --bar-pct: 18%; }
+        .m-bar[data-tone="bad"] { --bar-ink: var(--fl-bad); --bar-pct: 18%; }
+        .m-bar[data-tone="muted"] { --bar-ink: var(--fl-muted); --bar-pct: 7%; }
+        .m-bar[data-tone="n1"] { --bar-ink: var(--fl-text); --bar-pct: 22%; }
+        .m-bar[data-tone="n2"] { --bar-ink: var(--fl-text); --bar-pct: 12%; }
+        .m-bar[data-tone="n3"] { --bar-ink: var(--fl-text); --bar-pct: 5%; }
+        .m-bar path { fill: color-mix(in srgb, var(--fl-bg) calc(100% - var(--bar-pct, 12%)), var(--bar-ink, var(--fl-text))); stroke: none; }
+        /* A dimmed bar stays opaque: .28 of its tint over the page, so lines behind it stay hidden. */
+        .mark.dim.m-bar { opacity: 1; }
+        .mark.dim.m-bar path { fill: color-mix(in srgb, var(--fl-bg) calc(100% - .28 * var(--bar-pct, 12%)), var(--bar-ink, var(--fl-text))); }
+        .m-line path { fill: none; stroke: var(--tone, var(--fl-line)); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+        .m-line.active:not([data-tone]) path { stroke: var(--fl-text); }
+        .m-dot path { fill: var(--tone, var(--fl-text)); stroke: var(--fl-bg); stroke-width: 1.25; }
+        .m-frame path { fill: none; stroke: var(--tone, var(--fl-line)); stroke-width: 1.25; stroke-linejoin: round; }
+        .m-leader path { fill: none; stroke: var(--tone, var(--fl-line)); stroke-width: 1; stroke-linecap: round; stroke-linejoin: round; }
+        .m-title text { fill: var(--tone, var(--fl-muted)); font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; }
+        .m-title.active:not([data-tone]) text { fill: var(--fl-text); }
+        .m-value text { fill: var(--tone, var(--fl-muted)); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .m-note text { fill: var(--tone, var(--fl-muted)); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .mark.halo text { paint-order: stroke; stroke: var(--fl-bg); stroke-width: 5px; stroke-linejoin: round; }
+        .ghost { pointer-events: none; }
 
         .strip { flex: 1; min-height: 0; display: flex; flex-direction: column; }
         .static .strip { display: none; }
@@ -298,14 +374,17 @@ public enum DiagramTemplate {
             travel: bezier(.3, .1, .25, 1), // launches briskly, settles gently into the receiver
             // A damped spring's impulse: up to the peak, a small undershoot, back to rest.
             spring: 'linear(' + Array.from({ length: 17 }, (_, k) => (Math.exp(-k / 4) * Math.sin(Math.PI * k / 8) / .4453).toFixed(3)) + ')',
-            leadIn: 180, travelMin: 600, travelMax: 1000, travelPerPx: 2.8,
+            leadIn: 240, travelMin: 600, travelMax: 1000, travelPerPx: 2.8,
             dot: 4.5, grow: .1, absorb: .12, absorbR: 2,
             trailWindow: 90, trailMax: 36, trailShare: .3,
             trail: [[1.5, .2, 1], [2.5, .4, .62], [3.5, .65, .3]], // width, opacity, share of the tail
             pulse: 440, pulseScale: 1.12, arriveOpacity: .55, changeOpacity: .28,
             emit: 300, emitOpacity: .25, emitScale: 1.05,
             bump: 360, bumpScale: 1.035,
-            text: 260, captionOut: 180, captionIn: 260, tokenFade: 90,
+            glide: bezier(.35, 0, .15, 1), // a shape changing in place: eases out of rest and back into it
+            morph: 480, draw: 420, edgeDraw: 360,
+            enterAfterMorph: 240, enterAfterDraw: 200,
+            text: 260, textOut: 160, captionOut: 180, captionIn: 260, tokenFade: 90,
             autoplay: 2300, afterJourney: 1000,
           };
           stage.setAttribute('viewBox', [S.x, S.y, S.w, S.h].join(' '));
@@ -313,7 +392,16 @@ public enum DiagramTemplate {
           if (!S.stepped) fig.classList.add('static');
           const layer = () => stage.appendChild(el('g', {}));
           // A live arrow is drawn again in its own layer, so it paints over resting arrows it crosses.
-          const gGroups = layer(), gEdges = layer(), gLift = layer(), gLabels = layer(), gNodes = layer(), gTokens = layer();
+          const gBack = layer(), gGroups = layer(), gEdges = layer(), gLift = layer(), gLabels = layer(), gNodes = layer(), gFront = layer(), gTokens = layer();
+
+          const marks = (S.marks || []).map(d => {
+            const host = d.layer === 'front' ? gFront : gBack;
+            const e = host.appendChild(el('g', { class: 'mark m-' + d.role + (d.halo ? ' halo' : '') }));
+            const path = e.appendChild(el('path', { d: '' }));
+            const text = e.appendChild(el('text', { x: d.x, y: d.y, dy: '.35em', 'text-anchor': d.anchor || 'start' }));
+            // `placed` is false while the mark holds no position of its own, so it appears in place instead of travelling there.
+            return { e, path, text, x: d.x, y: d.y, d: '', on: false, placed: false, ghosts: [], motions: [] };
+          });
 
           const groups = S.groups.map(g => {
             const e = gGroups.appendChild(el('g', { class: 'group' }));
@@ -333,17 +421,48 @@ public enum DiagramTemplate {
             direction('both', d.lineBoth, [d.headHi, d.headLo]);
             direction('none', d.lineNone, []);
             const label = gLabels.appendChild(el('text', { class: 'elabel' + (d.inGroup ? ' in-group' : ''), x: d.lx, y: d.ly, dy: '.35em', 'text-anchor': d.anchor }));
-            return { e, hi, lo, label, lift: null };
+            const ends = [];
+            if (d.fromText) ends.push(gLabels.appendChild(el('text', { class: 'eend', x: d.fx, y: d.fy, dy: '.35em', 'text-anchor': d.fa || 'start' }, d.fromText)));
+            if (d.toText) ends.push(gLabels.appendChild(el('text', { class: 'eend', x: d.tx, y: d.ty, dy: '.35em', 'text-anchor': d.ta || 'start' }, d.toText)));
+            return { e, hi, lo, label, ends, lift: null };
           });
           const nodes = S.nodes.map(d => {
-            const e = gNodes.appendChild(el('g', { class: 'node', transform: 'translate(' + d.x + ',' + d.y + ')' }));
+            const cls = 'node' + (d.kind ? ' shape-' + d.kind : '');
+            const e = gNodes.appendChild(el('g', { class: cls, transform: 'translate(' + d.x + ',' + d.y + ')' }));
             const inner = e.appendChild(el('g', { class: 'inner' }));
             const ring = el('path', { class: 'ring', d: d.d });
-            const label = el('text', { class: 'label', 'text-anchor': 'middle', dy: '.35em', y: d.sink });
-            const tag = el('text', { class: 'tag', 'text-anchor': 'middle', dy: '.35em', y: d.sink + 10 });
             const shape = el('path', { class: 'shape', d: d.d });
-            inner.append(shape, ring, label, tag);
-            return { e, inner, shape, ring, label, tag, x: d.x, y: d.y };
+            let label, tag, rowEls = [];
+            if (d.kind === 'table') {
+              const hw = d.w / 2, hh = d.h / 2, headerH = d.headerH, rowH = d.rowH;
+              const titleY = -hh + headerH / 2;
+              const sep = el('line', { class: 'tsep', x1: -hw, y1: -hh + headerH, x2: hw, y2: -hh + headerH });
+              label = el('text', { class: 'label', 'text-anchor': 'middle', dy: '.35em', y: titleY });
+              tag = el('text', { class: 'tag', 'text-anchor': 'middle', dy: '.35em', y: titleY + 10 });
+              inner.append(shape, ring, sep);
+              (d.rows || []).forEach((row, r) => {
+                const ry = -hh + headerH + r * rowH;
+                const rg = el('g', { class: 'trow' });
+                rg.appendChild(el('rect', { class: 'trow-bg', x: -hw + 2, y: ry + 2, width: d.w - 4, height: rowH - 2, rx: 2 }));
+                rg.appendChild(el('text', { class: 'tname', x: -hw + 12, y: ry + rowH / 2 + 1, dy: '.35em', 'text-anchor': 'start' }, row.name));
+                if (row.type) rg.appendChild(el('text', { class: 'ttype', x: hw - 12, y: ry + rowH / 2 + 1, dy: '.35em', 'text-anchor': 'end' }, row.type));
+                inner.appendChild(rg);
+                rowEls.push(rg);
+              });
+              inner.append(label, tag);
+            } else if (d.kind === 'start' || d.kind === 'end') {
+              const lx = d.lx ?? 0, ly = d.ly ?? 0, la = d.la || 'middle';
+              label = el('text', { class: 'label', 'text-anchor': la, dy: '.35em', x: lx, y: ly });
+              tag = el('text', { class: 'tag', 'text-anchor': la, dy: '.35em', x: lx, y: ly });
+              inner.append(shape);
+              if (d.kind === 'end') inner.appendChild(el('circle', { class: 'end-core', r: 5, cx: 0, cy: 0 }));
+              inner.append(ring, label, tag);
+            } else {
+              label = el('text', { class: 'label', 'text-anchor': 'middle', dy: '.35em', y: d.sink });
+              tag = el('text', { class: 'tag', 'text-anchor': 'middle', dy: '.35em', y: d.sink + 10 });
+              inner.append(shape, ring, label, tag);
+            }
+            return { e, inner, shape, ring, label, tag, x: d.x, y: d.y, kind: d.kind, ly: d.ly ?? 0, rowEls };
           });
           const stations = $('dots'), fill = $('fill');
           const dots = S.steps.map((step, i) => {
@@ -366,8 +485,194 @@ public enum DiagramTemplate {
           fitTitles();
 
           let index = 0, activeTokens = null, timer = null, captionMotion, transitionDuration = 0;
+          let markTween = null;
           const textMotions = new WeakMap();
           const pulses = new WeakMap();
+
+          const PATH_TOK = /[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g;
+          function parsePath(d) {
+            if (!d) return null;
+            const tokens = d.match(PATH_TOK);
+            if (!tokens) return null;
+            const cmds = [], nums = [], fixed = [], slots = [];
+            let cmd = '', arg = 0;
+            for (const tok of tokens) {
+              if (/[A-Za-z]/.test(tok)) {
+                cmd = tok; arg = 0;
+                cmds.push(cmd);
+                slots.push(tok);
+              } else {
+                const v = Number(tok);
+                if (!Number.isFinite(v)) return null;
+                const isArcFlag = (cmd === 'A' || cmd === 'a') && (arg === 2 || arg === 3 || arg === 4);
+                if (isArcFlag) {
+                  cmds.push('F');
+                  fixed.push(v);
+                  slots.push(tok);
+                } else {
+                  cmds.push('#');
+                  slots.push(nums.length);
+                  nums.push(v);
+                }
+                arg = (cmd === 'A' || cmd === 'a') ? (arg + 1) % 7 : arg + 1;
+              }
+            }
+            return { key: cmds.join(''), nums, fixed, slots };
+          }
+          function buildPath(spec, nums) {
+            let out = '';
+            for (let i = 0; i < spec.slots.length; i++) {
+              const s = spec.slots[i];
+              if (typeof s === 'number') {
+                const r = Math.round(nums[s] * 100) / 100;
+                out += (i > 0 ? ' ' : '') + (r === 0 ? '0' : r);
+              } else {
+                out += (i > 0 && !/[A-Za-z]/.test(s) ? ' ' : '') + s;
+              }
+            }
+            return out;
+          }
+          // A pie slice turns about its center. Moving its corners in straight lines would pull it off the circle.
+          const WEDGE = /^M([-\d.]+),([-\d.]+)L([-\d.]+),([-\d.]+)A([-\d.]+),[-\d.]+ 0 ([01]) 1 ([-\d.]+),([-\d.]+)Z$/;
+          function parseWedge(d) {
+            const found = WEDGE.exec(d);
+            if (!found) return null;
+            const [cx, cy, x1, y1, r, large, x2, y2] = found.slice(1).map(Number);
+            const turn = 2 * Math.PI, angle = (x, y) => (Math.atan2(x - cx, cy - y) + turn) % turn;
+            const start = angle(x1, y1);
+            let sweep = (angle(x2, y2) - start + turn) % turn;
+            if (!large && sweep > Math.PI + .1) sweep = 0; // an empty slice whose two corners round apart
+            return { cx, cy, r, start, sweep };
+          }
+          function buildWedge(w) {
+            const at = a => (w.cx + w.r * Math.sin(a)).toFixed(3) + ',' + (w.cy - w.r * Math.cos(a)).toFixed(3);
+            return 'M' + w.cx + ',' + w.cy + 'L' + at(w.start) + 'A' + w.r + ',' + w.r + ' 0 ' + (w.sweep > Math.PI ? 1 : 0) + ' 1 ' +
+                   at(w.start + w.sweep) + 'Z';
+          }
+          const mix = (a, b, u) => a + (b - a) * u;
+
+          // A function from progress to path, or null when the two paths have no points in common to move.
+          function pathBetween(from, to) {
+            const a = parseWedge(from), b = parseWedge(to);
+            if (a && b) {
+              // An empty slice at the very end of the circle reads as angle 0.
+              for (const [w, other] of [[a, b], [b, a]]) if (w.sweep < .001 && other.start - w.start > Math.PI) w.start += 2 * Math.PI;
+              return u => buildWedge({ cx: b.cx, cy: b.cy, r: b.r, start: mix(a.start, b.start, u), sweep: mix(a.sweep, b.sweep, u) });
+            }
+            const p = parsePath(from), q = parsePath(to);
+            if (!p || !q || p.key !== q.key || p.fixed.some((v, j) => v !== q.fixed[j])) return null;
+            return u => buildPath(q, p.nums.map((v, j) => mix(v, q.nums[j], u)));
+          }
+
+          function placeText(m, x, y) {
+            m.x = x; m.y = y;
+            for (const t of [m.text, ...m.ghosts.filter(g => g.tagName === 'text')]) { t.setAttribute('x', x); t.setAttribute('y', y); }
+          }
+
+          // Leaves a fading copy of what an element showed, so a change is a cross-fade and never a blink.
+          function leaveGhost(m, e, duration, tone) {
+            const ghost = e.cloneNode(true);
+            ghost.classList.add('ghost');
+            // The mark already wears its new color; what leaves keeps the old one.
+            if (tone) ghost.dataset.tone = tone;
+            else ['--tone', '--area'].forEach(name => ghost.style.setProperty(name, 'initial'));
+            e.after(ghost);
+            m.ghosts.push(ghost);
+            ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration, easing: M.ease, fill: 'forwards' }).onfinish = () => ghost.remove();
+          }
+
+          function stopMark(m) {
+            m.ghosts.forEach(g => g.remove());
+            m.motions.forEach(a => a.cancel());
+            m.ghosts = []; m.motions = [];
+          }
+
+          // Marks that stay move first. New lines then draw themselves, and other new marks appear after what they belong to.
+          function updateMarks(states, animate) {
+            markTween = null;
+            const morphs = [], entering = [], newText = [];
+            states.forEach((s, k) => {
+              const m = marks[k];
+              if (!m) return;
+              stopMark(m);
+              const enters = s.on && !m.on;
+              m.on = s.on;
+              m.e.style.transitionDelay = '';
+              m.e.classList.toggle('enter', animate && enters);
+              m.e.classList.toggle('off', !s.on);
+              const moves = animate && m.placed;
+              m.placed = s.on || !!s.d;
+              // A mark that leaves keeps its look while it fades.
+              const leaves = animate && !s.on;
+              const oldTone = m.e.dataset.tone;
+              if (leaves && !s.d) return;
+              if (!leaves) {
+                m.e.classList.toggle('dim', s.dim);
+                m.e.classList.toggle('active', s.active);
+                setTone(m.e, s.tone);
+              }
+              const x = s.x ?? m.x, y = s.y ?? m.y, d = s.d || '';
+              if (!leaves && m.text.textContent !== s.text) {
+                if (moves && m.text.textContent) leaveGhost(m, m.text, M.textOut, oldTone);
+                if (moves && !enters && s.text) newText.push([m, !m.text.textContent]);
+                m.text.textContent = s.text;
+              }
+              const path = moves && d !== m.d ? pathBetween(m.d, d) : null;
+              const slides = moves && (x !== m.x || y !== m.y);
+              if (enters && !path && !slides) entering.push([m, moves]);
+              if (d !== m.d && !path) {
+                if (moves && m.d) leaveGhost(m, m.path, M.text, oldTone);
+                m.d = d;
+                m.path.setAttribute('d', d);
+                if (moves && d) m.motions.push(m.path.animate([{ opacity: 0 }, { opacity: 1 }], { duration: M.text, easing: M.ease }));
+              }
+              if (path || slides) morphs.push({ m, path, d, fromX: m.x, fromY: m.y, x, y });
+              if (!slides) placeText(m, x, y);
+            });
+            if (!animate) return;
+            const wait = morphs.length ? M.enterAfterMorph : 0;
+            // Changed text cross-fades at once. Text where there was none waits like any other new mark.
+            for (const [m, wasEmpty] of newText) {
+              m.motions.push(m.text.animate([{ fillOpacity: 0, strokeOpacity: 0 }, { fillOpacity: 1, strokeOpacity: 1 }],
+                                            { duration: M.text, delay: wasEmpty ? wait : 0, easing: M.ease, fill: 'backwards' }));
+            }
+            const drawn = entering.filter(([m]) => m.d && m.e.classList.contains('m-line'));
+            // A mark that already had its place, such as the tint of a cell, has no layout to wait for.
+            const waitFor = known => known ? 0 : wait;
+            for (const [m, known] of entering) {
+              const first = /\bm-(line|bar|band|frame)\b/.test(m.e.getAttribute('class'));
+              m.e.style.transitionDelay = waitFor(known) + (drawn.length && !first ? M.enterAfterDraw : 0) + 'ms';
+            }
+            // Measuring a line starts the pending transitions, so every delay is set by now.
+            const lines = drawn.map(([m, known]) => {
+              const length = m.path.getTotalLength();
+              return { m, known, length, from: m.path.getPointAtLength(0), to: m.path.getPointAtLength(length) };
+            });
+            let last = 0;
+            for (const line of lines) {
+              // A line that starts where another new line ends waits for that one to arrive.
+              let turn = 0;
+              for (let at = line, before; turn < lines.length && (before = lines.find(l => l !== at && Math.hypot(l.to.x - at.from.x, l.to.y - at.from.y) < 1)); at = before) turn++;
+              const delay = waitFor(line.known) + turn * M.enterAfterDraw, dash = line.length + ' ' + line.length;
+              last = Math.max(last, delay + M.draw);
+              line.m.motions.push(line.m.path.animate([{ strokeDasharray: dash, strokeDashoffset: line.length }, { strokeDasharray: dash, strokeDashoffset: 0 }],
+                                                      { duration: M.draw, delay, easing: M.ease, fill: 'backwards' }));
+            }
+            if (morphs.length || drawn.length) transitionDuration = Math.max(M.morph, last, wait + M.enterAfterDraw + M.text);
+            if (!morphs.length) return;
+            const job = markTween = {}, startAt = performance.now();
+            const tick = now => {
+              if (markTween !== job) return;
+              const raw = Math.min(1, Math.max(0, (now - startAt) / M.morph)), u = M.glide(raw);
+              for (const item of morphs) {
+                const m = item.m;
+                if (item.path) m.path.setAttribute('d', m.d = raw < 1 ? item.path(u) : item.d);
+                if (item.x !== item.fromX || item.y !== item.fromY) placeText(m, mix(item.fromX, item.x, u), mix(item.fromY, item.y, u));
+              }
+              if (raw < 1) requestAnimationFrame(tick); else markTween = null;
+            };
+            requestAnimationFrame(tick);
+          }
 
           function updateText(e, text, animate, offset) {
             if (e.textContent === text) return;
@@ -418,10 +723,15 @@ public enum DiagramTemplate {
             pulses.set(n.inner, n.inner.animate([{ scale: '1' }, { scale: String(M.bumpScale) }], { duration: M.bump, easing: M.spring }));
           }
 
-          function setLive(edge, on) {
+          function setTone(e, tone) { if (tone) e.dataset.tone = tone; else delete e.dataset.tone; }
+          function setLive(edge, on, isNew = false) {
             edge.e.classList.toggle('live', on);
             edge.label.classList.toggle('live', on);
-            if (on && !edge.lift) edge.lift = gLift.appendChild(el('use', { href: '#' + edge.e.id }));
+            if (on && !edge.lift) {
+              edge.lift = gLift.appendChild(el('use', { href: '#' + edge.e.id }));
+              // The copy shows a finished arrow, so it stays clear while a new arrow below it draws itself.
+              if (isNew) edge.lift.animate([{ opacity: 0 }, { opacity: 0, offset: .99 }, { opacity: 1 }], { duration: M.edgeDraw });
+            }
             if (!on && edge.lift) { edge.lift.remove(); edge.lift = null; }
           }
 
@@ -436,13 +746,31 @@ public enum DiagramTemplate {
             return best;
           }
 
+          function senderNode(send) {
+            if (send.from != null && nodes[send.from]) return nodes[send.from];
+            const path = send.forward ? edges[send.edge].hi : edges[send.edge].lo;
+            return nodeAt(path.getPointAtLength(send.forward ? 0 : path.getTotalLength()));
+          }
+
           function updateNode(n, state, animate, direction, highlight) {
+            const tonesChanged = (n.rowEls || []).some((rg, r) => (rg.dataset.tone || null) !== (state.rowTones?.[r] || null));
             const changed = n.label.textContent !== state.label || n.tag.textContent !== state.tag ||
-                            (n.e.dataset.tone || null) !== (state.tone || null);
-            if (state.tone) n.e.dataset.tone = state.tone; else delete n.e.dataset.tone;
+                            (n.e.dataset.tone || null) !== (state.tone || null) || tonesChanged;
+            setTone(n.e, state.tone);
             updateText(n.label, state.label, animate, direction * 4);
             updateText(n.tag, state.tag, animate, direction * 5);
-            n.label.style.transform = state.tag ? 'translateY(-8px)' : '';
+            if (n.kind === 'start' || n.kind === 'end') {
+              n.tag.setAttribute('y', state.label ? n.ly + 15 : n.ly);
+              n.label.style.transform = '';
+            } else {
+              n.label.style.transform = state.tag ? 'translateY(-8px)' : '';
+            }
+            if (n.rowEls?.length) {
+              n.rowEls.forEach((rg, r) => {
+                const t = state.rowTones?.[r];
+                setTone(rg, t);
+              });
+            }
             n.e.classList.toggle('active', state.active);
             if (animate && highlight && changed && state.on && !state.dim) pulse(n.ring, M.changeOpacity);
           }
@@ -453,10 +781,12 @@ public enum DiagramTemplate {
             const step = S.steps[index];
             transitionDuration = animate ? M.text : 0;
             updateCaption(step, animate, direction);
-            // Without step text, VoiceOver reads the nodes on show.
+            // Without step text, VoiceOver reads the nodes (or marks) on show.
             const shown = step.nodes.filter(s => s.on && s.label).map(s => s.label);
+            const shownMarks = shown.length ? [] : (step.marks || []).filter(s => s.on && s.text).map(s => s.text);
+            const spoken = shown.length ? shown : shownMarks;
             stage.setAttribute('aria-label', [step.title, step.caption].filter(Boolean).join('. ') ||
-                               (shown.length ? 'Figure: ' + shown.join(', ') : 'Figure'));
+                               (spoken.length ? 'Figure: ' + spoken.join(', ') : 'Figure'));
             if (activeTokens) {
               // Invalidating the group also cancels pending arrivals, so a rapid seek cannot
               // apply an old step's labels or status to the new picture.
@@ -473,10 +803,7 @@ public enum DiagramTemplate {
             const receivers = new Set(animate ? step.sends.map(send => send.to) : []);
             const carriers = new Set(animate ? step.sends.map(send => send.edge) : []);
             // A sender lights at once; a receiver when its message lands.
-            const senders = new Set(step.sends.map(send => {
-              const path = send.forward ? edges[send.edge].hi : edges[send.edge].lo;
-              return nodes.indexOf(nodeAt(path.getPointAtLength(send.forward ? 0 : path.getTotalLength())));
-            }));
+            const senders = new Set(step.sends.map(send => nodes.indexOf(senderNode(send))));
             step.nodes.forEach((s, k) => {
               const n = nodes[k];
               n.e.classList.toggle('off', !s.on);
@@ -487,18 +814,23 @@ public enum DiagramTemplate {
             });
             step.edges.forEach((s, k) => {
               const e = edges[k];
+              const isNew = animate && s.on && e.e.classList.contains('off');
               e.e.classList.toggle('off', !s.on);
               e.e.classList.toggle('dim', s.dim);
               e.e.classList.toggle('at-hi', s.heads === 'hi');
               e.e.classList.toggle('at-lo', s.heads === 'lo');
               e.e.classList.toggle('at-both', s.heads === 'both');
               e.e.classList.toggle('at-none', s.heads === 'none');
+              setTone(e.e, s.tone);
+              setTone(e.label, s.tone);
               e.label.classList.toggle('off', !s.on);
               e.label.classList.toggle('dim', s.dim);
+              e.ends.forEach(et => { et.classList.toggle('off', !s.on); et.classList.toggle('dim', s.dim); });
               // An arrow carrying a message lights up as the message leaves, not before.
-              setLive(e, s.live && !carriers.has(k));
+              setLive(e, s.on && s.live && !carriers.has(k), isNew);
               updateText(e.label, s.label, animate, direction * 4);
             });
+            if (marks.length) updateMarks(step.marks || [], animate && !stage.classList.contains('no-anim'));
             dots.forEach((dot, k) => {
               dot.classList.toggle('past', k < index);
               dot.classList.toggle('now', k === index);
@@ -519,7 +851,7 @@ public enum DiagramTemplate {
                 const length = path.getTotalLength();
                 const duration = Math.min(M.travelMax, Math.max(M.travelMin, length * M.travelPerPx));
                 maxDuration = Math.max(maxDuration, duration);
-                const sender = nodeAt(path.getPointAtLength(send.forward ? 0 : length)), receiver = nodes[send.to];
+                const sender = senderNode(send), receiver = nodes[send.to];
                 travel(send, tokens, path, length, startAt, duration, () => {
                   setLive(edge, true);
                   // A faint ring as the sender emits, guarded so fan-out emits a single ring.

@@ -12,6 +12,28 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var d: String
         /// How far the text sits below centre (a database's lid pushes it down).
         public var sink: Double
+        /// Set only for extended node kinds (`"start"`, `"end"`, `"table"`).
+        public var kind: String?
+        /// Box dimensions and row layout, set only for `"table"` nodes.
+        public var w: Double?
+        public var h: Double?
+        public var rows: [FlowTableRow]?
+        public var headerH: Double?
+        public var rowH: Double?
+        /// External label offset and anchor, set only for `"start"` / `"end"` dots with text.
+        public var lx: Double?
+        public var ly: Double?
+        public var la: String?
+
+        public init(x: Double, y: Double, d: String, sink: Double,
+                    kind: String? = nil, w: Double? = nil, h: Double? = nil,
+                    rows: [FlowTableRow]? = nil, headerH: Double? = nil, rowH: Double? = nil,
+                    lx: Double? = nil, ly: Double? = nil, la: String? = nil) {
+            self.x = x; self.y = y; self.d = d; self.sink = sink
+            self.kind = kind; self.w = w; self.h = h
+            self.rows = rows; self.headerH = headerH; self.rowH = rowH
+            self.lx = lx; self.ly = ly; self.la = la
+        }
     }
     public struct Edge: Codable, Sendable, Equatable {
         /// The line trimmed for each arrowhead placement: far end, near end, both ends, or neither.
@@ -26,6 +48,27 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var anchor: String
         public var solid: Bool
         public var inGroup: Bool
+        /// Optional short end texts near `from` and `to`, omitted when unused.
+        public var fromText: String?
+        public var fx: Double?
+        public var fy: Double?
+        public var fa: String?
+        public var toText: String?
+        public var tx: Double?
+        public var ty: Double?
+        public var ta: String?
+
+        public init(lineHi: String, lineLo: String, lineBoth: String, lineNone: String,
+                    headHi: String, headLo: String, lx: Double, ly: Double, anchor: String,
+                    solid: Bool, inGroup: Bool,
+                    fromText: String? = nil, fx: Double? = nil, fy: Double? = nil, fa: String? = nil,
+                    toText: String? = nil, tx: Double? = nil, ty: Double? = nil, ta: String? = nil) {
+            self.lineHi = lineHi; self.lineLo = lineLo; self.lineBoth = lineBoth; self.lineNone = lineNone
+            self.headHi = headHi; self.headLo = headLo; self.lx = lx; self.ly = ly; self.anchor = anchor
+            self.solid = solid; self.inGroup = inGroup
+            self.fromText = fromText; self.fx = fx; self.fy = fy; self.fa = fa
+            self.toText = toText; self.tx = tx; self.ty = ty; self.ta = ta
+        }
     }
     public struct Group: Codable, Sendable, Equatable {
         public var x: Double
@@ -43,6 +86,12 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var tone: String?
         /// The step is about this node, so it draws in ink rather than at rest.
         public var active: Bool
+        /// Per-row tones for `"table"` nodes, omitted when no row is marked.
+        public var rowTones: [String?]?
+
+        public init(on: Bool, dim: Bool, label: String, tag: String, tone: String?, active: Bool, rowTones: [String?]? = nil) {
+            self.on = on; self.dim = dim; self.label = label; self.tag = tag; self.tone = tone; self.active = active; self.rowTones = rowTones
+        }
     }
     public struct EdgeState: Codable, Sendable, Equatable {
         public var on: Bool
@@ -51,6 +100,8 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var label: String
         /// Arrowhead placement along the laid-out path: `"hi"`, `"lo"`, `"both"`, or `"none"`.
         public var heads: String
+        /// Omitted when the arrow is not marked.
+        public var tone: String? = nil
     }
     public struct GroupState: Codable, Sendable, Equatable {
         public var on: Bool
@@ -62,6 +113,91 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var forward: Bool
         /// Index of the receiving node, which pulses when the message lands.
         public var to: Int
+        /// Optional index of the sending node. When omitted, the player picks the node nearest the path start.
+        public var from: Int?
+
+        private enum CodingKeys: String, CodingKey { case edge, forward, to, from }
+
+        public init(edge: Int, forward: Bool, to: Int, from: Int? = nil) {
+            self.edge = edge; self.forward = forward; self.to = to; self.from = from
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            edge = try c.decode(Int.self, forKey: .edge)
+            forward = try c.decode(Bool.self, forKey: .forward)
+            to = try c.decode(Int.self, forKey: .to)
+            from = try c.decodeIfPresent(Int.self, forKey: .from)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(edge, forKey: .edge)
+            try c.encode(forward, forKey: .forward)
+            try c.encode(to, forKey: .to)
+            if let from { try c.encode(from, forKey: .from) }
+        }
+    }
+    /// Simple primitives drawn behind (`back`) or in front of (`front`) graph elements.
+    /// Forms such as `plot pie`, `plot`, `lanes`, `cells`, `sets` and `sequence` build these.
+    public struct Mark: Codable, Sendable, Equatable {
+        public enum Role: String, Codable, Sendable, Equatable, CaseIterable {
+            case axis, grid, tick, area, band, bar, line, dot, frame, title, value, note, leader
+        }
+        public enum Layer: String, Codable, Sendable, Equatable {
+            case back, front
+        }
+
+        public var role: Role
+        public var layer: Layer
+        public var x: Double
+        public var y: Double
+        public var anchor: String
+        /// Draws text with a stroke in the background color behind it, for labels over grid lines.
+        public var halo: Bool
+
+        private enum CodingKeys: String, CodingKey { case role, layer, x, y, anchor, halo }
+
+        public init(role: Role, layer: Layer = .front, x: Double = 0, y: Double = 0, anchor: String = "start", halo: Bool = false) {
+            self.role = role; self.layer = layer; self.x = x; self.y = y; self.anchor = anchor; self.halo = halo
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            role = try c.decode(Role.self, forKey: .role)
+            layer = try c.decode(Layer.self, forKey: .layer)
+            x = try c.decode(Double.self, forKey: .x)
+            y = try c.decode(Double.self, forKey: .y)
+            anchor = try c.decode(String.self, forKey: .anchor)
+            halo = try c.decodeIfPresent(Bool.self, forKey: .halo) ?? false
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(role, forKey: .role)
+            try c.encode(layer, forKey: .layer)
+            try c.encode(x, forKey: .x)
+            try c.encode(y, forKey: .y)
+            try c.encode(anchor, forKey: .anchor)
+            if halo { try c.encode(halo, forKey: .halo) }
+        }
+    }
+    public struct MarkState: Codable, Sendable, Equatable {
+        public var on: Bool
+        public var dim: Bool
+        public var d: String
+        public var text: String
+        public var x: Double
+        public var y: Double
+        /// Role tone (`accent`, `good`, `warn`, `bad`, `muted`) or internal neutral level (`n1`, `n2`, `n3`).
+        public var tone: String?
+        public var active: Bool
+
+        public init(on: Bool = true, dim: Bool = false, d: String = "", text: String = "",
+                    x: Double = 0, y: Double = 0, tone: String? = nil, active: Bool = true) {
+            self.on = on; self.dim = dim; self.d = d; self.text = text
+            self.x = x; self.y = y; self.tone = tone; self.active = active
+        }
     }
     public struct Step: Codable, Sendable, Equatable {
         public var title: String
@@ -70,6 +206,37 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var edges: [EdgeState]
         public var groups: [GroupState]
         public var sends: [Send]
+        public var marks: [MarkState]
+
+        private enum CodingKeys: String, CodingKey { case title, caption, nodes, edges, groups, sends, marks }
+
+        public init(title: String, caption: String, nodes: [NodeState] = [], edges: [EdgeState] = [],
+                    groups: [GroupState] = [], sends: [Send] = [], marks: [MarkState] = []) {
+            self.title = title; self.caption = caption; self.nodes = nodes; self.edges = edges
+            self.groups = groups; self.sends = sends; self.marks = marks
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            title = try c.decode(String.self, forKey: .title)
+            caption = try c.decode(String.self, forKey: .caption)
+            nodes = try c.decode([NodeState].self, forKey: .nodes)
+            edges = try c.decode([EdgeState].self, forKey: .edges)
+            groups = try c.decode([GroupState].self, forKey: .groups)
+            sends = try c.decode([Send].self, forKey: .sends)
+            marks = try c.decodeIfPresent([MarkState].self, forKey: .marks) ?? []
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(title, forKey: .title)
+            try c.encode(caption, forKey: .caption)
+            try c.encode(nodes, forKey: .nodes)
+            try c.encode(edges, forKey: .edges)
+            try c.encode(groups, forKey: .groups)
+            try c.encode(sends, forKey: .sends)
+            if !marks.isEmpty { try c.encode(marks, forKey: .marks) }
+        }
     }
 
     /// The drawing's bounds in points; also its SVG view box.
@@ -85,10 +252,48 @@ public struct FlowScene: Codable, Sendable, Equatable {
     public var nodes: [Node]
     public var edges: [Edge]
     public var groups: [Group]
+    public var marks: [Mark]
     public var steps: [Step]
-    private let heights = HeightCache()
+    private var heights = HeightCache()
 
-    private enum CodingKeys: String, CodingKey { case x, y, w, h, stepped, titleWidth, nodes, edges, groups, steps }
+    private enum CodingKeys: String, CodingKey { case x, y, w, h, stepped, titleWidth, nodes, edges, groups, marks, steps }
+
+    public init(x: Double, y: Double, w: Double, h: Double, stepped: Bool, titleWidth: Double,
+                nodes: [Node] = [], edges: [Edge] = [], groups: [Group] = [], marks: [Mark] = [], steps: [Step]) {
+        self.x = x; self.y = y; self.w = w; self.h = h
+        self.stepped = stepped; self.titleWidth = titleWidth
+        self.nodes = nodes; self.edges = edges; self.groups = groups; self.marks = marks; self.steps = steps
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        x = try c.decode(Double.self, forKey: .x)
+        y = try c.decode(Double.self, forKey: .y)
+        w = try c.decode(Double.self, forKey: .w)
+        h = try c.decode(Double.self, forKey: .h)
+        stepped = try c.decode(Bool.self, forKey: .stepped)
+        titleWidth = try c.decode(Double.self, forKey: .titleWidth)
+        nodes = try c.decode([Node].self, forKey: .nodes)
+        edges = try c.decode([Edge].self, forKey: .edges)
+        groups = try c.decode([Group].self, forKey: .groups)
+        marks = try c.decodeIfPresent([Mark].self, forKey: .marks) ?? []
+        steps = try c.decode([Step].self, forKey: .steps)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(x, forKey: .x)
+        try c.encode(y, forKey: .y)
+        try c.encode(w, forKey: .w)
+        try c.encode(h, forKey: .h)
+        try c.encode(stepped, forKey: .stepped)
+        try c.encode(titleWidth, forKey: .titleWidth)
+        try c.encode(nodes, forKey: .nodes)
+        try c.encode(edges, forKey: .edges)
+        try c.encode(groups, forKey: .groups)
+        if !marks.isEmpty { try c.encode(marks, forKey: .marks) }
+        try c.encode(steps, forKey: .steps)
+    }
 
     /// The step line under the drawing with the space around it, and the caption under that: as many lines
     /// of `captionLine` points as the longest caption needs, next to the step controls, which take `controlsWidth`.
@@ -122,11 +327,12 @@ public struct FlowScene: Codable, Sendable, Equatable {
         return Double(max(1, lines)) * Self.captionLine + 4
     }
 
-    /// Parses and lays out Flow source. Throws `FlotionError.invalid` listing every problem by line.
+    /// Parses and lays out Flow source (ordinary `flow` or any registered form).
+    /// Throws `FlotionError.invalid` listing every problem by line.
     public init(source: String) throws {
-        let (diagram, issues) = FlowParser.parse(source)
-        guard issues.isEmpty else { throw FlotionError.invalid(FlowIssue.report(issues)) }
-        self.init(diagram: diagram)
+        let (scene, _, issues) = FlowForms.parse(source)
+        guard issues.isEmpty, let scene else { throw FlotionError.invalid(FlowIssue.report(issues)) }
+        self = scene
     }
 
     public init(diagram: FlowDiagram, layout: FlowLayout? = nil) {
@@ -135,29 +341,63 @@ public struct FlowScene: Codable, Sendable, Equatable {
         stepped = !diagram.steps.isEmpty
         titleWidth = diagram.steps.map { FlowText.width($0.title, size: 12, medium: true) }.max() ?? 0
         nodes = zip(diagram.nodes, layout.nodes).map { node, box in
-            Node(x: box.x, y: box.y, d: Self.outline(node.shape, w: box.w, h: box.h),
-                 sink: node.shape == .database ? FlowMetrics.databaseRy / 2 : 0)
+            let kind: String? = switch node.shape {
+            case .start: "start"
+            case .end: "end"
+            case .table: "table"
+            default: nil
+            }
+            let isTable = node.shape == .table
+            let isDot = node.shape == .start || node.shape == .end
+            return Node(x: box.x, y: box.y, d: Self.outline(node.shape, w: box.w, h: box.h),
+                        sink: node.shape == .database ? FlowMetrics.databaseRy / 2 : 0,
+                        kind: kind,
+                        w: isTable ? box.w : nil,
+                        h: isTable ? box.h : nil,
+                        rows: isTable ? node.rows : nil,
+                        headerH: isTable ? box.tableHeaderH : nil,
+                        rowH: isTable ? box.tableRowH : nil,
+                        lx: isDot ? box.labelOffset?.x : nil,
+                        ly: isDot ? box.labelOffset?.y : nil,
+                        la: isDot ? box.labelAnchor?.rawValue : nil)
         }
         edges = zip(diagram.edges, layout.edges).map { edge, path in
-            Edge(lineHi: Self.line(path.points, trimStart: false, trimEnd: true),
-                 lineLo: Self.line(path.points, trimStart: true, trimEnd: false),
-                 lineBoth: Self.line(path.points, trimStart: true, trimEnd: true),
-                 lineNone: Self.line(path.points, trimStart: false, trimEnd: false),
-                 headHi: Self.head(path.points, atEnd: true), headLo: Self.head(path.points, atEnd: false),
-                 lx: path.label.x, ly: path.label.y, anchor: path.labelAnchor.rawValue,
-                 solid: !edge.dashed, inGroup: path.insideGroup)
+            let hasFrom = !edge.fromText.isEmpty && path.fromLabel != nil
+            let hasTo = !edge.toText.isEmpty && path.toLabel != nil
+            return Edge(lineHi: Self.line(path.points, trimStart: false, trimEnd: true),
+                        lineLo: Self.line(path.points, trimStart: true, trimEnd: false),
+                        lineBoth: Self.line(path.points, trimStart: true, trimEnd: true),
+                        lineNone: Self.line(path.points, trimStart: false, trimEnd: false),
+                        headHi: Self.head(path.points, atEnd: true), headLo: Self.head(path.points, atEnd: false),
+                        lx: path.label.x, ly: path.label.y, anchor: path.labelAnchor.rawValue,
+                        solid: !edge.dashed, inGroup: path.insideGroup,
+                        fromText: hasFrom ? edge.fromText : nil,
+                        fx: hasFrom ? path.fromLabel?.x : nil,
+                        fy: hasFrom ? path.fromLabel?.y : nil,
+                        fa: hasFrom ? path.fromAnchor?.rawValue : nil,
+                        toText: hasTo ? edge.toText : nil,
+                        tx: hasTo ? path.toLabel?.x : nil,
+                        ty: hasTo ? path.toLabel?.y : nil,
+                        ta: hasTo ? path.toAnchor?.rawValue : nil)
         }
         groups = zip(diagram.groups, layout.groups).map { group, box in
             Group(x: box?.x ?? 0, y: box?.y ?? 0, w: box?.w ?? 0, h: box?.h ?? 0, title: group.title)
         }
+        marks = []
         let index = Dictionary(uniqueKeysWithValues: diagram.nodes.enumerated().map { ($1.id, $0) })
         steps = diagram.states().enumerated().map { i, state in
             Step(title: i < diagram.steps.count ? diagram.steps[i].title : "",
                  caption: i < diagram.steps.count ? diagram.steps[i].caption : "",
-                 nodes: state.nodes.map { NodeState(on: $0.visible, dim: $0.dim, label: $0.label, tag: $0.tag, tone: $0.tone?.rawValue, active: $0.active) },
+                 nodes: zip(diagram.nodes, state.nodes).map { dnode, snode in
+                     let rowTones: [String?]? = (dnode.shape == .table && !snode.rowTones.isEmpty)
+                         ? (0..<dnode.rows.count).map { snode.rowTones[$0]?.rawValue }
+                         : nil
+                     return NodeState(on: snode.visible, dim: snode.dim, label: snode.label, tag: snode.tag,
+                                      tone: snode.tone?.rawValue, active: snode.active, rowTones: rowTones)
+                 },
                  edges: zip(state.edges, layout.edges).map {
                      EdgeState(on: $0.visible, dim: $0.dim, live: $0.live, label: $0.label,
-                               heads: Self.resolvedHeads($0.heads, flipped: $1.flipped))
+                               heads: Self.resolvedHeads($0.heads, flipped: $1.flipped), tone: $0.tone?.rawValue)
                  },
                  groups: state.groups.map { GroupState(on: $0.visible, dim: $0.dim) },
                  sends: state.sends.map { Send(edge: $0.edge, forward: $0.against == layout.edges[$0.edge].flipped, to: index[$0.to] ?? 0) })
@@ -176,7 +416,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
     // MARK: Paths
 
     /// A coordinate to one decimal place, without a trailing `.0`.
-    static func n(_ value: Double) -> String {
+    public static func n(_ value: Double) -> String {
         let r = (value * 10).rounded() / 10
         if r == 0 { return "0" }
         return r == r.rounded() ? String(Int(r)) : String(r)
@@ -220,9 +460,9 @@ public struct FlowScene: Codable, Sendable, Equatable {
                 + "V\(n(y + r))A\(n(r)),\(n(r)) 0 0 1 \(n(x + r)),\(n(y))Z"
         }
         switch shape {
-        case .box: return roundRect(FlowMetrics.boxRadius)
+        case .box, .table: return roundRect(FlowMetrics.boxRadius)
         case .pill: return roundRect(h / 2)
-        case .circle:
+        case .circle, .start, .end:
             let r = n(w / 2)
             return "M\(n(x)),0A\(r),\(r) 0 1 1 \(n(w / 2)),0A\(r),\(r) 0 1 1 \(n(x)),0Z"
         case .diamond:

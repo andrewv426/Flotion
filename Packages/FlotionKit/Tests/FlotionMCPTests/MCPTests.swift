@@ -163,6 +163,33 @@ private func object(_ json: String) throws -> [String: Any] {
         let legacy = tools.call("create_diagram", ["page_id": .string(page.id), "title": "x", "format": "steps", "steps": [["svg": "<svg/>"]]])
         #expect(legacy.isError == true && text(legacy).contains("no longer created"))
     }
+
+    @Test func pieFormReturnsSummaryAndAppendsGuideOnError() throws {
+        let createDef = try #require(FlotionTools.definitions.first { $0.name == "create_diagram" })
+        #expect(createDef.description?.contains("plot pie") == true)
+
+        let page = try ws.createPage(title: "Charts")
+        let bad = tools.call("create_diagram", ["page_id": .string(page.id), "title": "Bad pie", "source": "plot pie\nOnly = 4"])
+        #expect(bad.isError == true)
+        #expect(text(bad).contains("at least 2 slices"))
+        #expect(text(bad).contains("plot pie") && text(bad).contains("Sleep = 8"), "error includes the form's full guide")
+
+        let good = tools.call("create_diagram", ["page_id": .string(page.id), "title": "Day", "source": """
+            plot pie
+            unit h
+            Sleep = 8
+            Class = 5
+            Study = 4
+            Other = 7
+            mark Study: accent
+            """])
+        #expect(good.isError == false, "\(text(good))")
+        let result = try object(text(good))
+        #expect(result["form"] as? String == "plot pie")
+        #expect(result["slices"] as? Int == 4)
+        #expect(result["steps"] as? Int == 0)
+        #expect((result["size"] as? String)?.contains("x") == true)
+    }
 }
 
 /// These tests run the real binary, so they cover the transport, process start-up and

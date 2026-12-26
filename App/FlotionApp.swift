@@ -122,6 +122,17 @@ struct FlotionApp: App {
                 .task {
                     let reopened = delegate.model != nil
                     delegate.model = model
+                    #if DEBUG || SELFTEST
+                    if !reopened,
+                       let input = ProcessInfo.processInfo.environment["FLOTION_FIGURES"],
+                       let output = ProcessInfo.processInfo.environment["FLOTION_FIGURES_OUT"] {
+                        let status = await FigureRenderer.run(
+                            input: input, output: output,
+                            motion: ProcessInfo.processInfo.environment["FLOTION_FIGURES_MOTION"] != nil
+                        )
+                        exit(status)
+                    }
+                    #endif
                     await model.start()
                     #if DEBUG || SELFTEST
                     //a reopened main window must not start a second test run
