@@ -259,7 +259,7 @@ extension Cells {
                 ms[vIdx] = FlowScene.MarkState(on: true, dim: st.dim, text: st.label, x: box.midX, y: valueY, tone: tone, active: st.active)
             }
             if let sIdx = slots.cellSubIdx[ref], st.visible, !isEmptyNow, let sz = cell.size {
-                let sub = FlowSyntax.formatNumber(sz) + sizes.unitSuffix
+                let sub = FlowSyntax.formatValue(sz, unit: sizes.unit)
                 ms[sIdx] = FlowScene.MarkState(on: true, dim: st.dim, text: sub, x: box.midX, y: valueY + 14, tone: tone, active: st.active)
             }
             if let gIdx = slots.cellTagIdx[ref], st.visible, hasTag {

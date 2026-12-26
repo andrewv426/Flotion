@@ -211,7 +211,7 @@ enum Cells {
     }
 
     struct StripSizes {
-        let unitSuffix: String
+        let unit: String?
         let maxPtrStack: [Int]
         let maxPtrLabelW: [Double]
         let stripHasTag: [Bool]

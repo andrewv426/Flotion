@@ -84,7 +84,7 @@ enum FlowSankeyLayout {
     struct Plan {
         var doc: FlowItemDoc
         var edges: [FlowSankey.Edge]
-        var unitSuffix: String
+        var unit: String?
         var graph: Graph
         var slotGraph: SlotGraph
         var nodes: [NodeLayout]
@@ -115,13 +115,13 @@ enum FlowSankeyLayout {
 
     static func layout(doc: FlowItemDoc, nodeIDs: [String], edges: [FlowSankey.Edge]) -> FlowScene {
         let states = doc.states()
-        let unitSuffix = doc.unit.map { " \($0)" } ?? ""
+        let unit = doc.unit
         let graph = makeGraph(doc: doc, nodeIDs: nodeIDs, edges: edges)
         let (col, numCols) = assignColumns(graph: graph)
         let peaks = measurePeaks(graph: graph, edges: edges, states: states)
         let slotGraph = expandSkippingSlots(graph: graph, col: col, numCols: numCols, peaks: peaks)
         let (columns, posInCol) = orderColumns(slotGraph: slotGraph)
-        let labels = measureLabels(doc: doc, states: states, unitSuffix: unitSuffix, graph: graph, peaks: peaks)
+        let labels = measureLabels(doc: doc, states: states, unit: unit, graph: graph, peaks: peaks)
         let (orderedInSegs, orderedOutSegs) = orderBands(slotGraph: slotGraph, posInCol: posInCol)
 
         // Each inner label sits directly above or below its bar, a few points away. Where a band
@@ -169,7 +169,7 @@ enum FlowSankeyLayout {
         let plan = Plan(
             doc: doc,
             edges: edges,
-            unitSuffix: unitSuffix,
+            unit: unit,
             graph: graph,
             slotGraph: slotGraph,
             nodes: nodes,
@@ -341,13 +341,13 @@ enum FlowSankeyLayout {
     static func measureLabels(
         doc: FlowItemDoc,
         states: [FlowItemState],
-        unitSuffix: String,
+        unit: String?,
         graph: Graph,
         peaks: PeakData
     ) -> LabelInfo {
         let texts: [String] = (0..<graph.nodeCount).map { u in
             let widestLabel = states.map { $0.items[graph.nodeItemIdx[u]].label }.max(by: { $0.count < $1.count }) ?? doc.items[graph.nodeItemIdx[u]].label
-            return nodeLabelText(label: widestLabel, val: peaks.nodePeak[u], unitSuffix: unitSuffix)
+            return nodeLabelText(label: widestLabel, val: peaks.nodePeak[u], unit: unit)
         }
         let widths = texts.map { FlowText.width($0, size: labelSize, medium: true) }
         let tagWidths: [Double] = (0..<graph.nodeCount).map { u in

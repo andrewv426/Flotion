@@ -122,7 +122,7 @@ private enum PlotBars {
     private static func layout(_ doc: FlowItemDoc, axes: [String]) -> FlowScene {
         let grouped = !axes.isEmpty
         let states = doc.states()
-        let unitSuffix = doc.unit.map { " \($0)" } ?? ""
+        let unit = doc.unit
 
         let categoryNames: [String] = grouped ? axes : doc.items.map { $0.labels.last ?? $0.label }
         let nGroups = categoryNames.count
@@ -146,7 +146,7 @@ private enum PlotBars {
                     let item = grouped ? state.items[s] : state.items[g]
                     guard item.visible else { continue }
                     let val = grouped ? (g < item.numbers.count ? item.numbers[g] : 0) : (item.numbers.first ?? 0)
-                    let vw = FlowText.width(FlowSyntax.formatNumber(val) + unitSuffix, size: 12, medium: false)
+                    let vw = FlowText.width(FlowSyntax.formatValue(val, unit: unit), size: 12, medium: false)
                     if vw > maxValW[g][s] { maxValW[g][s] = vw }
                 }
             }
@@ -180,10 +180,10 @@ private enum PlotBars {
 
         if horizontal {
             return layoutHorizontal(doc: doc, states: states, axes: axes, categories: categoryNames,
-                                    scale: scale, unitSuffix: unitSuffix, grouped: grouped)
+                                    scale: scale, unit: unit, grouped: grouped)
         } else {
             return layoutVertical(doc: doc, states: states, axes: axes, categories: categoryNames,
-                                  scale: scale, unitSuffix: unitSuffix, grouped: grouped,
+                                  scale: scale, unit: unit, grouped: grouped,
                                   plotW: estPlotW, barW: barW, barGap: barGap)
         }
     }
@@ -194,7 +194,7 @@ private enum PlotBars {
         axes: [String],
         categories: [String],
         scale: PlotAxes.Scale,
-        unitSuffix: String,
+        unit: String?,
         grouped: Bool,
         plotW: Double,
         barW: Double,
@@ -334,7 +334,7 @@ private enum PlotBars {
                         // Keep a 4-vertex rectangle path even when hidden so height animates from zero.
                         barStates[slot] = .init(on: item.visible, dim: item.dim, d: PlotAxes.rectPath(x: x, y: top, w: barW, h: h), tone: shade, active: item.active)
                         if item.visible {
-                            let vText = FlowSyntax.formatNumber(val) + unitSuffix
+                            let vText = FlowSyntax.formatValue(val, unit: unit)
                             let vy = val >= 0 ? top - 10 : (top + h) + 13
                             valStates[slot] = .init(on: true, dim: item.dim, text: vText, x: x + barW / 2, y: vy, tone: item.tone?.rawValue, active: item.active)
                             minY = min(minY, vy - 8)
@@ -362,7 +362,7 @@ private enum PlotBars {
                     maxY = max(maxY, catY + 10)
 
                     if item.visible {
-                        let vText = FlowSyntax.formatNumber(val) + unitSuffix
+                        let vText = FlowSyntax.formatValue(val, unit: unit)
                         let vy = val >= 0 ? top - 10 : (top + h) + 13
                         valStates[g] = .init(on: true, dim: item.dim, text: vText, x: catX, y: vy, tone: item.tone?.rawValue, active: item.active)
                         minY = min(minY, vy - 8)
@@ -402,7 +402,7 @@ private enum PlotBars {
         axes: [String],
         categories: [String],
         scale: PlotAxes.Scale,
-        unitSuffix: String,
+        unit: String?,
         grouped: Bool
     ) -> FlowScene {
         let nGroups = categories.count
@@ -418,7 +418,7 @@ private enum PlotBars {
         // Reserve room left of negative bars so value labels sit cleanly outside instead of overlapping fills or category labels.
         let maxNegValW = scale.min < 0
             ? (doc.items.flatMap(\.allNumbers).flatMap { $0 }.filter { $0 < 0 }
-                .map { FlowText.width(FlowSyntax.formatNumber($0) + unitSuffix, size: 12, medium: false) + 12 }.max() ?? 0)
+                .map { FlowText.width(FlowSyntax.formatValue($0, unit: unit), size: 12, medium: false) + 12 }.max() ?? 0)
             : 0
         let leftPad = max(maxCatW, maxTagW) + 22 + maxNegValW
         let topPad = grouped ? 34.0 : 18.0
@@ -538,7 +538,7 @@ private enum PlotBars {
                     let slot = g * nSeries + s
                     barStates[slot] = .init(on: item.visible, dim: item.dim, d: PlotAxes.rectPath(x: left, y: y, w: w, h: barH), tone: shade, active: item.active)
                     if item.visible {
-                        let vText = FlowSyntax.formatNumber(val) + unitSuffix
+                        let vText = FlowSyntax.formatValue(val, unit: unit)
                         let vw = FlowText.width(vText, size: 12, medium: false)
                         let vx = val >= 0 ? left + w + 6 : left - vw - 6
                         valStates[slot] = .init(on: true, dim: item.dim, text: vText, x: vx, y: y + barH / 2, tone: item.tone?.rawValue, active: item.active)

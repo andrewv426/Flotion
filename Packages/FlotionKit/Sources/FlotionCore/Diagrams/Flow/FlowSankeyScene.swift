@@ -245,7 +245,7 @@ extension FlowSankeyLayout {
                 active: nodeActive
             )
 
-            let text = nodeLabelText(label: uItem.label, val: total, unitSuffix: plan.unitSuffix)
+            let text = nodeLabelText(label: uItem.label, val: total, unit: plan.unit)
             ms[edgeCount + nodeCount + u] = FlowScene.MarkState(
                 on: uItem.visible,
                 dim: dim,
@@ -287,8 +287,8 @@ extension FlowSankeyLayout {
         }
     }
 
-    static func nodeLabelText(label: String, val: Double, unitSuffix: String) -> String {
-        "\(label) \(FlowSyntax.formatNumber(val))\(unitSuffix)"
+    static func nodeLabelText(label: String, val: Double, unit: String?) -> String {
+        "\(label) \(FlowSyntax.formatValue(val, unit: unit))"
     }
 
     /// Always emits the same SVG command structure (`M (C H)* C V (C H)* C Z`)

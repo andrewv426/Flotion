@@ -119,7 +119,7 @@ private enum PlotPie {
     private static func layout(_ doc: FlowItemDoc) -> FlowScene {
         let count = doc.items.count
         let states = doc.states()
-        let unitSuffix = doc.unit.map { " \($0)" } ?? ""
+        let unit = doc.unit
 
         // Marks layout:
         //   0..<count            : slice wedge (.area, .back)
@@ -177,7 +177,7 @@ private enum PlotPie {
 
                     let side: Double = sin(mid) >= -0.001 ? 1 : -1
                     sidesUsed[idx].insert(side > 0 ? 1 : -1)
-                    let display = "\(item.label) \(FlowSyntax.formatNumber(value))\(unitSuffix)"
+                    let display = "\(item.label) \(FlowSyntax.formatValue(value, unit: unit))"
                     let height = item.tag.isEmpty ? singleLineHeight : taggedLineHeight
                     let idealY = -(radius + labelGap) * cos(mid)
                     let slot = LabelSlot(index: idx, side: side, mid: mid, span: span, idealY: idealY,

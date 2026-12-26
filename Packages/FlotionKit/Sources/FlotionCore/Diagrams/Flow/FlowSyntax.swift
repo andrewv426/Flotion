@@ -308,6 +308,20 @@ public enum FlowSyntax {
         return trimDecimalZeros(String(format: "%.2f", rounded))
     }
 
+    /// A value with its unit, as a reader sees it: a currency sign goes before the number (`$1500`),
+    /// `%` follows with no space (`14%`), and other units follow after a space (`28 ms`).
+    /// Negative values use the true minus sign (U+2212), as the axis ticks do.
+    public static func formatValue(_ value: Double, unit: String?) -> String {
+        let number = formatNumber(abs(value))
+        let sign = value < 0 && number != "0" ? "\u{2212}" : ""
+        guard let unit, !unit.isEmpty else { return sign + number }
+        if currencySigns.contains(unit) { return sign + unit + number }
+        if unit == "%" { return sign + number + "%" }
+        return sign + number + " " + unit
+    }
+
+    private static let currencySigns: Set<String> = ["$", "\u{20AC}", "\u{00A3}", "\u{00A5}"]
+
     private static func trimDecimalZeros(_ s: String) -> String {
         var out = s
         while out.hasSuffix("0") { out.removeLast() }

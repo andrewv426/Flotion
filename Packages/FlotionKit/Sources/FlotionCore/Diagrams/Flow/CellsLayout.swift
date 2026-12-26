@@ -30,7 +30,7 @@ extension Cells {
         pointerStates: PointerStates,
         measurer: inout WidthCache
     ) -> StripSizes {
-        let unitSuffix = doc.unit.map { " \($0)" } ?? ""
+        let unit = doc.unit
         let (maxPtrStack, maxPtrLabelW) = measurePointerStacks(
             doc: doc, model: model, states: states, pointerStates: pointerStates, measurer: &measurer
         )
@@ -44,16 +44,16 @@ extension Cells {
         let (rowTotalW, rowCellW) = computeRowWidths(
             rowIndices: rowIndices, model: model, matrixGroups: matrixGroups,
             stripMaxTextW: cellMetrics.stripMaxTextW, stripMaxIndexW: cellMetrics.stripMaxIndexW,
-            unitSuffix: unitSuffix, measurer: &measurer
+            unit: unit, measurer: &measurer
         )
         let (arrowTrack, maxArcTracks) = assignSameStripArcTracks(model: model)
         let (overflowTop, overflowBottom, overflowLabels) = computeProportionalOverflow(
             rowIndices: rowIndices, model: model, rowTotalW: rowTotalW,
-            unitSuffix: unitSuffix, measurer: &measurer
+            unit: unit, measurer: &measurer
         )
 
         return StripSizes(
-            unitSuffix: unitSuffix,
+            unit: unit,
             maxPtrStack: maxPtrStack,
             maxPtrLabelW: maxPtrLabelW,
             stripHasTag: cellMetrics.stripHasTag,
@@ -201,7 +201,7 @@ extension Cells {
         matrixGroups: [[Int]],
         stripMaxTextW: [Double],
         stripMaxIndexW: [Double],
-        unitSuffix: String,
+        unit: String?,
         measurer: inout WidthCache
     ) -> ([Int: Double], [Int: Double]) {
         var rawRowTotalW: [Int: Double] = [:]
@@ -213,7 +213,7 @@ extension Cells {
                 let neededWidths = strip.cells.compactMap { c -> Double? in
                     guard !c.isEmpty else { return nil }
                     let lw = measurer.width(c.text, size: 14, medium: true)
-                    let sw = c.size.map { measurer.width(FlowSyntax.formatNumber($0) + unitSuffix, size: 12, medium: false) } ?? 0
+                    let sw = c.size.map { measurer.width(FlowSyntax.formatValue($0, unit: unit), size: 12, medium: false) } ?? 0
                     return (max(lw, sw) + 8.5) / (max(0.001, c.size ?? 1) / sumSizes)
                 }
                 let fitWithinCap = neededWidths.filter { $0 <= maxProportionalW }.max() ?? minProportionalW
@@ -291,7 +291,7 @@ extension Cells {
         rowIndices: [Int],
         model: Model,
         rowTotalW: [Int: Double],
-        unitSuffix: String,
+        unit: String?,
         measurer: inout WidthCache
     ) -> ([Int: Double], [Int: Double], [Int: [PlacedLabel]]) {
         var propRowOverflowTop: [Int: Double] = [:]
@@ -309,7 +309,7 @@ extension Cells {
             for (ci, cell) in strip.cells.enumerated() {
                 let cw = totalW * max(0.001, cell.size ?? 1) / sumSizes
                 let lw = measurer.width(cell.text, size: 14, medium: true)
-                let sub = cell.size.map { FlowSyntax.formatNumber($0) + unitSuffix } ?? ""
+                let sub = cell.size.map { FlowSyntax.formatValue($0, unit: unit) } ?? ""
                 let sw = measurer.width(sub, size: 12, medium: false)
                 let fits = cell.isEmpty || (max(lw, sw) + 8 <= cw)
                 if !fits {

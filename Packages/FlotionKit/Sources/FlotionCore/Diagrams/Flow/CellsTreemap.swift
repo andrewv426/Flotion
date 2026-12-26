@@ -128,7 +128,7 @@ private enum CellsTreemap {
     private static func layout(_ doc: FlowItemDoc) -> FlowScene {
         var measurer = Cells.WidthCache()
         let states = doc.states()
-        let unitSuffix = doc.unit.map { " \($0)" } ?? ""
+        let unit = doc.unit
         let itemCount = doc.items.count
         let groupCount = doc.groups.count
 
@@ -316,7 +316,7 @@ private enum CellsTreemap {
 
                 guard on else { continue }
 
-                let valStr = FlowSyntax.formatNumber(value) + unitSuffix
+                let valStr = FlowSyntax.formatValue(value, unit: unit)
                 let nameW = measurer.width(st.label, size: 14, medium: true)
                 let valW = measurer.width(valStr, size: 12, medium: false)
                 let tagW = st.tag.isEmpty ? 0 : measurer.width(st.tag, size: 12, medium: false)
