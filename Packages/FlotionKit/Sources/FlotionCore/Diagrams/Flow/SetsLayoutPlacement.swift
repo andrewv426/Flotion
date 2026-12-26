@@ -213,6 +213,8 @@ extension SetsLayout {
         tag: String,
         sizes: [(Double, Double)],
         avoid: [TextBox],
+        beside: Double,
+        dense: Bool = false,
         occupied: [TextBox],
         measurer: inout Measurer
     ) -> (block: PlacedBlock, tagBlock: PlacedBlock?)? {
@@ -231,12 +233,12 @@ extension SetsLayout {
                 let combinedW = max(textW, tagW)
                 let combinedH = textH + tagH
 
-                for center in sample.candidates {
+                for center in (dense ? sample.dense : sample.candidates) {
                     let topY = center.y - combinedH / 2
                     let combinedBox = TextBox(x: center.x - combinedW / 2, y: topY, w: combinedW, h: combinedH)
                     guard boxFitsStrictlyInMask(combinedBox, mask: mask, circles: circles, activeMask: activeMask, margin: edgePad),
                           !occupied.contains(where: { $0.intersects(combinedBox, pad: 2) }),
-                          avoid.allSatisfy({ clearOfSetName(combinedBox, $0) }) else { continue }
+                          avoid.allSatisfy({ clearOfSetName(combinedBox, $0, beside: beside) }) else { continue }
                     let textBox = TextBox(x: center.x - textW / 2, y: topY, w: textW, h: max(textH, lh))
                     let block = PlacedBlock(lines: lines, fontSize: size, anchor: "middle", anchorX: center.x, topY: topY, box: textBox, leaderTarget: nil)
                     var tagBlock: PlacedBlock?
@@ -252,11 +254,11 @@ extension SetsLayout {
         return nil
     }
 
-    /// Contents keep 14 pt from a set name above or below it, or 10 pt beside it.
-    static func clearOfSetName(_ box: TextBox, _ name: TextBox) -> Bool {
+    /// Contents keep 14 pt from a set name above or below it, and `beside` pt from one beside it.
+    static func clearOfSetName(_ box: TextBox, _ name: TextBox, beside: Double) -> Bool {
         let gapX = max(0, max(name.x - box.right, box.x - name.right))
         let gapY = max(0, max(name.y - box.bottom, box.y - name.bottom))
-        return gapX >= 10 || gapY >= 14
+        return gapX >= beside || gapY >= 14
     }
 
     /// The widths tried for region contents, widest first. A comma list also tries a width that holds its

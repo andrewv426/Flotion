@@ -1172,6 +1172,51 @@ import Testing
         """
 
     /// Center points of every visible mark with this text at this step.
+    /// Contents in an inner set keep apart from its name: beside it they keep 24 pt, so `x ≠ y` never reads as
+    /// one label with `Squares`, and `0.75` never with `Integer`. Above or below, 14 pt.
+    @Test func contentsBesideAnInnerSetNameDoNotReadAsOneLabel() throws {
+        let subset = """
+            sets
+            universe: Ω
+            a: Squares
+            b: Rectangles
+            a in b
+            a & b: x = y
+            b only: x ≠ y
+            outside: circle
+            """
+        let nested = """
+            sets
+            universe: Numbers
+            n: Natural
+            z: Integer
+            q: Rational
+            n in z
+            z in q
+            z only: -1, -2
+            q only: 1/2, 0.75
+            outside: √2, π
+            """
+        for (source, content, name) in [(subset, "x ≠ y", "Squares"), (nested, "0.75", "Integer")] {
+            let scene = try FlowScene(source: source)
+            let c = try #require(sizedTexts(scene, step: 0).first { $0.text == content })
+            let n = try #require(sizedTexts(scene, step: 0).first { $0.text == name })
+            let gapX = max(0, max(n.x0 - c.x1, c.x0 - n.x1))
+            let gapY = max(0, max(n.y0 - c.y1, c.y0 - n.y1))
+            #expect(gapY >= 14 || gapX >= 24, "\(content) is \(gapX) pt beside \(name) on the same line")
+        }
+    }
+
+    /// Visible texts at the size the layout uses for set names and region contents (14 pt, medium), by center.
+    private func sizedTexts(_ scene: FlowScene, step: Int) -> [ShownText] {
+        scene.marks.enumerated().compactMap { idx, mark in
+            let st = scene.steps[step].marks[idx]
+            guard st.on, !st.text.isEmpty, mark.role != .note else { return nil }
+            let w = FlowText.width(st.text, size: 14, medium: true)
+            return ShownText(text: st.text, role: mark.role, x0: st.x - w / 2, y0: st.y - 8.5, x1: st.x + w / 2, y1: st.y + 8.5)
+        }
+    }
+
     private func textCenters(_ scene: FlowScene, step: Int, text: String) -> [FlowPoint] {
         scene.marks.enumerated().compactMap { idx, _ in
             let st = scene.steps[step].marks[idx]

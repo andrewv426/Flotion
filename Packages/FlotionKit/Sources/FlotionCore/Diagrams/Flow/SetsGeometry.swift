@@ -32,6 +32,8 @@ struct SetsRegionSample: Sendable {
     var clearance: Double
     /// Candidate points sorted by descending clearance from all circle boundaries.
     var candidates: [FlowPoint]
+    /// A denser set of the same kind, for placing text that must keep clear of other text (up to 64 points, 8 pt apart).
+    var dense: [FlowPoint]
 }
 
 /// Pure circle geometry, mask classification, exact arc-boundary path construction,
@@ -320,7 +322,12 @@ enum SetsGeometry {
                 }
                 if far { picked.append(p) }
             }
-            result[m] = SetsRegionSample(pole: bestPoint, clearance: bestClear, candidates: picked)
+            var dense: [FlowPoint] = []
+            for entry in sorted where dense.count < 64 {
+                let p = entry.point
+                if dense.allSatisfy({ q in (p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y) >= 64 }) { dense.append(p) }
+            }
+            result[m] = SetsRegionSample(pole: bestPoint, clearance: bestClear, candidates: picked, dense: dense)
         }
         return result
     }

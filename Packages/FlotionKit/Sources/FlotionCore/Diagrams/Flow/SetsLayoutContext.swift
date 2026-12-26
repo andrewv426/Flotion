@@ -130,17 +130,35 @@ extension SetsLayout {
         mutating func placeAtomicContents() -> (overflowing: [Overflow], tagOverflow: [Overflow]) {
             var overflowing: [Overflow] = []
             var tagOverflow: [Overflow] = []
-            let sizes = smallContents ? [(smallFontSize, lineHeight12)] : [(contentFontSize, lineHeight14)]
-            // Contents keep 14 pt from a set name above or below them, or 10 pt beside it.
+            // Tried in order: first 24 pt clear beside a set name, so contents never read as one label with it;
+            // only when nothing fits that way, 10 pt. The small size is used alone once contents need it.
+            let tiers: [(beside: Double, sizes: [(Double, Double)], dense: Bool)] = smallContents
+                ? [(10, [(smallFontSize, lineHeight12)], false)]
+                : [(24, [(contentFontSize, lineHeight14)], true), (10, [(contentFontSize, lineHeight14)], false)]
+            // Contents keep 14 pt from a set name above or below them.
             let nameBoxes = setPlacements.flatMap { sp in [sp.block.box] + (sp.tagBlock.map { [$0.box] } ?? []) }
             for reg in model.regions where reg.masks != [0] && reg.isAtomic && !notedRegions.contains(reg.index) {
                 guard let maskVal = reg.masks.first, let sample = atomicSamples[maskVal] else { continue }
                 let info = regionTexts[reg.index]
-                if let inside = SetsLayout.placeInsideAtomicRegion(
-                    mask: maskVal, sample: sample, circles: model.circles, activeMask: fullMask,
-                    text: info.longest, tag: info.longestTag, sizes: sizes, avoid: nameBoxes,
-                    occupied: occupied, measurer: &measurer
-                ) {
+                // The whole block first, then the value alone (its tag gets its own leader), each tier in turn.
+                var fit: (block: PlacedBlock, tagBlock: PlacedBlock?)?
+                var valueOnly = false
+                for tier in tiers where fit == nil {
+                    fit = SetsLayout.placeInsideAtomicRegion(
+                        mask: maskVal, sample: sample, circles: model.circles, activeMask: fullMask,
+                        text: info.longest, tag: info.longestTag, sizes: tier.sizes, avoid: nameBoxes,
+                        beside: tier.beside, dense: tier.dense, occupied: occupied, measurer: &measurer
+                    )
+                    if fit == nil, !info.longest.isEmpty, !info.longestTag.isEmpty {
+                        fit = SetsLayout.placeInsideAtomicRegion(
+                            mask: maskVal, sample: sample, circles: model.circles, activeMask: fullMask,
+                            text: info.longest, tag: "", sizes: tier.sizes, avoid: nameBoxes,
+                            beside: tier.beside, dense: tier.dense, occupied: occupied, measurer: &measurer
+                        )
+                        valueOnly = fit != nil
+                    }
+                }
+                if let inside = fit, !valueOnly {
                     occupied.append(inside.block.box)
                     leaderAvoidBoxes.append(inside.block.box)
                     if let tb = inside.tagBlock?.box {
@@ -148,15 +166,11 @@ extension SetsLayout {
                         leaderAvoidBoxes.append(tb)
                     }
                     contentPlacements[reg.index] = ContentPlacement(block: inside.block, tagBlock: inside.tagBlock)
-                } else if !info.longest.isEmpty, let valueOnly = SetsLayout.placeInsideAtomicRegion(
-                    mask: maskVal, sample: sample, circles: model.circles, activeMask: fullMask,
-                    text: info.longest, tag: "", sizes: sizes, avoid: nameBoxes,
-                    occupied: occupied, measurer: &measurer
-                ) {
+                } else if let valueOnlyFit = fit {
                     // The value fits alone: it stays inside, and only the tag goes outside with its own leader.
-                    occupied.append(valueOnly.block.box)
-                    leaderAvoidBoxes.append(valueOnly.block.box)
-                    contentPlacements[reg.index] = ContentPlacement(block: valueOnly.block, tagBlock: nil)
+                    occupied.append(valueOnlyFit.block.box)
+                    leaderAvoidBoxes.append(valueOnlyFit.block.box)
+                    contentPlacements[reg.index] = ContentPlacement(block: valueOnlyFit.block, tagBlock: nil)
                     tagOverflow.append((reg, sample.pole))
                 } else if info.longest.isEmpty {
                     // Only a tag, and it does not fit: it goes outside with its own leader to the region.
