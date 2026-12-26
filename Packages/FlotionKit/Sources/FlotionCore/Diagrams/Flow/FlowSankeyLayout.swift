@@ -12,7 +12,8 @@ enum FlowSankeyLayout {
     static let labelLineHeight = 17.0
     static let labelGap = 8.0
     static let labelBarPad = 5.0
-    static let bandClearPad = 6.0
+    /// Room a column keeps past an inner label, so the next bar is clearly farther than the label's own.
+    static let labelRoomPad = 9.0
     static let edgeNodeGap = 16.0
     static let innerNodeGap = 18.0
     static let dummySlotGap = 10.0
@@ -128,9 +129,10 @@ enum FlowSankeyLayout {
         // clear. If neither side is clear, it stays on its side and may lie over a band.
         var sides = defaultLabelSides(slotGraph: slotGraph, columns: columns, posInCol: posInCol)
         var switched = Array(repeating: false, count: slotGraph.slotCount)
+        var extraAbove = Array(repeating: 0.0, count: slotGraph.slotCount)
         var placed = placeNodes(
             nodeIDs: nodeIDs, graph: graph, slotGraph: slotGraph, columns: columns,
-            posInCol: posInCol, peaks: peaks, labels: labels, sides: sides
+            posInCol: posInCol, peaks: peaks, labels: labels, sides: sides, extraAbove: extraAbove
         )
         let stepValues = states.map { edgeValues(graph: graph, edges: edges, st: $0) }
         let barHeights = nodeBarHeights(graph: graph, stepValues: stepValues, scale: placed.scale)
@@ -143,15 +145,22 @@ enum FlowSankeyLayout {
                 let aboveBlocked = sides[u] == .above
                 let blocked = aboveBlocked ? depths[u].above : depths[u].below
                 let other = aboveBlocked ? depths[u].below : depths[u].above
-                guard blocked > 0, other == 0, !switched[u] else { continue }
-                sides[u] = aboveBlocked ? .below : .above
-                switched[u] = true
+                guard blocked > 0 else { continue }
+                if other == 0 && !switched[u] {
+                    sides[u] = aboveBlocked ? .below : .above
+                    switched[u] = true
+                } else if aboveBlocked {
+                    // Room above the bar moves the bar, and its band ends, down, which lifts the band off the label.
+                    extraAbove[u] += blocked
+                } else {
+                    continue
+                }
                 changed = true
             }
             guard changed else { break }
             placed = placeNodes(
                 nodeIDs: nodeIDs, graph: graph, slotGraph: slotGraph, columns: columns,
-                posInCol: posInCol, peaks: peaks, labels: labels, sides: sides
+                posInCol: posInCol, peaks: peaks, labels: labels, sides: sides, extraAbove: extraAbove
             )
         }
 

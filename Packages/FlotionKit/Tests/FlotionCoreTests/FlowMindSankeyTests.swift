@@ -1090,7 +1090,7 @@ private func assertInnerLabelsBesideOwnBar(_ scene: FlowScene, name: String) thr
             // Bars in the same column are the ones a label could be mistaken for.
             for (v, other) in bars.enumerated() where v != own {
                 guard let other, abs(other.left - ownBar.left) < 0.5 else { continue }
-                #expect(gap(other) > ownGap + 0.5,
+                #expect(gap(other) > ownGap + 3,
                         "\(name) step \(stepIdx): inner label `\(lbl.text)` is as near bar \(v) (\(gap(other)) pt) as its own (\(ownGap) pt)")
             }
             for r in shownBars {

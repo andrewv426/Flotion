@@ -156,7 +156,8 @@ extension FlowSankeyLayout {
         posInCol: [Int],
         peaks: PeakData,
         labels: LabelInfo,
-        sides: [LabelSide]
+        sides: [LabelSide],
+        extraAbove: [Double]
     ) -> (nodes: [NodeLayout], slotY: [Double], slotPeakH: [Double], colXs: [Double], scale: Double) {
         let colPeaks = columns.map { $0.reduce(0.0) { $0 + slotGraph.slotPeak[$1] } }
         let maxColSum = colPeaks.max() ?? 0
@@ -198,8 +199,8 @@ extension FlowSankeyLayout {
             var botRes = list.map { _ in 0.0 }
             if !isOuter {
                 for (i, s) in list.enumerated() where s < slotGraph.realCount {
-                    let reserve = labels.heights[s] + labelBarPad + bandClearPad
-                    topRes[i] = nodes[s].labelSide == .above ? reserve : 0
+                    let reserve = labels.heights[s] + labelBarPad + labelRoomPad
+                    topRes[i] = extraAbove[s] + (nodes[s].labelSide == .above ? reserve : 0)
                     botRes[i] = nodes[s].labelSide == .below ? reserve : 0
                 }
             }
