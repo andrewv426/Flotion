@@ -1,4 +1,6 @@
+import CoreText
 import Foundation
+import Synchronization
 
 /// Ordered strips of cells (arrays, page tables, memory layouts, packet headers, stacks, matrices)
 /// with optional index/address labels, moving pointers, and arrows between cells.
@@ -681,12 +683,31 @@ private enum Cells {
     }
 
     private struct WidthCache {
+        // CoreText font lookup dominates cold layout time; cache the three immutable fonts once.
+        private static let fonts = Mutex<[Int: CTFont]>([:])
         private var cache: [String: Double] = [:]
+
+        private static func font(size: Double, medium: Bool) -> CTFont {
+            let key = Int(size) * 2 + (medium ? 1 : 0)
+            return fonts.withLock { table in
+                if let hit = table[key] { return hit }
+                var f = CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica Neue" as CFString, size, nil)
+                if medium {
+                    let traits = [kCTFontTraitsAttribute: [kCTFontWeightTrait: 0.23]] as CFDictionary
+                    f = CTFontCreateWithFontDescriptor(CTFontDescriptorCreateCopyWithAttributes(CTFontCopyFontDescriptor(f), traits), size, nil)
+                }
+                table[key] = f
+                return f
+            }
+        }
+
         mutating func width(_ text: String, size: Double, medium: Bool) -> Double {
             if text.isEmpty { return 0 }
             let key = "\(medium ? "m" : "r")\(Int(size)):\(text)"
             if let hit = cache[key] { return hit }
-            let w = FlowText.width(text, size: size, medium: medium)
+            let font = Self.font(size: size, medium: medium)
+            let string = NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+            let w = ceil(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil) * 1.03)
             cache[key] = w
             return w
         }
@@ -856,7 +877,7 @@ private enum Cells {
         let by = (positions.minY - margin).rounded(.down)
         let bw = ((positions.maxX + margin) - bx).rounded(.up)
         let bh = ((positions.maxY + margin) - by).rounded(.up)
-        let titleWidth = doc.steps.map { FlowText.width($0.title, size: 12, medium: true) }.max() ?? 0
+        let titleWidth = doc.steps.map { measurer.width($0.title, size: 12, medium: true) }.max() ?? 0
         return FlowScene(
             x: bx, y: by, w: bw, h: bh,
             stepped: !doc.steps.isEmpty,
@@ -924,6 +945,7 @@ private enum Cells {
         var stripMaxTextW = Array(repeating: 0.0, count: model.strips.count)
         var stripMaxIndexW = Array(repeating: 0.0, count: model.strips.count)
 
+        let stepHasFocus = states.map { $0.items.contains { $0.visible && $0.dim } }
         for (si, strip) in model.strips.enumerated() {
             if let idxSpec = strip.indexSpec {
                 for ci in 0..<strip.cells.count {
@@ -933,11 +955,11 @@ private enum Cells {
             for (ci, cell) in strip.cells.enumerated() {
                 let ref = CellRef(stripIndex: si, cellIndex: ci)
                 guard let itemIdx = doc.itemIndex(cell.itemId) else { continue }
-                for state in states {
+                for (stepIdx, state) in states.enumerated() {
                     let st = state.items[itemIdx]
                     if !st.tag.isEmpty { stripHasTag[si] = true }
                     if st.tone != nil { cellEverMarked.insert(ref) }
-                    if st.visible && !st.dim && state.items.contains(where: { $0.visible && $0.dim }) {
+                    if st.visible && !st.dim && stepHasFocus[stepIdx] {
                         cellEverFocused.insert(ref)
                     }
                     let shown = st.label == "_" ? "" : st.label
@@ -2552,19 +2574,25 @@ private enum Cells {
         let labeledIndices = model.arrows.indices.filter { !model.arrows[$0].label.isEmpty }
         guard !labeledIndices.isEmpty else { return result }
 
-        // Build per-arrow segment lists and arrowhead bboxes.
+        // Build per-arrow segment lists, bounding boxes, and arrowhead bboxes.
         var arrowSegs: [[Seg]] = []
+        var arrowBBoxes: [PlacedText] = []
         var arrowHeadBoxes: [PlacedText] = []
         var arrowLengths: [Double] = []
         for pts in polylines {
             var segs: [Seg] = []
             var total = 0.0
+            var minX = Double.infinity, maxX = -Double.infinity
+            var minY = Double.infinity, maxY = -Double.infinity
             for i in 0..<(pts.count - 1) {
                 let s = Seg(x1: pts[i].x, y1: pts[i].y, x2: pts[i + 1].x, y2: pts[i + 1].y)
                 segs.append(s)
                 total += hypot(s.x2 - s.x1, s.y2 - s.y1)
+                minX = min(minX, s.minX); maxX = max(maxX, s.maxX)
+                minY = min(minY, s.minY); maxY = max(maxY, s.maxY)
             }
             arrowSegs.append(segs)
+            arrowBBoxes.append(PlacedText(lx: minX, rx: maxX, ty: minY, by: maxY))
             arrowLengths.append(total)
             if pts.count >= 2 {
                 let q = pts[pts.count - 1], f = pts[pts.count - 2]
@@ -2730,9 +2758,15 @@ private enum Cells {
                             ownDist = min(ownDist, rectSegDist(rect, s))
                         }
                     } else {
-                        for s in sList {
-                            if segHitsRect(s, rect, pad: 0.8) { hitLine = true }
-                            otherDist = min(otherDist, rectSegDist(rect, s))
+                        let bb = arrowBBoxes[aj]
+                        let bbDx = bb.rx < rect.lx ? rect.lx - bb.rx : (bb.lx > rect.rx ? bb.lx - rect.rx : 0)
+                        let bbDy = bb.by < rect.ty ? rect.ty - bb.by : (bb.ty > rect.by ? bb.ty - rect.by : 0)
+                        let bbDist = hypot(bbDx, bbDy)
+                        if bbDist < otherDist || bbDist <= 1.0 {
+                            for s in sList {
+                                if segHitsRect(s, rect, pad: 0.8) { hitLine = true }
+                                otherDist = min(otherDist, rectSegDist(rect, s))
+                            }
                         }
                         if rectsOverlap(rect, arrowHeadBoxes[aj], pad: 1.0) { hitLine = true }
                     }
