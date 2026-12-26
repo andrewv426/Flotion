@@ -156,9 +156,7 @@ extension FlowSankeyLayout {
         posInCol: [Int],
         peaks: PeakData,
         labels: LabelInfo,
-        sides: [LabelSide],
-        extraAbove: [Double],
-        extraBelow: [Double]
+        sides: [LabelSide]
     ) -> (nodes: [NodeLayout], slotY: [Double], slotPeakH: [Double], colXs: [Double], scale: Double) {
         let colPeaks = columns.map { $0.reduce(0.0) { $0 + slotGraph.slotPeak[$1] } }
         let maxColSum = colPeaks.max() ?? 0
@@ -186,7 +184,9 @@ extension FlowSankeyLayout {
                 y: 0,
                 peakH: slotPeakH[u],
                 hasTag: peaks.nodeHasTag[u],
-                labelSide: sides[u]
+                inner: isInner(u, numCols: numCols, slotGraph: slotGraph),
+                labelSide: sides[u],
+                labelHeight: labels.heights[u]
             )
         }
 
@@ -199,13 +199,17 @@ extension FlowSankeyLayout {
             if !isOuter {
                 for (i, s) in list.enumerated() where s < slotGraph.realCount {
                     let reserve = labels.heights[s] + labelBarPad + bandClearPad
-                    topRes[i] = extraAbove[s] + (nodes[s].labelSide == .above ? reserve : 0)
-                    botRes[i] = extraBelow[s] + (nodes[s].labelSide == .below ? reserve : 0)
+                    topRes[i] = nodes[s].labelSide == .above ? reserve : 0
+                    botRes[i] = nodes[s].labelSide == .below ? reserve : 0
                 }
             }
             func gap(_ i: Int) -> Double {
                 let prev = list[i - 1], s = list[i]
-                if isOuter { return edgeNodeGap }
+                // Outer labels follow their bars. A bar can shrink to nothing, which moves its label
+                // up by half its peak, so the gap keeps neighboring labels apart even then.
+                if isOuter {
+                    return max(edgeNodeGap, (labels.heights[prev] + labels.heights[s]) / 2 + 2 - slotPeakH[prev] / 2)
+                }
                 if prev >= slotGraph.realCount && s >= slotGraph.realCount { return dummySlotGap }
                 return innerNodeGap
             }
@@ -328,22 +332,22 @@ extension FlowSankeyLayout {
         }
     }
 
-    /// Deepest overlap of inner label `u`'s box with any band, over all steps.
-    /// Along a band x rises with t and both edges rise or fall with t, so the band's extent
-    /// over a label's x range is bounded by its two end cross-sections. Sampling misses a
-    /// steep band that clips a box corner between two samples, so this checks the ends.
+    /// Deepest overlap of inner label `u`'s box with any band, over all steps. The box is placed
+    /// from each step's own bar height. Along a band x rises with t and both edges rise or fall
+    /// with t, so the band's extent over a label's x range is bounded by its two end
+    /// cross-sections. Sampling misses a steep band that clips a box corner between two samples,
+    /// so this checks the ends.
     static func labelDepth(
         _ u: Int,
         side: LabelSide,
-        offset: Double,
-        labels: LabelInfo,
         node n: NodeLayout,
         reaches: [[LabelReach]],
-        bands: [StepBands]
+        bands: [StepBands],
+        barHeights: [[Double]]
     ) -> Double {
-        let b = innerLabelBox(n, side: side, height: labels.heights[u], offset: offset)
         var depth = 0.0
-        for st in bands {
+        for (s, st) in bands.enumerated() {
+            let b = innerLabelBox(n, side: side, barH: barHeights[s][u])
             for r in reaches[u] {
                 let h = st.thickness[r.seg]
                 guard h > 0 else { continue }
@@ -356,56 +360,19 @@ extension FlowSankeyLayout {
         return depth
     }
 
-    /// How far each inner label must move straight away from its bar to clear every band,
-    /// every bar and every label placed before it. Used only where making room did not clear it.
-    static func labelOffsets(
-        slotGraph: SlotGraph,
-        labels: LabelInfo,
-        placed: (nodes: [NodeLayout], slotY: [Double], slotPeakH: [Double], colXs: [Double], scale: Double),
-        reaches: [[LabelReach]],
-        bands: [StepBands]
-    ) -> [Double] {
-        var offsets = Array(repeating: 0.0, count: slotGraph.slotCount)
-        var boxes: [Box] = []
-        for s in 0..<slotGraph.slotCount where placed.slotPeakH[s] > 0 {
-            let x = placed.colXs[slotGraph.slotCol[s]]
-            boxes.append(Box(x1: x, y1: placed.slotY[s], x2: x + barWidth, y2: placed.slotY[s] + placed.slotPeakH[s]))
-        }
-        for u in 0..<slotGraph.realCount where isInner(u, numCols: slotGraph.numCols, slotGraph: slotGraph) {
-            let n = placed.nodes[u]
-            let lx = n.x + barWidth / 2
-            let w = labels.maxWidths[u]
-            let x1 = lx - w / 2, x2 = lx + w / 2
-            var off = 0.0
-            for _ in 0..<20 {
-                var d = labelDepth(u, side: n.labelSide, offset: off, labels: labels, node: n, reaches: reaches, bands: bands)
-                let b = innerLabelBox(n, side: n.labelSide, height: labels.heights[u], offset: off)
-                for o in boxes where x2 + labelClearPad > o.x1 && x1 - labelClearPad < o.x2 {
-                    d = max(d, min(b.y2 + labelClearPad, o.y2) - max(b.y1 - labelClearPad, o.y1))
-                }
-                guard d > 0.1 else { break }
-                off += d
-            }
-            offsets[u] = off
-            let b = innerLabelBox(n, side: n.labelSide, height: labels.heights[u], offset: off)
-            boxes.append(Box(x1: x1, y1: b.y1, x2: x2, y2: b.y2))
-        }
-        return offsets
-    }
-
-    /// For each inner bar, how far a label above and a label below would have to move to clear
-    /// every band in every step, measured from the current layout. Zero is clear.
+    /// For each inner bar, how far a label above and a label below would overlap bands in some
+    /// step, measured from the current layout. Zero is clear.
     static func innerLabelDepths(
         slotGraph: SlotGraph,
-        labels: LabelInfo,
         nodes: [NodeLayout],
         reaches: [[LabelReach]],
-        bands: [StepBands]
+        bands: [StepBands],
+        barHeights: [[Double]]
     ) -> [(above: Double, below: Double)] {
         var depths = Array(repeating: (above: 0.0, below: 0.0), count: slotGraph.slotCount)
         for u in 0..<slotGraph.realCount where isInner(u, numCols: slotGraph.numCols, slotGraph: slotGraph) {
-            let above = labelDepth(u, side: .above, offset: 0, labels: labels, node: nodes[u], reaches: reaches, bands: bands)
-            let below = labelDepth(u, side: .below, offset: 0, labels: labels, node: nodes[u], reaches: reaches, bands: bands)
+            let above = labelDepth(u, side: .above, node: nodes[u], reaches: reaches, bands: bands, barHeights: barHeights)
+            let below = labelDepth(u, side: .below, node: nodes[u], reaches: reaches, bands: bands, barHeights: barHeights)
             depths[u] = (above > 0.1 ? above : 0, below > 0.1 ? below : 0)
         }
         return depths

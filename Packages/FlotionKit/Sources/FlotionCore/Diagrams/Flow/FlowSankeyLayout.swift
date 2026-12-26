@@ -65,10 +65,11 @@ enum FlowSankeyLayout {
         var y: Double
         var peakH: Double
         var labelX: Double = 0
-        var labelY: Double = 0
         var anchor: String = "start"
         var hasTag: Bool = false
+        var inner: Bool = false
         var labelSide: LabelSide = .above
+        var labelHeight: Double = 0
     }
 
     struct LabelInfo {
@@ -76,14 +77,6 @@ enum FlowSankeyLayout {
         var tagWidths: [Double]
         var maxWidths: [Double]
         var heights: [Double]
-    }
-
-    /// A reserved rectangle for an inner label, used to keep later labels apart.
-    struct Box {
-        var x1: Double
-        var y1: Double
-        var x2: Double
-        var y2: Double
     }
 
     /// Everything the emission pass reads. Positions are fixed across steps.
@@ -130,52 +123,40 @@ enum FlowSankeyLayout {
         let labels = measureLabels(doc: doc, states: states, unitSuffix: unitSuffix, graph: graph, peaks: peaks)
         let (orderedInSegs, orderedOutSegs) = orderBands(slotGraph: slotGraph, posInCol: posInCol)
 
-        // Each inner label sits directly above or below its bar. Where a band crosses the
-        // label on its side, the label switches to the other side if that one is clear;
-        // if both are blocked, the space on this side grows and the column is laid out again.
+        // Each inner label sits directly above or below its bar, a few points away. Where a band
+        // crosses the label on its side, the label switches to the other side if that one is
+        // clear. If neither side is clear, it stays on its side and may lie over a band.
         var sides = defaultLabelSides(slotGraph: slotGraph, columns: columns, posInCol: posInCol)
         var switched = Array(repeating: false, count: slotGraph.slotCount)
-        var extraAbove = Array(repeating: 0.0, count: slotGraph.slotCount)
-        var extraBelow = Array(repeating: 0.0, count: slotGraph.slotCount)
         var placed = placeNodes(
             nodeIDs: nodeIDs, graph: graph, slotGraph: slotGraph, columns: columns,
-            posInCol: posInCol, peaks: peaks, labels: labels, sides: sides,
-            extraAbove: extraAbove, extraBelow: extraBelow
+            posInCol: posInCol, peaks: peaks, labels: labels, sides: sides
         )
         let stepValues = states.map { edgeValues(graph: graph, edges: edges, st: $0) }
+        let barHeights = nodeBarHeights(graph: graph, stepValues: stepValues, scale: placed.scale)
         let reaches = labelReaches(slotGraph: slotGraph, colXs: placed.colXs, labels: labels)
         for _ in 0..<innerLabelPasses {
             let bands = stepBands(slotGraph: slotGraph, placed: placed, stepValues: stepValues, orderedInSegs: orderedInSegs, orderedOutSegs: orderedOutSegs)
-            let depths = innerLabelDepths(slotGraph: slotGraph, labels: labels, nodes: placed.nodes, reaches: reaches, bands: bands)
+            let depths = innerLabelDepths(slotGraph: slotGraph, nodes: placed.nodes, reaches: reaches, bands: bands, barHeights: barHeights)
             var changed = false
             for u in 0..<graph.nodeCount where isInner(u, numCols: slotGraph.numCols, slotGraph: slotGraph) {
                 let aboveBlocked = sides[u] == .above
                 let blocked = aboveBlocked ? depths[u].above : depths[u].below
                 let other = aboveBlocked ? depths[u].below : depths[u].above
-                guard blocked > 0 else { continue }
+                guard blocked > 0, other == 0, !switched[u] else { continue }
+                sides[u] = aboveBlocked ? .below : .above
+                switched[u] = true
                 changed = true
-                if other == 0 && !switched[u] {
-                    sides[u] = aboveBlocked ? .below : .above
-                    switched[u] = true
-                } else if aboveBlocked {
-                    // Space on the far side moves the bar toward the band's other end, which flattens the band.
-                    extraBelow[u] += blocked
-                } else {
-                    extraAbove[u] += blocked
-                }
             }
             guard changed else { break }
             placed = placeNodes(
                 nodeIDs: nodeIDs, graph: graph, slotGraph: slotGraph, columns: columns,
-                posInCol: posInCol, peaks: peaks, labels: labels, sides: sides,
-                extraAbove: extraAbove, extraBelow: extraBelow
+                posInCol: posInCol, peaks: peaks, labels: labels, sides: sides
             )
         }
 
         var nodes = placed.nodes
-        let finalBands = stepBands(slotGraph: slotGraph, placed: placed, stepValues: stepValues, orderedInSegs: orderedInSegs, orderedOutSegs: orderedOutSegs)
-        let offsets = labelOffsets(slotGraph: slotGraph, labels: labels, placed: placed, reaches: reaches, bands: finalBands)
-        placeLabels(slotGraph: slotGraph, columns: columns, labels: labels, offsets: offsets, nodes: &nodes)
+        placeLabels(slotGraph: slotGraph, labels: labels, nodes: &nodes)
         let plan = Plan(
             doc: doc,
             edges: edges,
@@ -373,6 +354,19 @@ enum FlowSankeyLayout {
             let eItem = st.items[edges[ei].itemIndex]
             let vis = eItem.visible && st.items[graph.nodeItemIdx[u]].visible && st.items[graph.nodeItemIdx[v]].visible
             return vis ? max(0, eItem.numbers.first ?? 0) : 0
+        }
+    }
+
+    /// Height of every real node's bar in each step: the larger of its in and out sums.
+    static func nodeBarHeights(graph: Graph, stepValues: [[Double]], scale: Double) -> [[Double]] {
+        stepValues.map { vals in
+            var inSum = Array(repeating: 0.0, count: graph.nodeCount)
+            var outSum = inSum
+            for ei in 0..<graph.edgeCount {
+                inSum[graph.edgeDst[ei]] += vals[ei]
+                outSum[graph.edgeSrc[ei]] += vals[ei]
+            }
+            return (0..<graph.nodeCount).map { max(inSum[$0], outSum[$0]) * scale }
         }
     }
 

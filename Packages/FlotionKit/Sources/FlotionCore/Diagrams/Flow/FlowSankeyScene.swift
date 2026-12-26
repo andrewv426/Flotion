@@ -3,31 +3,28 @@ import Foundation
 extension FlowSankeyLayout {
     // MARK: - Labels pass
 
-    static func placeLabels(
-        slotGraph: SlotGraph, columns: [[Int]], labels: LabelInfo, offsets: [Double], nodes: inout [NodeLayout]
-    ) {
-        let numCols = slotGraph.numCols
-        // Outer columns: left of col 0, right of last col, with vertical collision nudge.
-        for c in [0, numCols - 1].uniqued() {
-            let sideIsLeft = (c == 0)
-            let realList = columns[c].filter { $0 < slotGraph.realCount }
-            var ys = realList.map { nodes[$0].y + nodes[$0].peakH / 2 }
-            let heights = realList.map { labels.heights[$0] + 2 }
-            resolveVerticalOverlap(&ys, heights: heights)
-            for (idx, u) in realList.enumerated() {
-                nodes[u].labelX = sideIsLeft ? nodes[u].x - labelGap : nodes[u].x + barWidth + labelGap
-                nodes[u].labelY = ys[idx] - (nodes[u].hasTag ? tagHeight / 2 : 0)
-                nodes[u].anchor = sideIsLeft ? "end" : "start"
+    /// Horizontal placement of every label. Vertical centers depend on the step, see `labelCenterY`.
+    static func placeLabels(slotGraph: SlotGraph, labels: LabelInfo, nodes: inout [NodeLayout]) {
+        for u in 0..<slotGraph.realCount {
+            let x = nodes[u].x
+            if nodes[u].inner {
+                nodes[u].labelX = x + barWidth / 2
+                nodes[u].anchor = "middle"
+            } else if slotGraph.slotCol[u] == 0 {
+                nodes[u].labelX = x - labelGap
+                nodes[u].anchor = "end"
+            } else {
+                nodes[u].labelX = x + barWidth + labelGap
+                nodes[u].anchor = "start"
             }
         }
-        // Inner columns: centered on the bar, directly above or below it in the space placeNodes reserved.
-        for u in 0..<slotGraph.realCount where isInner(u, numCols: numCols, slotGraph: slotGraph) {
-            let lx = nodes[u].x + barWidth / 2
-            let b = innerLabelBox(nodes[u], side: nodes[u].labelSide, height: labels.heights[u], offset: offsets[u])
-            nodes[u].labelX = lx
-            nodes[u].labelY = b.yCenter
-            nodes[u].anchor = "middle"
-        }
+    }
+
+    /// Vertical center of a label while its bar is `barH` tall in one step. An outer label is
+    /// centered on its bar. An inner label sits `labelBarPad` above or below the bar as drawn.
+    static func labelCenterY(_ n: NodeLayout, barH: Double) -> Double {
+        if n.inner { return innerLabelBox(n, side: n.labelSide, barH: barH).yCenter }
+        return n.y + barH / 2 - n.labelHeight / 2 + labelLineHeight / 2
     }
 
     static func isInner(_ u: Int, numCols: Int, slotGraph: SlotGraph) -> Bool {
@@ -35,15 +32,16 @@ extension FlowSankeyLayout {
         return c > 0 && c < numCols - 1
     }
 
-    /// Box of an inner label, touching its own side of the bar at `labelBarPad`.
+    /// Box of an inner label beside its bar, `labelBarPad` away on its side.
     static func innerLabelBox(
-        _ n: NodeLayout, side: LabelSide, height h: Double, offset: Double = 0
+        _ n: NodeLayout, side: LabelSide, barH: Double
     ) -> (yCenter: Double, y1: Double, y2: Double) {
+        let h = n.labelHeight
         if side == .above {
-            let y2 = n.y - labelBarPad - offset
+            let y2 = n.y - labelBarPad
             return (y2 - h + labelLineHeight / 2, y2 - h, y2)
         }
-        let y1 = n.y + n.peakH + labelBarPad + offset
+        let y1 = n.y + barH + labelBarPad
         return (y1 + labelLineHeight / 2, y1, y1 + h)
     }
 
@@ -228,6 +226,7 @@ extension FlowSankeyLayout {
             let total = max(flow.inSum[u], flow.outSum[u])
             let barH = total * plan.scale
             let barD = rectPath(x: n.x, y: n.y, w: barWidth, h: barH)
+            let labelY = labelCenterY(n, barH: barH)
 
             let touchingBandFocused = hasFocus && (
                 graph.inEdges[u].contains { !st.items[plan.edges[$0].itemIndex].dim }
@@ -253,7 +252,7 @@ extension FlowSankeyLayout {
                 d: "",
                 text: text,
                 x: n.labelX,
-                y: n.labelY,
+                y: labelY,
                 tone: uItem.tone?.rawValue,
                 active: nodeActive
             )
@@ -262,11 +261,11 @@ extension FlowSankeyLayout {
             let x1 = n.anchor == "middle" ? n.labelX - w / 2 : (n.anchor == "end" ? n.labelX - w : n.labelX)
             extent.minX = min(extent.minX, x1, n.x)
             extent.maxX = max(extent.maxX, x1 + w, n.x + barWidth)
-            extent.minY = min(extent.minY, n.labelY - labelLineHeight / 2, n.y)
-            extent.maxY = max(extent.maxY, n.labelY + labelLineHeight / 2, n.y + barH)
+            extent.minY = min(extent.minY, labelY - labelLineHeight / 2, n.y)
+            extent.maxY = max(extent.maxY, labelY + labelLineHeight / 2, n.y + barH)
 
             if let ti = tagMarkIdx[u] {
-                let tagY = n.labelY + tagHeight
+                let tagY = labelY + tagHeight
                 ms[ti] = FlowScene.MarkState(
                     on: uItem.visible && !uItem.tag.isEmpty,
                     dim: dim,
@@ -290,23 +289,6 @@ extension FlowSankeyLayout {
 
     static func nodeLabelText(label: String, val: Double, unitSuffix: String) -> String {
         "\(label) \(FlowSyntax.formatNumber(val))\(unitSuffix)"
-    }
-
-    static func resolveVerticalOverlap(_ ys: inout [Double], heights: [Double]) {
-        guard ys.count >= 2 else { return }
-        for _ in 0..<(ys.count * 2) {
-            var moved = false
-            for i in 0..<(ys.count - 1) {
-                let minGap = (heights[i] + heights[i + 1]) / 2 + 2
-                let overlap = minGap - (ys[i + 1] - ys[i])
-                if overlap > 0.1 {
-                    ys[i] -= overlap / 2
-                    ys[i + 1] += overlap / 2
-                    moved = true
-                }
-            }
-            if !moved { break }
-        }
     }
 
     /// Always emits the same SVG command structure (`M (C H)* C V (C H)* C Z`)
@@ -343,10 +325,3 @@ extension FlowSankeyLayout {
     }
 }
 
-
-private extension Array where Element: Hashable {
-    func uniqued() -> [Element] {
-        var seen = Set<Element>()
-        return filter { seen.insert($0).inserted }
-    }
-}

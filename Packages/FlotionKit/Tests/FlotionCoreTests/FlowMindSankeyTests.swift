@@ -400,6 +400,31 @@ import Testing
         ("grades", grades),
         ("crowded", crowded),
         ("stepped", stepped),
+        ("skip-steps", """
+            flow sankey
+            unit GB
+            Phone -> Cloud = 20
+            Laptop -> Cloud = 30
+            Cloud -> Storage = 50
+            Phone -> Storage = 10
+            step "Week 1": Phone backup starts.
+              set Phone -> Storage = 40
+            step "Week 2": Backup peaks.
+              set Phone -> Storage = 90
+            step "Week 3": Backup stops.
+              set Phone -> Storage = 5
+            """),
+        ("steps-tagged", """
+            flow sankey
+            unit MW
+            Coal -> Plant = 60
+            Gas -> Plant = 40
+            Plant -> Power = 38
+            Plant -> Heat = 62
+            step "Loss": Plant output drops below input.
+              set Plant -> Heat = 30
+              tag Plant: 20 MW loss
+            """),
         ("fanout-and-chain", """
             flow sankey
             a -> b, c = 5
@@ -425,7 +450,12 @@ import Testing
             let scene = try FlowScene(source: source)
             try assertTextClean(scene, name: "sankey/\(name)")
             try assertBandsClearOfBars(scene, name: "sankey/\(name)")
-            try assertInnerLabelsClearOfBandsAndBars(scene, name: "sankey/\(name)")
+            try assertInnerLabelsBesideOwnBar(scene, name: "sankey/\(name)")
+            try assertOuterLabelsCenteredOnBars(scene, name: "sankey/\(name)")
+            // A label may lie over a band when neither side is clear, so only the ordinary examples must be clear.
+            if name != "crowded" {
+                try assertInnerLabelsClearOfBands(scene, name: "sankey/\(name)")
+            }
             try assertBandsLeavingBarDoNotCross(scene, name: "sankey/\(name)")
             let encoded = try JSONEncoder().encode(scene)
             let decoded = try JSONDecoder().decode(FlowScene.self, from: encoded)
@@ -449,7 +479,8 @@ import Testing
             grid -> loss = 13
             """
         try assertBandsClearOfBars(try FlowScene(source: skip), name: "sankey/skip-probe")
-        try assertInnerLabelsClearOfBandsAndBars(try FlowScene(source: skip), name: "sankey/skip-probe")
+        try assertInnerLabelsBesideOwnBar(try FlowScene(source: skip), name: "sankey/skip-probe")
+        try assertInnerLabelsClearOfBands(try FlowScene(source: skip), name: "sankey/skip-probe")
 
         // Deterministic generated DAGs with 1-, 2-, and 3-column skipping bands across multiple steps.
         var rng: UInt64 = 0x5A1C_E100_4242
@@ -514,7 +545,8 @@ import Testing
 
             let scene = try FlowScene(source: lines.joined(separator: "\n"))
             try assertBandsClearOfBars(scene, name: "sankey/gen-\(g)")
-            try assertInnerLabelsClearOfBandsAndBars(scene, name: "sankey/gen-\(g)")
+            try assertInnerLabelsBesideOwnBar(scene, name: "sankey/gen-\(g)")
+            try assertOuterLabelsCenteredOnBars(scene, name: "sankey/gen-\(g)")
             try assertBandsLeavingBarDoNotCross(scene, name: "sankey/gen-\(g)")
             // Also verify identical SVG path command signatures across steps for every band.
             for bi in scene.marks.indices where scene.marks[bi].role == .band {
@@ -696,6 +728,7 @@ import Testing
 // MARK: - Shared visual assertions
 
 private struct TextBox {
+    var mark: Int
     var text: String
     var x: Double
     var y: Double
@@ -703,6 +736,9 @@ private struct TextBox {
     var right: Double
     var top: Double
     var bottom: Double
+    /// The edges of the drawn text, without the slack that `left` and `right` include.
+    var realLeft: Double
+    var realRight: Double
 }
 
 private func textMarks(in scene: FlowScene, step: Int) -> [TextBox] {
@@ -721,10 +757,16 @@ private func textMarks(in scene: FlowScene, step: Int) -> [TextBox] {
         if meta.anchor == "middle" { left = st.x - w / 2 }
         else if meta.anchor == "end" { left = st.x - w }
         else { left = st.x }
+        let adv = FlowText.advance(st.text, size: size, medium: medium)
+        let realLeft: Double
+        if meta.anchor == "middle" { realLeft = st.x - adv / 2 }
+        else if meta.anchor == "end" { realLeft = st.x - adv }
+        else { realLeft = st.x }
         return TextBox(
-            text: st.text, x: st.x, y: st.y,
+            mark: i, text: st.text, x: st.x, y: st.y,
             left: left, right: left + w,
-            top: st.y - h / 2, bottom: st.y + h / 2
+            top: st.y - h / 2, bottom: st.y + h / 2,
+            realLeft: realLeft, realRight: realLeft + adv
         )
     }
 }
@@ -970,7 +1012,7 @@ private func assertBandsLeavingBarDoNotCross(_ scene: FlowScene, name: String) t
     }
 }
 
-private func assertInnerLabelsClearOfBandsAndBars(_ scene: FlowScene, name: String) throws {
+private func assertInnerLabelsClearOfBands(_ scene: FlowScene, name: String) throws {
     let bandIndices = scene.marks.indices.filter { scene.marks[$0].role == .band }
     let barIndices = scene.marks.indices.filter { scene.marks[$0].role == .dot }
     for stepIdx in scene.steps.indices {
@@ -1008,6 +1050,70 @@ private func assertInnerLabelsClearOfBandsAndBars(_ scene: FlowScene, name: Stri
                             "\(name) step \(stepIdx): inner label `\(lbl.text)` overlaps band \(bi) at x=\(x) (label \(lbl.top)...\(lbl.bottom) vs band \(yt)...\(yb))")
                 }
             }
+        }
+    }
+}
+
+/// Label marks follow the bars: the label of node `u` is at `edgeCount + nodeCount + u` and its bar
+/// at `edgeCount + u` (see `FlowSankeyLayout.makeMarks`).
+private func barIndex(ofLabel mark: Int, in scene: FlowScene) -> Int {
+    let edgeCount = scene.marks.filter { $0.role == .band }.count
+    let nodeCount = scene.marks.filter { $0.role == .dot }.count
+    return edgeCount + (mark - edgeCount - nodeCount)
+}
+
+/// Every inner label sits a few points from its own bar, nearer to it than to any other bar,
+/// and overlaps no bar. Checked in every step.
+private func assertInnerLabelsBesideOwnBar(_ scene: FlowScene, name: String) throws {
+    let edgeCount = scene.marks.filter { $0.role == .band }.count
+    let nodeCount = scene.marks.filter { $0.role == .dot }.count
+    for stepIdx in scene.steps.indices {
+        let ms = scene.steps[stepIdx].marks
+        let bars: [RectBox?] = (0..<nodeCount).map { u in parseRect(ms[edgeCount + u].d) }
+        let shownBars = (0..<nodeCount).compactMap { u -> RectBox? in
+            ms[edgeCount + u].on ? bars[u] : nil
+        }
+        for lbl in textMarks(in: scene, step: stepIdx) where scene.marks[lbl.mark].role == .title && scene.marks[lbl.mark].anchor == "middle" {
+            let own = barIndex(ofLabel: lbl.mark, in: scene) - edgeCount
+            guard let ownBar = bars[own] else {
+                Issue.record("\(name) step \(stepIdx): inner label `\(lbl.text)` has no bar path")
+                continue
+            }
+            // Distance from the label's box to a bar, zero when they touch or overlap.
+            func gap(_ r: RectBox) -> Double { max(0, lbl.top - r.bottom, r.top - lbl.bottom) }
+            let ownGap = gap(ownBar)
+            #expect(ownGap <= 7.5, "\(name) step \(stepIdx): inner label `\(lbl.text)` is \(ownGap) pt from its own bar")
+            // Bars in the same column are the ones a label could be mistaken for.
+            for (v, other) in bars.enumerated() where v != own {
+                guard let other, abs(other.left - ownBar.left) < 0.5 else { continue }
+                #expect(gap(other) > ownGap + 0.5,
+                        "\(name) step \(stepIdx): inner label `\(lbl.text)` is as near bar \(v) (\(gap(other)) pt) as its own (\(ownGap) pt)")
+            }
+            for r in shownBars {
+                let ox = min(lbl.right, r.right) - max(lbl.left, r.left)
+                let oy = min(lbl.bottom, r.bottom) - max(lbl.top, r.top)
+                #expect(ox <= 0.1 || oy <= 0.1 || r.bottom <= r.top,
+                        "\(name) step \(stepIdx): inner label `\(lbl.text)` overlaps a bar")
+            }
+        }
+    }
+}
+
+/// An outer label is centered on its bar, with its tag below it, in every step.
+private func assertOuterLabelsCenteredOnBars(_ scene: FlowScene, name: String) throws {
+    let edgeCount = scene.marks.filter { $0.role == .band }.count
+    let nodeCount = scene.marks.filter { $0.role == .dot }.count
+    for stepIdx in scene.steps.indices {
+        let ms = scene.steps[stepIdx].marks
+        let boxes = textMarks(in: scene, step: stepIdx)
+        for lbl in boxes where scene.marks[lbl.mark].role == .title && scene.marks[lbl.mark].anchor != "middle" {
+            let u = lbl.mark - edgeCount - nodeCount
+            guard let bar = parseRect(ms[edgeCount + u].d) else { continue }
+            let tag = boxes.first { scene.marks[$0.mark].role == .note && $0.x == lbl.x && abs($0.y - lbl.y - 15) < 0.5 }
+            let center = tag.map { (lbl.y + $0.y) / 2 } ?? lbl.y
+            let barCenter = (bar.top + bar.bottom) / 2
+            #expect(abs(center - barCenter) <= 0.5,
+                    "\(name) step \(stepIdx): outer label `\(lbl.text)` is \(center - barCenter) pt off its bar's center")
         }
     }
 }
