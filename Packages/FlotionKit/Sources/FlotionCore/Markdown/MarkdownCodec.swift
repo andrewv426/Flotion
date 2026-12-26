@@ -13,7 +13,7 @@ public enum MarkdownCodec {
 
     public static func parse(_ markdown: String) -> [Block] {
         var out: [Block] = []
-        for child in Document(parsing: markdown).children {
+        for child in Document(parsing: markdown, options: .disableSmartOpts).children {
             appendBlock(child, depth: 0, into: &out)
         }
         return out

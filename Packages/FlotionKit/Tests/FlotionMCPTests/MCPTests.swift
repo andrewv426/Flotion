@@ -96,6 +96,17 @@ private func object(_ json: String) throws -> [String: Any] {
         #expect(changes.allSatisfy { $0.actor == "mcp" })
     }
 
+    @Test func appendedTextIsStoredAndReadBackAsSent() throws {
+        let page = try ws.createPage(title: "CLI notes")
+        let sent = #"Pass --flag, not a---b... it's "quoted" and 'single'"#
+        let markdown = "## \(sent)\n\n\(sent)\n\n- **\(sent)**"
+        #expect(tools.call("append_blocks", ["page_id": .string(page.id), "markdown": .string(markdown)]).isError == false)
+        #expect(try ws.blocks(pageID: page.id).map(\.plainText) == [sent, sent, sent])
+
+        let read = text(tools.call("get_page", ["page_id": .string(page.id), "include_block_ids": false]))
+        #expect(read.hasSuffix(markdown), "get_page returned:\n\(read)")
+    }
+
     @Test func errorsComeBackAsToolErrorsNotCrashes() {
         let missingArg = tools.call("get_page", [:])
         #expect(missingArg.isError == true)
