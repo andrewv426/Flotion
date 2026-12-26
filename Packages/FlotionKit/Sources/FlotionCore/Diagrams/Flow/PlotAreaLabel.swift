@@ -260,7 +260,7 @@ extension Plot2D {
                 // No leader from this spot can be shorter than its distance to the region.
                 if (dx * dx + dy * dy).squareRoot() < bestLen, labelClear(r, obs, insidePlot: true) {
                     for t in targets {
-                        let e = nearestPoint(t, on: r)
+                        let e = leaderEnd(from: t, to: r)
                         let len = ((e.x - t.x) * (e.x - t.x) + (e.y - t.y) * (e.y - t.y)).squareRoot()
                         guard len < bestLen, leaderOK(from: t, to: e, region: region, obs: obs, strict: true) else { continue }
                         // Checked only for a spot that would win, since it is the costly test.
@@ -295,7 +295,7 @@ extension Plot2D {
         var ry = max(obs.plot.top, min(obs.plot.bottom - a.height, target.y - a.height / 2))
         while ry <= obs.plot.bottom + 80 {
             let r = PlotAxes.Rect(x: rx, y: ry, w: a.width, h: a.height)
-            let e = (r.left, max(r.top, min(r.bottom, target.y)))
+            let e = leaderEnd(from: target, to: r)
             if labelClear(r, obs, insidePlot: false) && leaderOK(from: target, to: e, region: region, obs: obs, strict: false) {
                 return AreaPlacement(rect: r, anchor: target, end: e)
             }
@@ -360,6 +360,14 @@ extension Plot2D {
 
     private static func nearestPoint(_ p: Point, on r: PlotAxes.Rect) -> Point {
         (max(r.left, min(r.right, p.x)), max(r.top, min(r.bottom, p.y)))
+    }
+
+    /// Where a leader meets its label. From the side it meets the middle height, 3 pt short of the edge,
+    /// so it does not look like an underline. From above or below it meets the nearest point of the edge.
+    static func leaderEnd(from t: Point, to r: PlotAxes.Rect) -> Point {
+        if t.x < r.left { return (r.left - 3, r.top + r.h / 2) }
+        if t.x > r.right { return (r.right + 3, r.top + r.h / 2) }
+        return nearestPoint(t, on: r)
     }
 
     private static func pointSegmentDistance(_ p: Point, _ a: Point, _ b: Point) -> Double {

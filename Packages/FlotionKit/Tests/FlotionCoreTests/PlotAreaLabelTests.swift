@@ -146,3 +146,21 @@ import Testing
         )
     }
 }
+
+@Suite struct PlotLeaderEndTests {
+    private let label = PlotAxes.Rect(x: 100, y: 50, w: 40, h: 16)
+
+    @Test func sideLeaderMeetsTheMiddleHeightWithAGap() {
+        let left = Plot2D.leaderEnd(from: (60, 70), to: label)
+        #expect(left.x == 97)
+        #expect(left.y == 58)
+        let right = Plot2D.leaderEnd(from: (200, 40), to: label)
+        #expect(right.x == 143)
+        #expect(right.y == 58)
+    }
+
+    @Test func leaderFromBelowMeetsTheBottomEdge() {
+        let below = Plot2D.leaderEnd(from: (120, 90), to: label)
+        #expect(below == (120, 66))
+    }
+}
