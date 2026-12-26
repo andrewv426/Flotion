@@ -172,6 +172,10 @@ public struct FlowLayout: Sendable, Equatable {
                 h = headerH + Double(node.rows.count) * M.tableRow + M.tableBottomPad
                 return Node(x: 0, y: 0, w: even(w), h: even(h), tagged: tagged, tableHeaderH: headerH, tableRowH: M.tableRow)
             }
+            // In a downward flow the third arrow to itself nests outside the first one, so the side needs room for both.
+            if !H, [.box, .pill, .database].contains(node.shape), diagram.edges.filter({ $0.from == node.id && $0.to == node.id }).count > 2 {
+                h = max(h, 60)
+            }
             return Node(x: 0, y: 0, w: even(w), h: even(h), tagged: tagged)
         }
 

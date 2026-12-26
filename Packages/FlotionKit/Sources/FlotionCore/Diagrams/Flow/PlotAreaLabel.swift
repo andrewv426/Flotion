@@ -3,6 +3,11 @@ import Foundation
 extension Plot2D {
     typealias Point = (x: Double, y: Double)
 
+    /// The dot that marks where a leader ends inside its area.
+    static let leaderDotRadius = 2.0
+    /// Shorter than this, a leader reads as a stray tick rather than a line.
+    static let minLeader = 18.0
+
     /// Where an area label sits. `end` is nil when the label sits on its area.
     struct AreaPlacement {
         var rect: PlotAxes.Rect
@@ -336,7 +341,7 @@ extension Plot2D {
     private static func leaderOK(from p: Point, to q: Point, region: AreaRegion, obs: AreaObstacles, strict: Bool) -> Bool {
         let dx = q.x - p.x, dy = q.y - p.y
         let len = (dx * dx + dy * dy).squareRoot()
-        guard len >= 6 else { return false }
+        guard len >= minLeader else { return false }
         if strict && abs(dx) < 0.4 * abs(dy) { return false }
         let minX = min(p.x, q.x) - 1, maxX = max(p.x, q.x) + 1
         let minY = min(p.y, q.y) - 1, maxY = max(p.y, q.y) + 1

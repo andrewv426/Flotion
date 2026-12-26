@@ -70,11 +70,13 @@ import Testing
             var bandEdges: [TestSegment] = []
             var leaders: [TestSegment] = []
             var curves: [TestSegment] = []
+            var dots: [(cx: Double, cy: Double, r: Double)] = []
             for (m, state) in step.marks.enumerated() where state.on && !state.d.isEmpty {
                 let segs = parsePathGeometry(state.d).segments
                 switch scene.marks[m].role {
                 case .band: bandEdges += segs
                 case .leader: leaders += segs
+                case .dot: dots += parsePathGeometry(state.d).circles.map { ($0.cx, $0.cy, $0.r) }
                 case .line: curves += segs.filter { !isAxisAligned($0) }
                 default: break
                 }
@@ -88,6 +90,8 @@ import Testing
             for leader in leaders {
                 let dx = leader.x1 - leader.x0, dy = leader.y1 - leader.y0
                 let len = (dx * dx + dy * dy).squareRoot()
+                #expect(len >= Plot2D.minLeader - 0.5, "a \(len) pt leader reads as a stray tick")
+                #expect(dots.contains { abs($0.cx - leader.x0) < 0.2 && abs($0.cy - leader.y0) < 0.2 }, "a leader ends in a dot on its area")
                 #expect(len <= Plot2D.plotH / 3 + 0.5, "leader is \(len) pt long in `\(source.prefix(40))`")
                 #expect(abs(dx) >= 0.35 * abs(dy), "leader is nearly vertical: dx \(dx), dy \(dy)")
                 #expect(insideArea(leader.x0, leader.y0, bandEdges), "leader does not start inside the area")

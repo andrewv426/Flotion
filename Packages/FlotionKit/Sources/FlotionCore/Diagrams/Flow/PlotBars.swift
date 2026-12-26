@@ -218,7 +218,7 @@ private enum PlotBars {
 
         var marks: [FlowScene.Mark] = []
         var staticStates: [FlowScene.MarkState] = []
-        var minX = 0.0, maxX = plotRect.right + 16, minY = 0.0, maxY = plotRect.bottom + 26
+        var minX = 0.0, maxX = plotRect.right + 16, minY = plotRect.top - 8, maxY = plotRect.bottom + 26
 
         // Horizontal gridlines.
         for tv in scale.ticks {
@@ -261,7 +261,7 @@ private enum PlotBars {
                 seriesLabelSlots.insert(labelIdx, at: 0)
                 cursorX -= 14
                 let swatchIdx = marks.count
-                marks.append(.init(role: .area, layer: .front))
+                marks.append(.init(role: .bar, layer: .front))
                 seriesSwatchSlots.insert(swatchIdx, at: 0)
                 cursorX -= 14
             }
@@ -270,13 +270,13 @@ private enum PlotBars {
         }
 
         // Dynamic slots:
-        //   bars (.area, .back)
+        //   bars (.bar, .back)
         //   value labels (.value, .front)
         //   category labels (.title, .front)
         //   optional tags (.note, .front)
         let barCount = nGroups * nSeries
         let barStart = marks.count
-        for _ in 0..<barCount { marks.append(.init(role: .area, layer: .back)) }
+        for _ in 0..<barCount { marks.append(.init(role: .bar, layer: .back)) }
         let valStart = marks.count
         for _ in 0..<barCount { marks.append(.init(role: .value, layer: .front, anchor: "middle", halo: true)) }
         let catStart = marks.count
@@ -431,7 +431,7 @@ private enum PlotBars {
 
         var marks: [FlowScene.Mark] = []
         var staticStates: [FlowScene.MarkState] = []
-        var minX = 0.0, maxX = plotRect.right + 48, minY = 0.0, maxY = plotRect.bottom + 28
+        var minX = 0.0, maxX = plotRect.right + 48, minY = plotRect.top, maxY = plotRect.bottom + 28
 
         // Vertical gridlines.
         for tv in scale.ticks {
@@ -474,7 +474,7 @@ private enum PlotBars {
                 marks.append(.init(role: .note, layer: .front, x: cursorX, y: keyY, anchor: "start"))
                 cursorX -= 14
                 seriesSwatchSlots.insert(marks.count, at: 0)
-                marks.append(.init(role: .area, layer: .front))
+                marks.append(.init(role: .bar, layer: .front))
                 cursorX -= 14
             }
             minX = min(minX, cursorX)
@@ -482,7 +482,7 @@ private enum PlotBars {
         }
 
         let barCount = nGroups * nSeries
-        for _ in 0..<barCount { marks.append(.init(role: .area, layer: .back)) }
+        for _ in 0..<barCount { marks.append(.init(role: .bar, layer: .back)) }
         for _ in 0..<barCount { marks.append(.init(role: .value, layer: .front, anchor: "start", halo: true)) }
         for _ in 0..<nGroups { marks.append(.init(role: .title, layer: .front, anchor: "end")) }
         for _ in 0..<doc.items.count { marks.append(.init(role: .note, layer: .front, anchor: "end")) }

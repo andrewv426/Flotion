@@ -58,6 +58,7 @@ private enum FlowMind {
     static let rootGap = 32.0
     static let levelGap = 28.0
     static let siblingGap = 12.0
+    static let rootPad = 16.0
     static let margin = 16.0
 
     struct Edge {
@@ -462,7 +463,7 @@ private enum FlowMind {
             let tw = textWidths[id] ?? 0
             let th = Double(lc) * lh + (tagged ? tagHeight : 0)
             // The root's lines leave the pill's outline, so the pill keeps `lineGap` beside its widest line.
-            let pillW = depth == 0 ? max(72, (advanceWidths[id] ?? 0) + 2 * lineGap) : 0
+            let pillW = depth == 0 ? max(72, (advanceWidths[id] ?? 0) + 2 * rootPad) : 0
             let pillH = depth == 0 ? max(32, th + 14) : 0
             boxes[id] = NodeBox(
                 id: id,
@@ -509,6 +510,17 @@ private enum FlowMind {
         for b in rightBranches { _ = computeSubtreeHeight(b) }
         for b in leftBranches { _ = computeSubtreeHeight(b) }
 
+        func totalHeight(_ ids: [String]) -> Double {
+            ids.reduce(0.0) { $0 + (boxes[$1]?.subtreeH ?? 0) } + siblingGap * Double(max(0, ids.count - 1))
+        }
+        /// The gap before a column of children: wider when one sits far above or below, so its line bends gently.
+        func columnGap(_ base: Double, _ kids: [String]) -> Double {
+            let half = totalHeight(kids) / 2
+            let reach = max(half - (kids.first.flatMap { boxes[$0]?.subtreeH } ?? 0) / 2,
+                            half - (kids.last.flatMap { boxes[$0]?.subtreeH } ?? 0) / 2)
+            return base + min(28, max(0, reach - 36) * 0.4)
+        }
+
         func placeSubtree(_ id: String, side: Int, parentExitX: Double, topY: Double, gap: Double) {
             guard var box = boxes[id] else { return }
             let s = Double(side)
@@ -519,13 +531,12 @@ private enum FlowMind {
 
             let kids = childrenOf[id] ?? []
             guard !kids.isEmpty else { return }
-            let kidsTotal = kids.reduce(0.0) { $0 + (boxes[$1]?.subtreeH ?? 0) }
-                + siblingGap * Double(max(0, kids.count - 1))
-            var cursorY = box.y - kidsTotal / 2
+            var cursorY = box.y - totalHeight(kids) / 2
+            let gap = columnGap(levelGap, kids)
             let childExitX = box.outerX + s * textPad
             for c in kids {
                 let ch = boxes[c]?.subtreeH ?? 0
-                placeSubtree(c, side: side, parentExitX: childExitX, topY: cursorY, gap: levelGap)
+                placeSubtree(c, side: side, parentExitX: childExitX, topY: cursorY, gap: gap)
                 cursorY += ch + siblingGap
             }
         }
@@ -533,21 +544,18 @@ private enum FlowMind {
         let rootPillW = boxes[root]?.pillW ?? 72
         let rootPillH = boxes[root]?.pillH ?? 32
 
-        let rightTotal = rightBranches.reduce(0.0) { $0 + (boxes[$1]?.subtreeH ?? 0) }
-            + siblingGap * Double(max(0, rightBranches.count - 1))
-        var ry = -rightTotal / 2
+        let rightGap = columnGap(rootGap, rightBranches), leftGap = columnGap(rootGap, leftBranches)
+        var ry = -totalHeight(rightBranches) / 2
         for b in rightBranches {
             let bh = boxes[b]?.subtreeH ?? 0
-            placeSubtree(b, side: 1, parentExitX: rootPillW / 2, topY: ry, gap: rootGap)
+            placeSubtree(b, side: 1, parentExitX: rootPillW / 2, topY: ry, gap: rightGap)
             ry += bh + siblingGap
         }
 
-        let leftTotal = leftBranches.reduce(0.0) { $0 + (boxes[$1]?.subtreeH ?? 0) }
-            + siblingGap * Double(max(0, leftBranches.count - 1))
-        var ly = -leftTotal / 2
+        var ly = -totalHeight(leftBranches) / 2
         for b in leftBranches {
             let bh = boxes[b]?.subtreeH ?? 0
-            placeSubtree(b, side: -1, parentExitX: -rootPillW / 2, topY: ly, gap: rootGap)
+            placeSubtree(b, side: -1, parentExitX: -rootPillW / 2, topY: ly, gap: leftGap)
             ly += bh + siblingGap
         }
 

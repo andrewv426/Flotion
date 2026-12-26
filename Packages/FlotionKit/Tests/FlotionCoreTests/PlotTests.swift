@@ -682,7 +682,7 @@ private func assertQuadrantQuarters(_ source: String, label: String) throws {
 
     @Test func barPathsKeepFourVerticesForAnimation() throws {
         let scene = try FlowScene(source: Self.steppedBars)
-        let barIdx = try #require(scene.marks.indices.first { scene.marks[$0].role == .area })
+        let barIdx = try #require(scene.marks.indices.first { scene.marks[$0].role == .bar })
         for step in scene.steps {
             let d = step.marks[barIdx].d
             #expect(d.filter({ $0 == "L" }).count == 3 && d.hasSuffix("Z"))
@@ -757,6 +757,41 @@ private func assertQuadrantQuarters(_ source: String, label: String) throws {
     func reportsRadarErrors(source: String, line: Int, expected: String) {
         let issues = FlowForms.validate(source)
         #expect(issues.contains { $0.line == line && $0.message.contains(expected) }, "\(issues)")
+    }
+}
+
+@Suite struct PlotReadabilityTests {
+    /// A number a series would cross is left out, so the scale reads as one straight line and nothing runs through it.
+    @Test(arguments: [3, 5, 8])
+    func radarNumbersSitOnOneLineClearOfEverySeries(axes: Int) throws {
+        let names = (0..<axes).map { "x\($0)" }.joined(separator: ", ")
+        let row = { (k: Int) in (0..<axes).map { "\(1 + ($0 * k + k) % 5)" }.joined(separator: ", ") }
+        let scene = try FlowScene(source: "plot radar 0..5\naxes \(names)\na: A = \(row(1))\nb: B = \(row(2))\nstep \"One\"\nstep \"Two\"\n  set a = \(row(3))")
+        let ticks = scene.marks.indices.filter { scene.marks[$0].role == .tick }
+        let spots = ticks.map { (x: scene.steps[0].marks[$0].x, y: scene.steps[0].marks[$0].y) }
+        let outer = try #require(ticks.first)
+        #expect(scene.steps[0].marks[outer].text == "5", "the outermost number is always there")
+        if let first = spots.first, let last = spots.last, spots.count > 2 {
+            for p in spots {
+                let off = (last.x - first.x) * (p.y - first.y) - (last.y - first.y) * (p.x - first.x)
+                #expect(abs(off) < 1, "\(p) is off the line of numbers")
+            }
+        }
+    }
+
+    @Test func barsAreOpaqueSoGridLinesDoNotCrossThem() throws {
+        for source in ["plot bars\na = 3\nb = 8", "plot bars\naxes Read, Write\na: Disk = 8, 12\nb: SSD = 1, 2"] {
+            let scene = try FlowScene(source: source)
+            #expect(scene.marks.contains { $0.role == .bar && $0.layer == .back })
+            #expect(!scene.marks.contains { $0.role == .area })
+        }
+    }
+
+    @Test(arguments: ["plot bars\na = 3\nb = 8", "plot bars\na = 14\nb = -6", "plot\nx: t = 0..5\ncurve f: F = x"])
+    func aChartWithNothingAboveItHasNoBlankStripThere(source: String) throws {
+        let scene = try FlowScene(source: source)
+        let top = scene.steps[0].marks.filter { !$0.text.isEmpty }.map { $0.y - 7 }.min() ?? 0
+        #expect(top - scene.y <= 24, "\(top - scene.y) pt above the first text")
     }
 }
 

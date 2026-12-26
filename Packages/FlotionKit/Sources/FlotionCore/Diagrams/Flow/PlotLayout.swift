@@ -131,7 +131,7 @@ extension Plot2D {
         }
 
         var marks: [FlowScene.Mark] = []
-        var bounds = Bounds(minX: 0.0, maxX: plotRect.right + 16, minY: 0.0, maxY: plotRect.bottom + 26)
+        var bounds = Bounds(minX: 0.0, maxX: plotRect.right + 16, minY: plotRect.top - 8, maxY: plotRect.bottom + 26)
         let staticPass = buildAxesAndGrid(
             model: model, xScale: xScale, yScale: yScale,
             plotRect: plotRect, mapX: mapX, mapY: mapY,
@@ -325,6 +325,7 @@ extension Plot2D {
         for (i, item) in items.enumerated() where kinds[item.id] == .area {
             slots.areaLeaderSlot[i] = marks.count
             marks.append(.init(role: .leader, layer: .front))
+            marks.append(.init(role: .dot, layer: .front))
         }
         for i in items.indices {
             slots.labelSlot[i] = marks.count
@@ -756,6 +757,11 @@ extension Plot2D {
                 dyn[lSlot - slots.primaryStart] = .init(
                     on: true, dim: a.dim,
                     d: "M\(FlowScene.n(placed.anchor.x)),\(FlowScene.n(placed.anchor.y))L\(FlowScene.n(end.x)),\(FlowScene.n(end.y))",
+                    tone: a.tone, active: a.active
+                )
+                dyn[lSlot + 1 - slots.primaryStart] = .init(
+                    on: true, dim: a.dim,
+                    d: PlotAxes.circlePath(cx: placed.anchor.x, cy: placed.anchor.y, r: leaderDotRadius),
                     tone: a.tone, active: a.active
                 )
             }

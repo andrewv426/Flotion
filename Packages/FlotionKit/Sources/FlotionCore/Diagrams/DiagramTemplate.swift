@@ -287,7 +287,7 @@ public enum DiagramTemplate {
           stroke: var(--fl-bg);
         }
         .m-band path { fill: var(--area, var(--fl-n2)); stroke: none; }
-        /* Lanes bars are opaque tints of the band tones, so grid and `at` lines behind a bar do not show through it. */
+        /* Bars are opaque tints of the band tones, so grid and `at` lines behind a bar do not show through it. */
         .m-bar[data-tone="accent"] { --bar-ink: var(--fl-accent); --bar-pct: 18%; }
         .m-bar[data-tone="good"] { --bar-ink: var(--fl-good); --bar-pct: 18%; }
         .m-bar[data-tone="warn"] { --bar-ink: var(--fl-warn); --bar-pct: 18%; }
