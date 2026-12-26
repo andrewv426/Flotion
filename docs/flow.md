@@ -129,6 +129,7 @@ mark media: accent
 - Items are sorted biggest first with stable order and topology across steps so `set x = 9` resizes smoothly without jumping.
 - Marking a group colors its entire block including the title bar.
 - Values print with the optional `unit` under the name. Items too small for their label or value move to a compact list below so no information is lost.
+- A block too small for a name shows its number, the item's place in the source (1 is the first item), and the list entry starts with the same number. A block too small for its number shows it just to its right.
 - Limits: 1 to 40 items, none negative, sum above zero. No nested groups.
 
 ## Forms registry
