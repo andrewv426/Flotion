@@ -111,10 +111,10 @@ import Testing
 }
 
 /// Minimal SVG path geometry extractor used only by layout readability checks.
-private struct TestSegment { var x0, y0, x1, y1: Double }
-private struct TestCircle { var cx, cy, r: Double }
+struct TestSegment { var x0, y0, x1, y1: Double }
+struct TestCircle { var cx, cy, r: Double }
 
-private func parsePathGeometry(_ d: String) -> (segments: [TestSegment], circles: [TestCircle]) {
+func parsePathGeometry(_ d: String) -> (segments: [TestSegment], circles: [TestCircle]) {
     let chars = Array(d)
     var i = 0
     var tokens: [String] = []
@@ -205,7 +205,7 @@ private func parsePathGeometry(_ d: String) -> (segments: [TestSegment], circles
 /// - no two visible texts overlap
 /// - no visible text collides with leaders, lines/curves/rules, dots, or (unless haloed) grid lines
 /// - no leader crosses text, another leader, or another dot
-private func assertReadableLayout(
+func assertReadableLayout(
     _ source: String,
     label: String,
     checkGridForTicks: Bool = true,

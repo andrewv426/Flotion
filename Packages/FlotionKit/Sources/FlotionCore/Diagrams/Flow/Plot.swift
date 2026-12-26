@@ -112,6 +112,8 @@ enum Plot2D {
         let seriesIdx: Int
         let text: String
         let tag: String
+        /// Item indices of the curves that bound the area.
+        let boundary: [Int]
         let dim: Bool
         let tone: String?
         let active: Bool

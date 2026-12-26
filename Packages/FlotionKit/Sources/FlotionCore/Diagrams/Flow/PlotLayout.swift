@@ -2,6 +2,8 @@ import Foundation
 
 extension Plot2D {
     typealias Segment = (x0: Double, y0: Double, x1: Double, y1: Double)
+    /// A curve or line segment with the index of the item that draws it; rules use -1.
+    typealias OwnedSegment = (owner: Int, x0: Double, y0: Double, x1: Double, y1: Double)
     typealias DotObstacle = (x: Double, y: Double, r: Double)
 
     struct Bounds {
@@ -144,6 +146,7 @@ extension Plot2D {
         }
 
         var stepMarkLists: [[FlowScene.MarkState]] = []
+        var prevAreaPlacements: [Int: AreaPlacement] = [:]
         stepMarkLists.reserveCapacity(allStates.count)
 
         for stepState in allStates {
@@ -173,7 +176,8 @@ extension Plot2D {
             placeAreaLabels(
                 areaLabels, plotRect: plotRect, mapX: mapX, mapY: mapY,
                 strokeSegs: seriesPass.obstacleSegs, gridSegs: staticPass.gridSegs, dots: seriesPass.obstacleDots,
-                slots: slots, marks: &marks, dyn: &dyn, placedRects: &placedRects, bounds: &bounds
+                slots: slots, marks: &marks, dyn: &dyn, placedRects: &placedRects, bounds: &bounds,
+                previous: &prevAreaPlacements
             )
 
             stepMarkLists.append(staticPass.states + dyn)
@@ -389,8 +393,9 @@ extension Plot2D {
             let labelW = FlowText.width(rs.label, size: 14, medium: true)
             let tagW = rs.tag.isEmpty ? 0 : FlowText.width(rs.tag, size: 12, medium: false)
             let h = rs.tag.isEmpty ? 16.0 : 30.0
+            let boundary = [firstID, secondID].compactMap { $0 }.compactMap { id in model.doc.items.firstIndex { $0.id == id } }
             areaLabels.append(AreaCandidate(
-                seriesIdx: i, text: rs.label, tag: rs.tag,
+                seriesIdx: i, text: rs.label, tag: rs.tag, boundary: boundary,
                 dim: rs.dim, tone: rs.tone?.rawValue, active: rs.active,
                 height: h, width: max(labelW, tagW),
                 upperPts: upperPts, lowerPts: lowerPts,
@@ -412,11 +417,11 @@ extension Plot2D {
         mapY: (Double) -> Double,
         slots: DynamicSlots,
         dyn: inout [FlowScene.MarkState]
-    ) -> (rightLabels: [CandidateLabel], ruleLabels: [CandidateLabel], obstacleSegs: [Segment], obstacleDots: [DotObstacle]) {
+    ) -> (rightLabels: [CandidateLabel], ruleLabels: [CandidateLabel], obstacleSegs: [OwnedSegment], obstacleDots: [DotObstacle]) {
         let doc = model.doc
         var rightLabels: [CandidateLabel] = []
         var ruleLabels: [CandidateLabel] = []
-        var obstacleSegs: [Segment] = []
+        var obstacleSegs: [OwnedSegment] = []
         var obstacleDots: [DotObstacle] = []
 
         func setDyn(_ slot: Int, _ st: FlowScene.MarkState) { dyn[slot - slots.primaryStart] = st }
@@ -448,7 +453,7 @@ extension Plot2D {
                 }
                 let runs = splitCurveRuns(raw, xScale: xScale, yScale: yScale, mapX: mapX, mapY: mapY, clipRect: plotRect)
                 for run in runs {
-                    for k in 1..<run.count { obstacleSegs.append((run[k - 1].x, run[k - 1].y, run[k].x, run[k].y)) }
+                    for k in 1..<run.count { obstacleSegs.append((i, run[k - 1].x, run[k - 1].y, run[k].x, run[k].y)) }
                 }
                 let d = PlotAxes.polylinePath(runs)
                 guard !d.isEmpty else { continue }
@@ -463,7 +468,7 @@ extension Plot2D {
                     let mapped = pts.map { (mapX($0.x), mapY($0.y)) }
                     let runs = PlotAxes.clipPolyline(mapped, to: plotRect)
                     for run in runs {
-                        for k in 1..<run.count { obstacleSegs.append((run[k - 1].x, run[k - 1].y, run[k].x, run[k].y)) }
+                        for k in 1..<run.count { obstacleSegs.append((i, run[k - 1].x, run[k - 1].y, run[k].x, run[k].y)) }
                     }
                     let d = PlotAxes.polylinePath(runs)
                     guard !d.isEmpty else { continue }
@@ -489,7 +494,7 @@ extension Plot2D {
                     }
 
                 case .stairs:
-                    let stairs = stairPaths(pts, mapX: mapX, mapY: mapY, plotRect: plotRect,
+                    let stairs = stairPaths(pts, owner: i, mapX: mapX, mapY: mapY, plotRect: plotRect,
                                             obstacleSegs: &obstacleSegs, obstacleDots: &obstacleDots)
                     let d = PlotAxes.polylinePath(stairs.lineRuns)
                     setDyn(slot, .init(on: !d.isEmpty, dim: rs.dim, d: d, tone: tone, active: strokeActive))
@@ -510,7 +515,7 @@ extension Plot2D {
 
             case .rule(let axis, let value):
                 guard let rule = ruleGeometry(axis: axis, value: value, plotRect: plotRect, mapX: mapX, mapY: mapY) else { continue }
-                obstacleSegs.append(rule.seg)
+                obstacleSegs.append((-1, rule.seg.x0, rule.seg.y0, rule.seg.x1, rule.seg.y1))
                 setDyn(slot, .init(on: true, dim: rs.dim, d: rule.d, tone: tone, active: false))
                 let label = makeLabel(index: i, rs: rs, idealX: rule.lx, idealY: rule.ly, isRightEdge: rule.isRight)
                 if rule.isRight { rightLabels.append(label) } else { ruleLabels.append(label) }
@@ -525,10 +530,11 @@ extension Plot2D {
     /// Stair steps as horizontal runs. Small series get a dot at each point and an open dot where a step jumps.
     private static func stairPaths(
         _ pts: [(x: Double, y: Double)],
+        owner: Int,
         mapX: (Double) -> Double,
         mapY: (Double) -> Double,
         plotRect: PlotAxes.Rect,
-        obstacleSegs: inout [Segment],
+        obstacleSegs: inout [OwnedSegment],
         obstacleDots: inout [DotObstacle]
     ) -> (lineRuns: [[(x: Double, y: Double)]], closedD: String, openD: String, last: (x: Double, y: Double)?) {
         let sorted = normalizeStairs(pts)
@@ -553,7 +559,7 @@ extension Plot2D {
                         let clipped = PlotAxes.clipPolyline([(px, py), (segEnd, py)], to: plotRect)
                         lineRuns.append(contentsOf: clipped)
                         for run in clipped {
-                            for m in 1..<run.count { obstacleSegs.append((run[m - 1].x, run[m - 1].y, run[m].x, run[m].y)) }
+                            for m in 1..<run.count { obstacleSegs.append((owner, run[m - 1].x, run[m - 1].y, run[m].x, run[m].y)) }
                         }
                     }
                     // Draw an open dot only where the step jumps; flat continuations keep one normal closed dot.
@@ -571,7 +577,7 @@ extension Plot2D {
             }
             lineRuns = PlotAxes.clipPolyline(stepPoly, to: plotRect)
             for run in lineRuns {
-                for m in 1..<run.count { obstacleSegs.append((run[m - 1].x, run[m - 1].y, run[m].x, run[m].y)) }
+                for m in 1..<run.count { obstacleSegs.append((owner, run[m - 1].x, run[m - 1].y, run[m].x, run[m].y)) }
             }
         }
         return (lineRuns, closedD, openD, sorted.last)
@@ -680,24 +686,23 @@ extension Plot2D {
         plotRect: PlotAxes.Rect,
         mapX: (Double) -> Double,
         mapY: (Double) -> Double,
-        strokeSegs: [Segment],
+        strokeSegs: [OwnedSegment],
         gridSegs: [Segment],
         dots: [DotObstacle],
         slots: DynamicSlots,
         marks: inout [FlowScene.Mark],
         dyn: inout [FlowScene.MarkState],
         placedRects: inout [PlotAxes.Rect],
-        bounds: inout Bounds
+        bounds: inout Bounds,
+        previous: inout [Int: AreaPlacement]
     ) {
         for a in areaLabels {
-            let placedChoice = placeAreaLabel(
-                a, plotRect: plotRect, mapX: mapX, mapY: mapY,
-                strokeSegs: strokeSegs, gridSegs: gridSegs,
-                dots: dots, placedRects: placedRects
-            )
-            placedRects.append(placedChoice.rect)
-            let cx = placedChoice.rect.left + a.width / 2
-            let cy = placedChoice.rect.top + a.height / 2 - (a.tag.isEmpty ? 0 : 7)
+            let obs = AreaObstacles(segs: strokeSegs, gridSegs: gridSegs, dots: dots, placed: placedRects, plot: plotRect)
+            let placed = placeAreaLabel(a, obs: obs, mapX: mapX, mapY: mapY, prev: previous[a.seriesIdx])
+            previous[a.seriesIdx] = placed
+            placedRects.append(placed.rect)
+            let cx = placed.rect.left + a.width / 2
+            let cy = placed.rect.top + a.height / 2 - (a.tag.isEmpty ? 0 : 7)
             marks[slots.labelSlot[a.seriesIdx]!].anchor = "middle"
             marks[slots.tagSlot[a.seriesIdx]!].anchor = "middle"
             dyn[slots.labelSlot[a.seriesIdx]! - slots.primaryStart] = .init(
@@ -708,17 +713,17 @@ extension Plot2D {
                     on: true, dim: a.dim, text: a.tag, x: cx, y: cy + 14, tone: a.tone, active: a.active
                 )
             }
-            if let end = placedChoice.leaderEnd, let lSlot = slots.areaLeaderSlot[a.seriesIdx] {
+            if let end = placed.end, let lSlot = slots.areaLeaderSlot[a.seriesIdx] {
                 dyn[lSlot - slots.primaryStart] = .init(
                     on: true, dim: a.dim,
-                    d: "M\(FlowScene.n(placedChoice.anchorX)),\(FlowScene.n(placedChoice.anchorY))L\(FlowScene.n(end.x)),\(FlowScene.n(end.y))",
+                    d: "M\(FlowScene.n(placed.anchor.x)),\(FlowScene.n(placed.anchor.y))L\(FlowScene.n(end.x)),\(FlowScene.n(end.y))",
                     tone: a.tone, active: a.active
                 )
             }
-            bounds.minX = min(bounds.minX, placedChoice.rect.left)
-            bounds.maxX = max(bounds.maxX, placedChoice.rect.right)
-            bounds.minY = min(bounds.minY, placedChoice.rect.top)
-            bounds.maxY = max(bounds.maxY, placedChoice.rect.bottom)
+            bounds.minX = min(bounds.minX, placed.rect.left)
+            bounds.maxX = max(bounds.maxX, placed.rect.right)
+            bounds.minY = min(bounds.minY, placed.rect.top)
+            bounds.maxY = max(bounds.maxY, placed.rect.bottom)
         }
     }
 
