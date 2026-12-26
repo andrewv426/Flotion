@@ -65,10 +65,15 @@ import Testing
         } else {
             Issue.record("expected unknown form error for plot pei")
         }
-        if case .unknown(_, let line, let issue) = FlowForms.match("plot") {
-            #expect(line == 1 && issue.message.contains("unknown form `plot`"))
+        if case .form(let form, let body) = FlowForms.match("plot") {
+            #expect(form.name == "plot" && body.args.isEmpty)
         } else {
-            Issue.record("expected unknown form error for bare plot")
+            Issue.record("expected bare plot to match plot form")
+        }
+        if case .unknown(_, let line, let issue) = FlowForms.match("plot bar") {
+            #expect(line == 1 && issue.message.contains("did you mean `plot bars`?"))
+        } else {
+            Issue.record("expected unknown form error for plot bar")
         }
     }
 }
