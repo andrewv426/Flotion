@@ -56,6 +56,8 @@ private enum CellsTreemap {
         var y: Double
         var w: Double
         var h: Double
+        var midX: Double { x + w / 2 }
+        var midY: Double { y + h / 2 }
     }
 
     /// A frozen squarified strip partition over child indices, reused across all steps for stable motion.
@@ -216,8 +218,13 @@ private enum CellsTreemap {
         for _ in 0..<itemCount { marks.append(.init(role: .area, layer: .front, anchor: "start")) }
         let oTextStart = marks.count
         for _ in 0..<itemCount { marks.append(.init(role: .note, layer: .front, anchor: "start")) }
+        let oNumberStart = marks.count
+        for _ in 0..<itemCount { marks.append(.init(role: .value, layer: .front, anchor: "middle")) }
+        let oBesideStart = marks.count
+        for _ in 0..<itemCount { marks.append(.init(role: .value, layer: .front, anchor: "start")) }
 
         var maxY = canvasH
+        var maxRight = canvasW
         var steps: [FlowScene.Step] = []
         steps.reserveCapacity(states.count)
 
@@ -294,7 +301,10 @@ private enum CellsTreemap {
             }
 
             // Collect overflow items (those too small for full label+value inside) for the clean list below.
+            // An item with no name inside its block gets its number there, and the same number in the list.
             var overflowItems: [(index: Int, text: String, tone: String, dim: Bool, active: Bool)] = []
+            // A block too small for its number gets the number just to its right, at the same height.
+            var besideItems: [(index: Int, rect: Rect, text: String, width: Double, tone: String?, dim: Bool, active: Bool)] = []
 
             for i in 0..<itemCount {
                 let st = state.items[i]
@@ -363,8 +373,30 @@ private enum CellsTreemap {
                     overflowItems.append((i, full, fillTone, st.dim, st.active))
                 } else {
                     let full = st.tag.isEmpty ? "\(st.label)  \(valStr)" : "\(st.label)  \(valStr) (\(st.tag))"
-                    overflowItems.append((i, full, fillTone, st.dim, st.active))
+                    let number = "\(i + 1)"
+                    let numberW = measurer.width(number, size: 12, medium: false)
+                    if r.w >= numberW + 4 && r.h >= 14 {
+                        ms[oNumberStart + i] = FlowScene.MarkState(
+                            on: true, dim: st.dim, text: number,
+                            x: r.midX, y: r.midY, tone: textTone, active: st.active
+                        )
+                    } else {
+                        besideItems.append((i, r, number, numberW, textTone, st.dim, st.active))
+                    }
+                    overflowItems.append((i, "\(number)  \(full)", fillTone, st.dim, st.active))
                 }
+            }
+
+            var besideY = -Double.infinity
+            for b in besideItems.sorted(by: { $0.rect.midY < $1.rect.midY }) {
+                let y = max(b.rect.midY, besideY + 13)
+                besideY = y
+                let x = b.rect.x + b.rect.w + 4
+                ms[oBesideStart + b.index] = FlowScene.MarkState(
+                    on: true, dim: b.dim, text: b.text, x: x, y: y, tone: b.tone, active: b.active
+                )
+                maxRight = max(maxRight, x + b.width)
+                maxY = max(maxY, y + 7)
             }
 
             // Lay out overflow list neatly below the treemap in wrapping rows (zero overlap, zero lost info).
@@ -400,7 +432,7 @@ private enum CellsTreemap {
 
         let bx = -margin
         let by = -margin
-        let bw = canvasW + 2 * margin
+        let bw = maxRight + 2 * margin
         let bh = maxY + 2 * margin
         let titleWidth = doc.steps.map { measurer.width($0.title, size: 12, medium: true) }.max() ?? 0
         return FlowScene(

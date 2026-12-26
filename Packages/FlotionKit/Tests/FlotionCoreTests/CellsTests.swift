@@ -849,6 +849,7 @@ private func checkArrowGeometry(source: String, label: String) throws -> [String
         try assertNoTextOverlapOrClip(source: Self.basicGrouped, label: "treemap-grouped")
         try assertNoTextOverlapOrClip(source: Self.steppedResize, label: "treemap-stepped")
         try assertNoTextOverlapOrClip(source: Self.tinyItems, label: "treemap-tiny")
+        try assertNoTextOverlapOrClip(source: Self.manyTinyItems, label: "treemap-many-tiny")
     }
 
     @Test func markingGroupColorsGroupFrameAndTitle() throws {
@@ -896,6 +897,55 @@ private func checkArrowGeometry(source: String, label: String) throws -> [String
         let texts = scene.steps[0].marks.filter { $0.on && !$0.text.isEmpty }.map(\.text)
         for name in ["Kernel image", "Buffers", "Timer A", "Timer B", "IRQ table", "Boot args", "Symbol map"] {
             #expect(texts.contains { $0.contains(name) }, "missing label for `\(name)`")
+        }
+    }
+
+    static let manyTinyItems = """
+        cells treemap
+        unit KB
+        main: Kernel image = 900
+        t1: Timer A = 9
+        t2: Timer B = 8
+        t3: IRQ table = 7
+        t4: Boot args = 6
+        t5: Symbol map = 5
+        t6: Ring 1 = 4
+        t7: Ring 2 = 4
+        t8: Pool A = 3
+        t9: Pool B = 3
+        t10: Lock 1 = 2
+        t11: Lock 2 = 2
+        t12: Lock 3 = 2
+        step "Shrink": set t1 = 1
+        """
+
+    @Test func unnamedTinyBlocksCarryTheirNumberAndTheListRepeatsIt() throws {
+        let scene = try FlowScene(source: Self.manyTinyItems)
+        // The number is the item's place in the source, so it stays the same in every step.
+        let expected = ["Timer A": "2", "Timer B": "3", "IRQ table": "4", "Boot args": "5", "Symbol map": "6",
+                        "Ring 1": "7", "Ring 2": "8", "Pool A": "9", "Pool B": "10", "Lock 1": "11", "Lock 2": "12", "Lock 3": "13"]
+        let blockIdx = scene.marks.indices.filter { scene.marks[$0].role == .area && scene.marks[$0].layer == .back }
+        for (si, step) in scene.steps.enumerated() {
+            let blockNumbers = step.marks.filter { $0.on && !$0.text.isEmpty && $0.text.allSatisfy(\.isNumber) }
+            for m in blockNumbers {
+                // Either inside its block, or just to the right of it at the block's height.
+                let placed = blockIdx.contains { idx in
+                    guard step.marks[idx].on, let r = rectFromPath(step.marks[idx].d) else { return false }
+                    let inside = m.x >= r.x && m.x <= r.x + r.w && m.y >= r.y && m.y <= r.y + r.h
+                    let beside = abs(m.x - (r.x + r.w + 4)) < 0.5 && m.y >= r.y - 7 && m.y <= r.y + r.h + 7
+                    return inside || beside
+                }
+                #expect(placed, "step \(si): number \(m.text) is not in or beside a visible block")
+            }
+            #expect(blockNumbers.count == 12, "step \(si): expected 12 numbered blocks, got \(blockNumbers.count)")
+            let listed = step.marks.filter { $0.on && ($0.text.first?.isNumber ?? false) && $0.text.contains("  ") }
+            for entry in listed {
+                let number = String(entry.text.prefix { $0.isNumber })
+                let name = expected.keys.first { entry.text.contains($0) }
+                #expect(name.map { expected[$0] } == number, "step \(si): list entry `\(entry.text)` has the wrong number")
+            }
+            #expect(Set(blockNumbers.map(\.text)) == Set(listed.map { String($0.text.prefix { $0.isNumber }) }),
+                    "step \(si): block numbers and list numbers differ")
         }
     }
 
