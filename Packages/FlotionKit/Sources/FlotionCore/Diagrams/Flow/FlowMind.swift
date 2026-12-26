@@ -65,39 +65,48 @@ private enum FlowMind {
         var line: Int
     }
 
-    static func build(_ body: FlowBody) -> (scene: FlowScene?, issues: [FlowIssue]) {
-        var headerIssues: [FlowIssue] = []
-        if !body.args.isEmpty {
-            headerIssues.append(FlowIssue(line: body.headerLine, message: "`flow mind` takes no extra words after the header, got `\(body.args)`"))
-        }
+    private struct ParsedTree {
+        var doc: FlowItemDoc
+        var nodeIDs: [String]
+        var parentOf: [String: String]
+        var childrenOf: [String: [String]]
+        var edges: [Edge]
+        var issues: [FlowIssue]
+    }
 
+    static func build(_ body: FlowBody) -> (scene: FlowScene?, issues: [FlowIssue]) {
+        let parsed = readDocument(body)
+        guard parsed.issues.isEmpty, let root = parsed.nodeIDs.first else {
+            return (nil, parsed.issues)
+        }
+        let scene = layout(
+            doc: parsed.doc,
+            root: root,
+            nodeIDs: parsed.nodeIDs,
+            parentOf: parsed.parentOf,
+            childrenOf: parsed.childrenOf,
+            edges: parsed.edges
+        )
+        return (scene, [])
+    }
+
+    private struct ReaderState {
         var nodeIDs: [String] = []
         var nodeSet = Set<String>()
         var labeledAt: [String: Int] = [:]
         var edges: [Edge] = []
         var parentOf: [String: (parent: String, line: Int)] = [:]
         var childrenOf: [String: [String]] = [:]
-        var firstNodeLine: [String: Int] = [:]
-        var firstNodeStep: [String: Int] = [:]
 
-        func noteNodeUse(_ id: String, line: Int, step: Int) {
-            if firstNodeLine[id] == nil {
-                firstNodeLine[id] = line
-                firstNodeStep[id] = step
-            }
-        }
-
-        func addEdge(from parent: String, to child: String, line: Int, step: Int, doc: inout FlowItemDoc) {
+        mutating func addEdge(from parent: String, to child: String, line: Int, step: Int, doc: inout FlowItemDoc) {
             FlowArrowItems.registerNode(
                 id: parent, label: nil, line: line, step: step, maxNodes: maxNodes,
                 doc: &doc, nodeIDs: &nodeIDs, nodeSet: &nodeSet, labeledAt: &labeledAt, isExplicitDeclaration: false
             )
-            noteNodeUse(parent, line: line, step: step)
             FlowArrowItems.registerNode(
                 id: child, label: nil, line: line, step: step, maxNodes: maxNodes,
                 doc: &doc, nodeIDs: &nodeIDs, nodeSet: &nodeSet, labeledAt: &labeledAt, isExplicitDeclaration: false
             )
-            noteNodeUse(child, line: line, step: step)
 
             if parent == child {
                 doc.fail(line, "`\(parent) -> \(child)` creates a cycle")
@@ -122,7 +131,15 @@ private enum FlowMind {
             childrenOf[parent, default: []].append(child)
             edges.append(Edge(parent: parent, child: child, enter: step, line: line))
         }
+    }
 
+    private static func readDocument(_ body: FlowBody) -> ParsedTree {
+        var headerIssues: [FlowIssue] = []
+        if !body.args.isEmpty {
+            headerIssues.append(FlowIssue(line: body.headerLine, message: "`flow mind` takes no extra words after the header, got `\(body.args)`"))
+        }
+
+        var state = ReaderState()
         let doc = FlowItems.parse(
             body,
             maxItems: maxNodes,
@@ -131,136 +148,145 @@ private enum FlowMind {
             handlesSend: true,
             handlesUnit: false,
             readLine: { line, step, doc in
-                let s = line.text
-                let word = FlowSyntax.leadingWord(s)
-                let rest = word.isEmpty ? s : s.dropFirst(word.count).trimmingCharacters(in: .whitespaces)
-
-                if word == "send", !rest.hasPrefix(":") {
-                    doc.issues.append(FlowArrowItems.sendUnsupportedIssue(line: line.number, formName: "flow mind"))
-                    return true
-                }
-                if word == "unit", !rest.hasPrefix(":") {
-                    doc.fail(line.number, "`unit` is not used in `flow mind`")
-                    return true
-                }
-                if word == "group", !rest.hasPrefix(":") {
-                    doc.fail(line.number, "groups are not used in `flow mind`")
-                    return true
-                }
-                if s == "}" {
-                    doc.fail(line.number, "groups are not used in `flow mind`")
-                    return true
-                }
-
-                // Arrow declaration (check outside quotes).
-                let unquotedCheck = stripQuoted(s)
-                if unquotedCheck.contains("->") || FlowSyntax.hasInvalidArrow(unquotedCheck) {
-                    var body = s
-                    if let block = FlowSyntax.attributeBlock(body) {
-                        doc.fail(line.number, "unexpected attributes `{\(block.inner)}`")
-                        body = block.rest
-                    }
-                    if let colon = FlowSyntax.splitFirst(body, on: ":") {
-                        doc.fail(line.number, "give labels on their own line (`id: Label`), not on arrows")
-                        body = colon.head
-                    }
-                    let parsed = FlowArrowItems.parseArrows(body, line: line.number, example: "Memory -> Paging, Segments")
-                    doc.issues.append(contentsOf: parsed.issues)
-                    for pair in parsed.pairs {
-                        addEdge(from: pair.from, to: pair.to, line: line.number, step: step, doc: &doc)
-                    }
-                    return true
-                }
-
-                // Node label declaration (`id: Label` or bare `id`).
-                var body = s
-                if let block = FlowSyntax.attributeBlock(body) {
-                    doc.fail(line.number, "unexpected attributes `{\(block.inner)}`")
-                    body = block.rest
-                }
-                if let colon = FlowSyntax.splitFirst(body, on: ":") {
-                    let head = colon.head
-                    let label = FlowSyntax.unquote(colon.tail)
-                    guard FlowSyntax.isID(head) else {
-                        doc.fail(line.number, "cannot read this line. Write `Parent -> Child1, Child2` or `id: Label`")
-                        return true
-                    }
-                    if FlowArrowItems.reservedWords.contains(head) {
-                        doc.fail(line.number, "`\(head)` is a reserved word and cannot be a node id")
-                        return true
-                    }
-                    if label.isEmpty {
-                        doc.fail(line.number, "write a label after `:`, such as `\(head): Longer label`")
-                        return true
-                    }
-                    FlowArrowItems.registerNode(
-                        id: head, label: label, line: line.number, step: step, maxNodes: maxNodes,
-                        doc: &doc, nodeIDs: &nodeIDs, nodeSet: &nodeSet, labeledAt: &labeledAt, isExplicitDeclaration: true
-                    )
-                    noteNodeUse(head, line: line.number, step: step)
-                    return true
-                }
-                if FlowSyntax.isID(body), !FlowArrowItems.reservedWords.contains(body) {
-                    FlowArrowItems.registerNode(
-                        id: body, label: nil, line: line.number, step: step, maxNodes: maxNodes,
-                        doc: &doc, nodeIDs: &nodeIDs, nodeSet: &nodeSet, labeledAt: &labeledAt, isExplicitDeclaration: true
-                    )
-                    noteNodeUse(body, line: line.number, step: step)
-                    return true
-                }
-                if let eq = FlowSyntax.splitFirst(body, on: "="), FlowSyntax.isID(eq.head) {
-                    doc.fail(line.number, "`flow mind` nodes do not take numbers. Write `\(eq.head): Label` instead")
-                    return true
-                }
-                return false
+                readStatement(line: line, step: step, doc: &doc, state: &state)
             },
             finish: { doc in
-                guard !nodeIDs.isEmpty else {
-                    if doc.issues.isEmpty {
-                        doc.fail(body.headerLine > 0 ? body.headerLine : 1, "`flow mind` has no nodes. Write `Topic -> Branch1, Branch2`")
-                    }
-                    return
-                }
-                let root = nodeIDs[0]
-                for id in nodeIDs.dropFirst() where parentOf[id] == nil {
-                    let line = doc.itemIndex(id).map { doc.items[$0].line } ?? 1
-                    let guess = FlowSyntax.closest(id, in: nodeIDs.filter { $0 != id })
-                    doc.fail(line, "`\(id)` has no parent, so it would be a second root. Only `\(root)` (the first node) can be the root" + FlowSyntax.didYouMean(guess))
-                }
-                // Check depth of every node from root (bounded BFS).
-                var depthOf: [String: Int] = [root: 0]
-                var queue = [root]
-                var qi = 0
-                while qi < queue.count {
-                    let u = queue[qi]
-                    qi += 1
-                    let d = depthOf[u] ?? 0
-                    for v in childrenOf[u] ?? [] where depthOf[v] == nil {
-                        depthOf[v] = d + 1
-                        if d + 1 >= maxLevels {
-                            let line = parentOf[v]?.line ?? doc.itemIndex(v).map { doc.items[$0].line } ?? 1
-                            doc.fail(line, "`\(v)` is at level \(d + 2); `flow mind` supports at most \(maxLevels) levels")
-                        }
-                        queue.append(v)
-                    }
-                }
+                validateTree(body: body, nodeIDs: state.nodeIDs, parentOf: state.parentOf, childrenOf: state.childrenOf, doc: &doc)
             }
         )
 
-        let allIssues = headerIssues + doc.issues
-        guard allIssues.isEmpty, let root = nodeIDs.first else {
-            return (nil, allIssues)
+        return ParsedTree(
+            doc: doc,
+            nodeIDs: state.nodeIDs,
+            parentOf: Dictionary(uniqueKeysWithValues: state.parentOf.map { ($0.key, $0.value.parent) }),
+            childrenOf: state.childrenOf,
+            edges: state.edges,
+            issues: headerIssues + doc.issues
+        )
+    }
+
+    private static func readStatement(
+        line: FlowLine,
+        step: Int,
+        doc: inout FlowItemDoc,
+        state: inout ReaderState
+    ) -> Bool {
+        let s = line.text
+        let word = FlowSyntax.leadingWord(s)
+        let rest = word.isEmpty ? s : s.dropFirst(word.count).trimmingCharacters(in: .whitespaces)
+
+        if word == "send", !rest.hasPrefix(":") {
+            doc.issues.append(FlowArrowItems.sendUnsupportedIssue(line: line.number, formName: "flow mind"))
+            return true
+        }
+        if word == "unit", !rest.hasPrefix(":") {
+            doc.fail(line.number, "`unit` is not used in `flow mind`")
+            return true
+        }
+        if word == "group", !rest.hasPrefix(":") {
+            doc.fail(line.number, "groups are not used in `flow mind`")
+            return true
+        }
+        if s == "}" {
+            doc.fail(line.number, "groups are not used in `flow mind`")
+            return true
         }
 
-        let scene = layout(
-            doc: doc,
-            root: root,
-            nodeIDs: nodeIDs,
-            parentOf: Dictionary(uniqueKeysWithValues: parentOf.map { ($0.key, $0.value.parent) }),
-            childrenOf: childrenOf,
-            edges: edges
-        )
-        return (scene, [])
+        let unquotedCheck = stripQuoted(s)
+        if unquotedCheck.contains("->") || FlowSyntax.hasInvalidArrow(unquotedCheck) {
+            var body = s
+            if let block = FlowSyntax.attributeBlock(body) {
+                doc.fail(line.number, "unexpected attributes `{\(block.inner)}`")
+                body = block.rest
+            }
+            if let colon = FlowSyntax.splitFirst(body, on: ":") {
+                doc.fail(line.number, "give labels on their own line (`id: Label`), not on arrows")
+                body = colon.head
+            }
+            let parsed = FlowArrowItems.parseArrows(body, line: line.number, example: "Memory -> Paging, Segments")
+            doc.issues.append(contentsOf: parsed.issues)
+            for pair in parsed.pairs {
+                state.addEdge(from: pair.from, to: pair.to, line: line.number, step: step, doc: &doc)
+            }
+            return true
+        }
+
+        var body = s
+        if let block = FlowSyntax.attributeBlock(body) {
+            doc.fail(line.number, "unexpected attributes `{\(block.inner)}`")
+            body = block.rest
+        }
+        if let colon = FlowSyntax.splitFirst(body, on: ":") {
+            let head = colon.head
+            let label = FlowSyntax.unquote(colon.tail)
+            guard FlowSyntax.isID(head) else {
+                doc.fail(line.number, "cannot read this line. Write `Parent -> Child1, Child2` or `id: Label`")
+                return true
+            }
+            if FlowArrowItems.reservedWords.contains(head) {
+                doc.fail(line.number, "`\(head)` is a reserved word and cannot be a node id")
+                return true
+            }
+            if label.isEmpty {
+                doc.fail(line.number, "write a label after `:`, such as `\(head): Longer label`")
+                return true
+            }
+            FlowArrowItems.registerNode(
+                id: head, label: label, line: line.number, step: step, maxNodes: maxNodes,
+                doc: &doc, nodeIDs: &state.nodeIDs, nodeSet: &state.nodeSet, labeledAt: &state.labeledAt, isExplicitDeclaration: true
+            )
+            return true
+        }
+        if FlowSyntax.isID(body), !FlowArrowItems.reservedWords.contains(body) {
+            FlowArrowItems.registerNode(
+                id: body, label: nil, line: line.number, step: step, maxNodes: maxNodes,
+                doc: &doc, nodeIDs: &state.nodeIDs, nodeSet: &state.nodeSet, labeledAt: &state.labeledAt, isExplicitDeclaration: true
+            )
+            return true
+        }
+        if let eq = FlowSyntax.splitFirst(body, on: "="), FlowSyntax.isID(eq.head) {
+            doc.fail(line.number, "`flow mind` nodes do not take numbers. Write `\(eq.head): Label` instead")
+            return true
+        }
+        return false
+    }
+
+    private static func validateTree(
+        body: FlowBody,
+        nodeIDs: [String],
+        parentOf: [String: (parent: String, line: Int)],
+        childrenOf: [String: [String]],
+        doc: inout FlowItemDoc
+    ) {
+        guard !nodeIDs.isEmpty else {
+            if doc.issues.isEmpty {
+                doc.fail(body.headerLine > 0 ? body.headerLine : 1, "`flow mind` has no nodes. Write `Topic -> Branch1, Branch2`")
+            }
+            return
+        }
+        let root = nodeIDs[0]
+        for id in nodeIDs.dropFirst() where parentOf[id] == nil {
+            let line = doc.itemIndex(id).map { doc.items[$0].line } ?? 1
+            let guess = FlowSyntax.closest(id, in: nodeIDs.filter { $0 != id })
+            doc.fail(line, "`\(id)` has no parent, so it would be a second root. Only `\(root)` (the first node) can be the root" + FlowSyntax.didYouMean(guess))
+        }
+        // Check depth of every node from root (bounded BFS).
+        var depthOf: [String: Int] = [root: 0]
+        var queue = [root]
+        var qi = 0
+        while qi < queue.count {
+            let u = queue[qi]
+            qi += 1
+            let d = depthOf[u] ?? 0
+            for v in childrenOf[u] ?? [] where depthOf[v] == nil {
+                depthOf[v] = d + 1
+                if d + 1 >= maxLevels {
+                    let line = parentOf[v]?.line ?? doc.itemIndex(v).map { doc.items[$0].line } ?? 1
+                    doc.fail(line, "`\(v)` is at level \(d + 2); `flow mind` supports at most \(maxLevels) levels")
+                }
+                queue.append(v)
+            }
+        }
     }
 
     private struct NodeBox {
@@ -281,6 +307,21 @@ private enum FlowMind {
         var subtreeH: Double = 0
     }
 
+    private struct MeasuredTree {
+        var order: [String]
+        var rightBranches: [String]
+        var leftBranches: [String]
+        var boxes: [String: NodeBox]
+        var wrappedLabels: [[String: [String]]]
+    }
+
+    private struct MarkSlots {
+        var marks: [FlowScene.Mark]
+        var lineMarkIndex: [String: Int]
+        var textMarkRange: [String: Range<Int>]
+        var tagMarkIndex: [String: Int]
+    }
+
     private static func layout(
         doc: FlowItemDoc,
         root: String,
@@ -293,7 +334,52 @@ private enum FlowMind {
         let edgeEnterByChild = Dictionary(uniqueKeysWithValues: edges.map { ($0.child, $0.enter) })
         let itemIndexByID = Dictionary(uniqueKeysWithValues: nodeIDs.compactMap { id in doc.itemIndex(id).map { (id, $0) } })
 
-        // Compute depth with BFS (cycle-free and bounded).
+        var measured = measureNodes(
+            root: root,
+            childrenOf: childrenOf,
+            states: states,
+            itemIndexByID: itemIndexByID
+        )
+        let bounds = placeSubtrees(
+            root: root,
+            order: measured.order,
+            rightBranches: measured.rightBranches,
+            leftBranches: measured.leftBranches,
+            childrenOf: childrenOf,
+            boxes: &measured.boxes
+        )
+        let slots = buildMarkSlots(order: measured.order, boxes: measured.boxes)
+        let steps = buildSteps(
+            doc: doc,
+            root: root,
+            parentOf: parentOf,
+            edgeEnterByChild: edgeEnterByChild,
+            states: states,
+            measured: measured,
+            slots: slots
+        )
+
+        let bx = (bounds.minX - margin).rounded(.down)
+        let by = (bounds.minY - margin).rounded(.down)
+        let bw = ((bounds.maxX + margin) - bx).rounded(.up)
+        let bh = ((bounds.maxY + margin) - by).rounded(.up)
+        let titleWidth = doc.steps.map { FlowText.width($0.title, size: 12, medium: true) }.max() ?? 0
+
+        return FlowScene(
+            x: bx, y: by, w: bw, h: bh,
+            stepped: !doc.steps.isEmpty,
+            titleWidth: titleWidth,
+            marks: slots.marks,
+            steps: steps
+        )
+    }
+
+    private static func measureNodes(
+        root: String,
+        childrenOf: [String: [String]],
+        states: [FlowItemState],
+        itemIndexByID: [String: Int]
+    ) -> MeasuredTree {
         var depthOf: [String: Int] = [root: 0]
         var order: [String] = [root]
         var qi = 0
@@ -326,7 +412,6 @@ private enum FlowMind {
         for b in rightBranches { assignSide(b, 1) }
         for b in leftBranches { assignSide(b, -1) }
 
-        // Precompute wrapped lines for every step label so box sizes and line mark slots stay fixed.
         var maxLineCount: [String: Int] = [:]
         var hasTagMap: [String: Bool] = [:]
         var wrappedLabels: [[String: [String]]] = Array(repeating: [:], count: states.count)
@@ -383,8 +468,17 @@ private enum FlowMind {
                 pillH: pillH
             )
         }
+        return MeasuredTree(order: order, rightBranches: rightBranches, leftBranches: leftBranches, boxes: boxes, wrappedLabels: wrappedLabels)
+    }
 
-        // Measure subtree heights bottom-up.
+    private static func placeSubtrees(
+        root: String,
+        order: [String],
+        rightBranches: [String],
+        leftBranches: [String],
+        childrenOf: [String: [String]],
+        boxes: inout [String: NodeBox]
+    ) -> (minX: Double, maxX: Double, minY: Double, maxY: Double) {
         func computeSubtreeHeight(_ id: String) -> Double {
             let kids = childrenOf[id] ?? []
             guard var box = boxes[id] else { return 0 }
@@ -402,7 +496,6 @@ private enum FlowMind {
         for b in rightBranches { _ = computeSubtreeHeight(b) }
         for b in leftBranches { _ = computeSubtreeHeight(b) }
 
-        // Place subtrees top-to-bottom within each side, centered vertically at y = 0.
         func placeSubtree(_ id: String, side: Int, parentExitX: Double, topY: Double, gap: Double) {
             guard var box = boxes[id] else { return }
             let s = Double(side)
@@ -445,7 +538,6 @@ private enum FlowMind {
             ly += bh + siblingGap
         }
 
-        // Compute viewBox bounds covering every pill, branch, and text line.
         var minX = -rootPillW / 2
         var maxX = rootPillW / 2
         var minY = -rootPillH / 2
@@ -466,12 +558,10 @@ private enum FlowMind {
                 maxY = max(maxY, b.y + b.textH / 2)
             }
         }
+        return (minX, maxX, minY, maxY)
+    }
 
-        // Build marks:
-        //   0                        : root pill frame (.frame, .back)
-        //   1 ..< order.count        : branch curve per non-root node (.line, .back)
-        //   text marks per node      : 1..3 lines (.title for depth <= 1, .note for depth >= 2)
-        //   tag mark per tagged node : (.note, .front)
+    private static func buildMarkSlots(order: [String], boxes: [String: NodeBox]) -> MarkSlots {
         var marks: [FlowScene.Mark] = []
         marks.append(.init(role: .frame, layer: .back, anchor: "middle"))
         var lineMarkIndex: [String: Int] = [:]
@@ -497,13 +587,25 @@ private enum FlowMind {
             tagMarkIndex[id] = marks.count
             marks.append(.init(role: .note, layer: .front, anchor: anchor))
         }
+        return MarkSlots(marks: marks, lineMarkIndex: lineMarkIndex, textMarkRange: textMarkRange, tagMarkIndex: tagMarkIndex)
+    }
 
+    private static func buildSteps(
+        doc: FlowItemDoc,
+        root: String,
+        parentOf: [String: String],
+        edgeEnterByChild: [String: Int],
+        states: [FlowItemState],
+        measured: MeasuredTree,
+        slots: MarkSlots
+    ) -> [FlowScene.Step] {
+        let rootPillW = measured.boxes[root]?.pillW ?? 72
+        let rootPillH = measured.boxes[root]?.pillH ?? 32
         let pillPath = FlowScene.outline(.pill, w: rootPillW, h: rootPillH)
 
-        // Precompute static branch SVG curves (fixed positions across all steps).
         var branchPaths: [String: String] = [:]
-        for id in order.dropFirst() {
-            guard let child = boxes[id], let pid = parentOf[id], let parent = boxes[pid] else { continue }
+        for id in measured.order.dropFirst() {
+            guard let child = measured.boxes[id], let pid = parentOf[id], let parent = measured.boxes[pid] else { continue }
             let s = Double(child.side)
             let x1 = parent.depth == 0 ? s * rootPillW / 2 : parent.outerX + s * textPad
             let y1 = parent.y
@@ -517,11 +619,10 @@ private enum FlowMind {
         steps.reserveCapacity(states.count)
 
         for (stepIdx, st) in states.enumerated() {
-            // Effective visibility: hide descendants of hidden nodes (and nodes before their incoming edge enters).
             var visible: [String: Bool] = [:]
             var effectiveTone: [String: FlowTone] = [:]
-            for id in order {
-                guard let b = boxes[id] else { continue }
+            for id in measured.order {
+                guard let b = measured.boxes[id] else { continue }
                 let item = st.items[b.itemIndex]
                 if id == root {
                     visible[id] = item.visible
@@ -534,8 +635,8 @@ private enum FlowMind {
                 }
             }
 
-            var ms = Array(repeating: FlowScene.MarkState(on: false), count: marks.count)
-            if let rootBox = boxes[root] {
+            var ms = Array(repeating: FlowScene.MarkState(on: false), count: slots.marks.count)
+            if let rootBox = measured.boxes[root] {
                 let rootItem = st.items[rootBox.itemIndex]
                 ms[0] = FlowScene.MarkState(
                     on: visible[root] == true,
@@ -548,13 +649,13 @@ private enum FlowMind {
                 )
             }
 
-            for id in order {
-                guard let b = boxes[id] else { continue }
+            for id in measured.order {
+                guard let b = measured.boxes[id] else { continue }
                 let item = st.items[b.itemIndex]
                 let on = visible[id] == true
                 let tone = effectiveTone[id]?.rawValue
 
-                if let li = lineMarkIndex[id], let d = branchPaths[id] {
+                if let li = slots.lineMarkIndex[id], let d = branchPaths[id] {
                     ms[li] = FlowScene.MarkState(
                         on: on,
                         dim: item.dim,
@@ -566,12 +667,12 @@ private enum FlowMind {
                     )
                 }
 
-                let lines = wrappedLabels[stepIdx][id] ?? [item.label]
+                let lines = measured.wrappedLabels[stepIdx][id] ?? [item.label]
                 let lh = b.isMain ? mainLineHeight : subLineHeight
                 let startY = b.y - b.textH / 2 + lh / 2
                 let textX = b.depth == 0 ? 0 : b.anchorX + Double(b.side) * textPad
 
-                if let range = textMarkRange[id] {
+                if let range = slots.textMarkRange[id] {
                     for (offset, mi) in range.enumerated() {
                         if offset < lines.count {
                             ms[mi] = FlowScene.MarkState(
@@ -589,7 +690,7 @@ private enum FlowMind {
                         }
                     }
                 }
-                if let ti = tagMarkIndex[id] {
+                if let ti = slots.tagMarkIndex[id] {
                     let tagY = startY + Double(lines.count) * lh - (lh - tagHeight) / 2
                     ms[ti] = FlowScene.MarkState(
                         on: on && !item.tag.isEmpty,
@@ -610,20 +711,7 @@ private enum FlowMind {
                 marks: ms
             ))
         }
-
-        let bx = (minX - margin).rounded(.down)
-        let by = (minY - margin).rounded(.down)
-        let bw = ((maxX + margin) - bx).rounded(.up)
-        let bh = ((maxY + margin) - by).rounded(.up)
-        let titleWidth = doc.steps.map { FlowText.width($0.title, size: 12, medium: true) }.max() ?? 0
-
-        return FlowScene(
-            x: bx, y: by, w: bw, h: bh,
-            stepped: !doc.steps.isEmpty,
-            titleWidth: titleWidth,
-            marks: marks,
-            steps: steps
-        )
+        return steps
     }
 
     /// Splits `branches` into a prefix (right side) and suffix (left side) minimizing leaf imbalance.
