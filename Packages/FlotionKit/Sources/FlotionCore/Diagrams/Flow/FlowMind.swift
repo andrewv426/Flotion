@@ -603,22 +603,23 @@ private enum FlowMind {
         let rootPillH = measured.boxes[root]?.pillH ?? 32
         let pillPath = FlowScene.outline(.pill, w: rootPillW, h: rootPillH)
 
-        var branchPaths: [String: String] = [:]
-        for id in measured.order.dropFirst() {
-            guard let child = measured.boxes[id], let pid = parentOf[id], let parent = measured.boxes[pid] else { continue }
-            let s = Double(child.side)
-            let x1 = parent.depth == 0 ? s * rootPillW / 2 : parent.outerX + s * textPad
-            let y1 = parent.y
-            let x2 = child.anchorX
-            let y2 = child.y
-            let mx = (x1 + x2) / 2
-            branchPaths[id] = "M\(FlowScene.n(x1)),\(FlowScene.n(y1))C\(FlowScene.n(mx)),\(FlowScene.n(y1)) \(FlowScene.n(mx)),\(FlowScene.n(y2)) \(FlowScene.n(x2)),\(FlowScene.n(y2))"
-        }
-
         var steps: [FlowScene.Step] = []
         steps.reserveCapacity(states.count)
 
         for (stepIdx, st) in states.enumerated() {
+            // A branch leaves its parent's label from the middle line, at that line's width in this step.
+            var branchPaths: [String: String] = [:]
+            for id in measured.order.dropFirst() {
+                guard let child = measured.boxes[id], let pid = parentOf[id], let parent = measured.boxes[pid] else { continue }
+                let s = Double(child.side)
+                let x1 = parent.depth == 0 ? s * rootPillW / 2 : parent.anchorX + s * (2 * textPad + stepMiddleLineWidth(pid, stepIdx, measured: measured))
+                let y1 = parent.y
+                let x2 = child.anchorX
+                let y2 = child.y
+                let mx = (x1 + x2) / 2
+                branchPaths[id] = "M\(FlowScene.n(x1)),\(FlowScene.n(y1))C\(FlowScene.n(mx)),\(FlowScene.n(y1)) \(FlowScene.n(mx)),\(FlowScene.n(y2)) \(FlowScene.n(x2)),\(FlowScene.n(y2))"
+            }
+
             var visible: [String: Bool] = [:]
             var effectiveTone: [String: FlowTone] = [:]
             for id in measured.order {
@@ -716,6 +717,13 @@ private enum FlowMind {
 
     /// Splits `branches` into a prefix (right side) and suffix (left side) minimizing leaf imbalance.
     /// Keeps source order on each side, breaking ties so the right side gets the extra branch.
+    /// Width of the middle wrapped line of a node's label in one step. Branches start at that line's edge.
+    private static func stepMiddleLineWidth(_ id: String, _ stepIdx: Int, measured: MeasuredTree) -> Double {
+        guard let b = measured.boxes[id], let lines = measured.wrappedLabels[stepIdx][id], !lines.isEmpty else { return 0 }
+        let line = lines[(lines.count - 1) / 2]
+        return FlowText.width(line, size: b.isMain ? mainSize : subSize, medium: b.isMain)
+    }
+
     static func splitBranches(_ branches: [String], leafCount: [String: Int]) -> Int {
         let n = branches.count
         if n <= 1 { return n }
