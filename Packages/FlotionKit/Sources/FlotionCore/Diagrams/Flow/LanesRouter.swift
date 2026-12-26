@@ -360,6 +360,15 @@ enum LanesRouter {
                 }
                 var count = 0
                 for route in routes where clashes(route, fixedSegments) { count += 100 }
+                // A horizontal run may not reach a bar other than its own ends.
+                for (k, route) in routes.enumerated() {
+                    let to = current.arrows[own[k]].to
+                    for (a, b) in zip(route, route.dropFirst()) where abs(a.y - b.y) < 0.5 {
+                        for bi in boxes.indices where bi != from && bi != to && boxes[bi].intersectsSegment(a, b) {
+                            count += 100
+                        }
+                    }
+                }
                 for x in routes.indices {
                     for y in routes.indices where y > x {
                         count += crossingCount(routes[x], routes[y])

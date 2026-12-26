@@ -252,14 +252,14 @@ enum LanesParser {
         let allIssues = issues + doc.issues
         guard allIssues.isEmpty else { return (nil, allIssues) }
 
-        let resolvedDeps: [LanesModel.Dependency] = pendingDeps.compactMap { dep in
+        let resolvedDeps = uniqueDependencies(pendingDeps.compactMap { dep in
             let from = barSelection(dep.fromID, bars: bars, lanes: lanes)
             let to = barSelection(dep.toID, bars: bars, lanes: lanes)
             guard let pair = pickNearestPair(from: from, to: to, bars: bars) else {
                 return nil
             }
             return .init(fromID: dep.fromID, toID: dep.toID, fromBar: pair.0, toBar: pair.1, enter: dep.enter, line: dep.line)
-        }
+        })
 
         let crowded = arrowsOverLimit(resolvedDeps, bars: bars)
         guard crowded.isEmpty else { return (nil, crowded) }
@@ -338,6 +338,22 @@ enum LanesParser {
         let names = doc.items.map { $0.id.split(separator: ".").last.map(String.init) ?? $0.id }
         let guess = FlowSyntax.closest(token, in: names)
         return ([], [FlowIssue(line: line, message: "unknown item `\(token)`" + FlowSyntax.didYouMean(guess))])
+    }
+
+    /// One arrow per pair of bars. A repeated line is the same dependency, so it keeps the earliest step it appears in.
+    static func uniqueDependencies(_ deps: [LanesModel.Dependency]) -> [LanesModel.Dependency] {
+        var unique: [LanesModel.Dependency] = []
+        var indexByPair: [[Int]: Int] = [:]
+        for dep in deps {
+            let key = [dep.fromBar, dep.toBar]
+            if let i = indexByPair[key] {
+                unique[i].enter = min(unique[i].enter, dep.enter)
+            } else {
+                indexByPair[key] = unique.count
+                unique.append(dep)
+            }
+        }
+        return unique
     }
 
     /// Reports the first arrow that would be the fourth into or out of one bar.

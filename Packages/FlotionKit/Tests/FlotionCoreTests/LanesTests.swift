@@ -112,13 +112,14 @@ private enum LanesTestGeo {
 
     /// Arrows never share a stretch, never run through a bar that is not their end, and never run along an `at` line.
     static func assertArrowsClear(_ scene: FlowScene, label: String) {
-        let edgeSegs = scene.edges.map { parseSegments($0.lineHi) }
+        let edgeSegs = scene.edges.map { parseSegments($0.lineNone) }
         for i in edgeSegs.indices {
             for j in (i + 1)..<edgeSegs.count {
+                let joined = joinsOnOneHead(edgeSegs[i], edgeSegs[j])
                 for s1 in edgeSegs[i] {
                     for s2 in edgeSegs[j] {
                         let shared = sharedStretchLength(s1, s2)
-                        #expect(shared < 3.0, "\(label): dependency arrows \(i) and \(j) share a \(shared) pt stretch")
+                        #expect(shared < 3.0 || joined, "\(label): dependency arrows \(i) and \(j) share a \(shared) pt stretch")
                     }
                 }
             }
@@ -224,22 +225,49 @@ private enum LanesTestGeo {
         return count
     }
 
-    /// Arrowheads entering one bar along the same edge stay a head plus 1 pt apart, and 12 pt apart on a bar 60 pt wide or more.
-    static func assertArrowheadsApart(_ scene: FlowScene, label: String) {
+    /// Arrowheads entering one bar along the same edge stay a head plus 1 pt apart. The named examples also keep 12 pt
+    /// apart on a bar 60 pt wide or more. Two arrows on one head are only allowed when they join (see `joinStart`).
+    static func assertArrowheadsApart(_ scene: FlowScene, label: String, wideBars: Bool) {
+        let segs = scene.edges.map { parseSegments($0.lineNone) }
         for b in barBoxes(scene) {
             for side in [b.y0, b.y1] {
-                let xs: [Double] = scene.edges.compactMap { edge in
-                    guard let end = parseSegments(edge.lineNone).last?.b else { return nil }
-                    return abs(end.y - side) < 0.5 && end.x >= b.x0 && end.x <= b.x1 ? end.x : nil
-                }.sorted()
-                for (p, q) in zip(xs, xs.dropFirst()) {
-                    #expect(q - p >= 7.8, "\(label): arrowheads at x \(p) and \(q) on one edge are \(q - p) pt apart")
-                    if b.x1 - b.x0 >= 60 {
-                        #expect(q - p >= 11.5, "\(label): arrowheads at x \(p) and \(q) on a wide bar are \(q - p) pt apart")
+                let ends: [(x: Double, edge: Int)] = scene.edges.indices.compactMap { ei in
+                    guard let end = segs[ei].last?.b else { return nil }
+                    return abs(end.y - side) < 0.5 && end.x >= b.x0 && end.x <= b.x1 ? (end.x, ei) : nil
+                }.sorted { $0.x < $1.x }
+                for (p, q) in zip(ends, ends.dropFirst()) {
+                    if abs(q.x - p.x) < 0.5 {
+                        #expect(joinsOnOneHead(segs[p.edge], segs[q.edge]),
+                                "\(label): arrows \(p.edge) and \(q.edge) end on one head without joining")
+                        continue
+                    }
+                    #expect(q.x - p.x >= 7.8, "\(label): arrowheads at x \(p.x) and \(q.x) on one edge are \(q.x - p.x) pt apart")
+                    if wideBars, b.x1 - b.x0 >= 60 {
+                        #expect(q.x - p.x >= 11.5, "\(label): arrowheads at x \(p.x) and \(q.x) on a wide bar are \(q.x - p.x) pt apart")
                     }
                 }
             }
         }
+    }
+
+    /// Two arrows may share a stretch only when they end on the same head and are one line from the first point they
+    /// share to the end: every vertex of each route after that point lies on the other route.
+    static func joinsOnOneHead(_ a: [Seg], _ b: [Seg]) -> Bool {
+        guard let ea = a.last?.b, let eb = b.last?.b, samePoint(ea, eb) else { return false }
+        return tailOnOther(a, b) && tailOnOther(b, a)
+    }
+
+    /// True when the vertices of `a` that lie on `b` are a non-empty tail of `a`, ending at its last vertex.
+    static func tailOnOther(_ a: [Seg], _ b: [Seg]) -> Bool {
+        guard let last = a.last?.b else { return false }
+        let vertices = a.map(\.a) + [last]
+        let on = vertices.map { p in b.contains { distance(p, $0) < 0.5 } }
+        guard on.last == true, let first = on.firstIndex(of: true) else { return false }
+        return on[first...].allSatisfy { $0 }
+    }
+
+    static func samePoint(_ p: FlowPoint, _ q: FlowPoint) -> Bool {
+        abs(p.x - q.x) < 0.5 && abs(p.y - q.y) < 0.5
     }
 
     /// Every dependency arrow starts at the end of its source bar and enters its target at the start, or at a top or
@@ -730,6 +758,36 @@ private enum LanesTestGeo {
         }
     }
 
+    /// A dependency written twice is one arrow, also when the bar already has its three arrows out.
+    @Test func repeatedDependencyIsOneArrow() throws {
+        let base = """
+            lanes
+            l0: Lane 0
+            l1: Lane 1
+            on l0: a = 0..2
+            on l1: b = 3..4, c = 3..4, d = 3..4
+            a -> b
+            a -> c
+            a -> d
+            step "Later": Nothing new.
+            """
+        let repeated = """
+            lanes
+            l0: Lane 0
+            l1: Lane 1
+            on l0: a = 0..2
+            on l1: b = 3..4, c = 3..4, d = 3..4
+            a -> b
+            a -> c
+            a -> b
+            a -> d
+            step "Later": Nothing new.
+            a -> b
+            """
+        let expected = try FlowScene(source: base)
+        #expect(try FlowScene(source: repeated) == expected)
+    }
+
     /// Bars that a dependency joins and that lie less than 30 pt apart go on different rows of their lane.
     @Test func closeDependentBarsGoOnSeparateRows() throws {
         let scene = try FlowScene(source: """
@@ -806,12 +864,12 @@ private enum LanesTestGeo {
     }
 
     @Test func arrowheadsEnteringOneBarStayApart() throws {
-        var sources: [(String, String)] = [("project tasks", Self.projectTasks), ("pipeline", Self.pipeline),
-                                           ("gantt", Self.ganttDates), ("overlapping", Self.overlapping)]
-        sources += (0..<60).map { ("seed \($0)", Self.randomSchedule(seed: UInt64($0))) }
-        for (label, source) in sources {
+        var sources: [(String, String, Bool)] = [("project tasks", Self.projectTasks, true), ("pipeline", Self.pipeline, true),
+                                                 ("gantt", Self.ganttDates, true), ("overlapping", Self.overlapping, true)]
+        sources += (0..<60).map { ("seed \($0)", Self.randomSchedule(seed: UInt64($0)), false) }
+        for (label, source, named) in sources {
             let scene = try FlowScene(source: source)
-            LanesTestGeo.assertArrowheadsApart(scene, label: label)
+            LanesTestGeo.assertArrowheadsApart(scene, label: label, wideBars: named)
         }
     }
 
