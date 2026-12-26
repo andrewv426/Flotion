@@ -144,6 +144,57 @@ step "Reply": The API confirms and caches the result.
 - Limits: 12 participants, 60 messages, 30 notes, 20 groups, 60 steps.
 - `sequence` takes no extra arguments after the header and does not use `unit` or numbers.
 
+## `cells`
+
+Ordered strips of cells for arrays, page tables, memory layouts, stacks, packet headers, and matrices.
+
+```flow
+cells
+row mem "Memory": 4, 8, _, 15
+index mem = 0
+row header "Packet": Version = 4, IHL = 4, Length = 16
+column stack "Stack": main, f, g
+pointer head "head" at mem[1]
+mem[0] -> mem[3]: next
+step "Advance": The head moves on.
+  move head to mem[2]
+  set mem[2]: 9
+```
+
+- Strip declarations: `row id "Title": a, b, c` and `column id "Title": a, b, c`. Omit the title to use the id, or write `""` to hide it.
+- `_` draws an empty cell. Values in a strip without `=` are plain text (`4` is text `"4"`).
+- Add `= size` on every cell in a strip (for example `Version = 4, IHL = 4, Length = 16`) to make cell widths proportional. `_ = 4` creates an empty sized cell. Optional `unit` prints after size values.
+- Addresses: `index mem = 0` or `index mem = 0x1000 by 4`. Starting in hex prints hex labels. Indices sit under rows and left of columns.
+- Pointers: `pointer id "Label" at mem[1]`. Two or more pointers on one cell stack without overlap. `move id to mem[2]` slides the pointer in a step. Pointers work in `mark`, `focus`, `hide`, and `show`.
+- Arrows: `mem[0] -> mem[3]: next` connects single cells within one strip or across strips, routing around cell text. Arrows may be declared inside a step.
+- Targets: `mem[2]`, `mem[1..3]`, or `mem` (the whole strip) work in `focus`, `tag`, `mark`, `hide`, and `show`. A single cell works in `set` (`set mem[2]: 9` or `set mem[2]: _`).
+- Neighboring cells share one border line; marked cells draw their full border above neighbors.
+- Consecutive rows with equal counts and no `=` align as a matrix.
+- Limits: 24 strips, 64 cells per strip, 256 cells total, 16 pointers, 40 arrows.
+
+## `cells treemap`
+
+Squarified treemap where rectangle area is proportional to value, optionally organized into one level of groups.
+
+```flow
+cells treemap
+unit GB
+group media "Media" {
+  Photos = 120
+  Video = 80
+}
+Apps = 60
+Docs = 25
+Other = 15
+mark media: accent
+```
+
+- Items are sorted biggest first with stable order and topology across steps so `set x = 9` resizes smoothly without jumping.
+- Marking a group colors its entire block including the title bar.
+- Values print with the optional `unit` under the name. Items too small for their label or value move to a compact list below so no information is lost.
+- A block too small for a name shows its number, the item's place in the source (1 is the first item), and the list entry starts with the same number. A block too small for its number shows it just to its right.
+- Limits: 1 to 40 items, none negative, sum above zero. No nested groups.
+
 ## Forms registry
 
 Forms are registered in `FlowForms.all` (`Packages/FlotionKit/Sources/FlotionCore/Diagrams/Flow/FlowForms.swift`). New forms plug into `FlowSyntax`, `FlowItems`, and `FlowScene.Mark` without changing the player.

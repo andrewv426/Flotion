@@ -38,6 +38,8 @@ public enum FlowForms {
     public static let all: [FlowForm] = [
         plotPieForm,
         sequenceForm,
+        cellsForm,
+        cellsTreemapForm,
     ]
 
     /// The family words that claim the first line when followed by a subform (even an unknown one).
