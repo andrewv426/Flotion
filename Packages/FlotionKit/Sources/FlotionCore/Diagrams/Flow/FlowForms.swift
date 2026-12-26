@@ -48,6 +48,7 @@ public enum FlowForms {
         lanesGitForm,
         flowMindForm,
         flowSankeyForm,
+        setsForm,
     ]
 
     /// The family words that claim the first line when followed by a subform (even an unknown one).
