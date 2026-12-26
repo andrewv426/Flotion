@@ -249,7 +249,8 @@ extension SetsLayout.Context {
             if let lIdx = blockRefs.leaderIndex, let path = leaderPaths[sp.setIndex], !path.isEmpty {
                 ms[lIdx] = FlowScene.MarkState(on: item.visible && !item.label.isEmpty, dim: item.dim, d: path, text: "", x: 0, y: 0, tone: uniformTone, active: item.active)
             }
-            if let dIdx = blockRefs.dotIndex, let target = sp.block.leaderTarget {
+            // A dot is drawn only with its leader, so a name without a clear route shows no stray dot.
+            if let dIdx = blockRefs.dotIndex, let target = sp.block.leaderTarget, leaderPaths[sp.setIndex] != nil {
                 ms[dIdx] = Self.dotState(at: target, on: item.visible && !item.label.isEmpty, dim: item.dim, tone: uniformTone, active: item.active)
             }
         }
@@ -328,7 +329,7 @@ extension SetsLayout.Context {
     /// region also shows its expression, with set names, because its note is its name.
     func regionDisplayText(_ reg: SetsRegionDecl, label: String, step: Int) -> String {
         let contents = step >= reg.contentStep ? label : ""
-        if reg.isAtomic || reg.masks == [0] {
+        if (reg.isAtomic && !notedRegions.contains(reg.index)) || reg.masks == [0] {
             return contents
         }
         return SetsLayout.compositeNoteText(reg, contents: contents, sets: model.sets)

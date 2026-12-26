@@ -146,7 +146,7 @@ enum SetsLayout {
         var ctx = placeAtBestScale(model)
         let frame = ctx.frame()
         let refs = ctx.allocateMarks(showBox: frame.boxRect != nil)
-        let leaders = ctx.routeLeaders()
+        let leaders = (sets: ctx.setPaths, regions: ctx.regionRoutes)
         let steps = ctx.stepStates(refs: refs, leaders: leaders, frame: frame)
 
         let titleWidth = model.doc.steps.map { FlowText.width($0.title, size: 12, medium: true) }.max() ?? 0
@@ -167,7 +167,7 @@ enum SetsLayout {
         var bestScore = (Int.max, Int.max)
         for scale in circleScales {
             var ctx = Context(model: model.scaled(by: scale))
-            ctx.placeAll()
+            ctx.placeAll(routing: false)
             let score = (ctx.frame().viewW > maxFigureWidth ? 1 : 0, ctx.outsideAtomicCount)
             if score < bestScore {
                 best = ctx
@@ -175,7 +175,11 @@ enum SetsLayout {
             }
             if score == (0, 0) { break }
         }
-        return best ?? Context(model: model)
+        // Route the chosen size's leaders. Only when one has no clear route does it place again, with that text in notes.
+        var chosen = best ?? Context(model: model)
+        if chosen.routeLeaders().isEmpty { return chosen }
+        chosen.placeAll()
+        return chosen
     }
 }
 

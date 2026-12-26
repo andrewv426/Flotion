@@ -24,6 +24,15 @@ extension SetsLayout {
         var notes: [TextBox] = []
         /// Atomic regions whose contents (not their tag) sit outside the region, counted by the scale search.
         var outsideAtomicCount = 0
+        /// Every region's contents use 12 pt when any of them does not fit inside at 14 pt, so one size shows.
+        var smallContents = false
+        /// Some contents did not fit inside at 14 pt, so the figure needs the smaller size.
+        var needsSmallContents = false
+        /// Regions whose leader has no clear route: their text sits under the figure as a note.
+        var notedRegions: Set<Int> = []
+        /// Leader routes of the final placement, read by the mark states.
+        var setPaths: [Int: String] = [:]
+        var regionRoutes: [SetsLayout.LeaderSlot: SetsLayout.LeaderRoute] = [:]
 
         init(model: SetsModel) {
             self.model = model
@@ -48,7 +57,41 @@ extension SetsLayout {
         }
 
         /// Places every label, content and note, in the fixed order the layout relies on.
-        mutating func placeAll() {
+        /// A pass that finds contents outside at 14 pt, or a leader with no clear route, places again: first at
+        /// 12 pt everywhere, then with the blocked regions moved to notes under the figure.
+        /// With `routing` false the size search skips leader routes, which only the chosen size needs.
+        mutating func placeAll(routing: Bool = true) {
+            var small = false
+            var noted: Set<Int> = []
+            while true {
+                resetPlacement(smallContents: small, notedRegions: noted)
+                placeOnce()
+                if !small && (needsSmallContents || !noted.isEmpty) {
+                    small = true
+                    continue
+                }
+                let blocked = routing ? routeLeaders() : []
+                if blocked.isEmpty { return }
+                noted.formUnion(blocked)
+            }
+        }
+
+        /// Clears what one placement pass wrote, keeping the text measurer and the region samples.
+        mutating func resetPlacement(smallContents: Bool, notedRegions: Set<Int>) {
+            self.smallContents = smallContents
+            self.notedRegions = notedRegions
+            needsSmallContents = false
+            occupied = []
+            leaderAvoidBoxes = []
+            setPlacements = []
+            contentPlacements = [:]
+            contentRect = circleBounds
+            notes = []
+            setPaths = [:]
+            regionRoutes = [:]
+        }
+
+        mutating func placeOnce() {
             placeSetLabels()
             let atomic = placeAtomicContents()
             placeOverflowContents(atomic.overflowing, tagOverflow: atomic.tagOverflow)
@@ -87,12 +130,16 @@ extension SetsLayout {
         mutating func placeAtomicContents() -> (overflowing: [Overflow], tagOverflow: [Overflow]) {
             var overflowing: [Overflow] = []
             var tagOverflow: [Overflow] = []
-            for reg in model.regions where reg.masks != [0] && reg.isAtomic {
+            let sizes = smallContents ? [(smallFontSize, lineHeight12)] : [(contentFontSize, lineHeight14)]
+            // Contents keep 14 pt from a set name above or below them, or 10 pt beside it.
+            let nameBoxes = setPlacements.flatMap { sp in [sp.block.box] + (sp.tagBlock.map { [$0.box] } ?? []) }
+            for reg in model.regions where reg.masks != [0] && reg.isAtomic && !notedRegions.contains(reg.index) {
                 guard let maskVal = reg.masks.first, let sample = atomicSamples[maskVal] else { continue }
                 let info = regionTexts[reg.index]
                 if let inside = SetsLayout.placeInsideAtomicRegion(
                     mask: maskVal, sample: sample, circles: model.circles, activeMask: fullMask,
-                    text: info.longest, tag: info.longestTag, occupied: occupied, measurer: &measurer
+                    text: info.longest, tag: info.longestTag, sizes: sizes, avoid: nameBoxes,
+                    occupied: occupied, measurer: &measurer
                 ) {
                     occupied.append(inside.block.box)
                     leaderAvoidBoxes.append(inside.block.box)
@@ -103,7 +150,8 @@ extension SetsLayout {
                     contentPlacements[reg.index] = ContentPlacement(block: inside.block, tagBlock: inside.tagBlock)
                 } else if !info.longest.isEmpty, let valueOnly = SetsLayout.placeInsideAtomicRegion(
                     mask: maskVal, sample: sample, circles: model.circles, activeMask: fullMask,
-                    text: info.longest, tag: "", occupied: occupied, measurer: &measurer
+                    text: info.longest, tag: "", sizes: sizes, avoid: nameBoxes,
+                    occupied: occupied, measurer: &measurer
                 ) {
                     // The value fits alone: it stays inside, and only the tag goes outside with its own leader.
                     occupied.append(valueOnly.block.box)
@@ -120,6 +168,7 @@ extension SetsLayout {
                     contentPlacements[reg.index] = ContentPlacement(block: empty, tagBlock: nil)
                     tagOverflow.append((reg, sample.pole))
                 } else {
+                    needsSmallContents = true
                     overflowing.append((reg, sample.pole))
                 }
             }
@@ -181,18 +230,22 @@ extension SetsLayout {
             for reg in model.regions where reg.masks == [0] {
                 let info = regionTexts[reg.index]
                 let text = info.longest
-                let lines = text.isEmpty ? [] : SetsLayout.contentLines(text, maxWidth: wrapWidth, size: SetsLayout.contentFontSize, medium: true, measurer: &measurer)
-                let w = maxWidth(of: lines, size: SetsLayout.contentFontSize, medium: true)
-                let h = Double(max(0, lines.count)) * SetsLayout.lineHeight14
+                // The same size and weight as every other region's contents.
+                let size = smallContents ? SetsLayout.smallFontSize : SetsLayout.contentFontSize
+                let lh = smallContents ? SetsLayout.lineHeight12 : SetsLayout.lineHeight14
+                let medium = !smallContents
+                let lines = text.isEmpty ? [] : SetsLayout.contentLines(text, maxWidth: wrapWidth, size: size, medium: medium, measurer: &measurer)
+                let w = maxWidth(of: lines, size: size, medium: medium)
+                let h = Double(max(0, lines.count)) * lh
                 var y = bottomY
                 let x = span.left
-                var box = TextBox(x: x, y: y, w: w, h: max(h, SetsLayout.lineHeight14))
+                var box = TextBox(x: x, y: y, w: w, h: max(h, lh))
                 while occupied.contains(where: { $0.intersects(box, pad: 4) }) {
                     y += 10
                     box.y = y
                 }
                 occupied.append(box)
-                let block = PlacedBlock(lines: lines, fontSize: SetsLayout.contentFontSize, anchor: "start", anchorX: x, topY: y, box: box, leaderTarget: nil)
+                let block = PlacedBlock(lines: lines, fontSize: size, anchor: "start", anchorX: x, topY: y, box: box, leaderTarget: nil)
                 var tagBlock: PlacedBlock?
                 if !info.longestTag.isEmpty {
                     let tw = measurer.width(info.longestTag, size: SetsLayout.smallFontSize, medium: false)
@@ -211,7 +264,9 @@ extension SetsLayout {
         /// Composite regions are noted under the universe box, under their expression with set names
         /// (`A & B: 0.20`), never inside the box, so they do not read as part of `outside`.
         mutating func placeCompositeContents(below boxBottom: Double) {
-            let composites = model.regions.filter { $0.masks != [0] && !$0.isAtomic }
+            let composites = model.regions.filter {
+                ($0.masks != [0] && !$0.isAtomic) || notedRegions.contains($0.index)
+            }
             guard !composites.isEmpty else { return }
             let span = horizontalSpan()
             let wrapWidth = max(240, span.right - span.left)

@@ -202,8 +202,8 @@ extension SetsLayout {
         return SetPlacement(setIndex: set.index, block: block, tagBlock: tagBlock)
     }
 
-    /// Tries the 14 pt text, then 12 pt, each in progressively narrower wraps, at every candidate point
-    /// of the region. Returns nil when no whole block fits strictly inside its region.
+    /// Tries each size in `sizes` in progressively narrower wraps, at every candidate point of the region.
+    /// Returns nil when no whole block fits strictly inside its region, clear of `avoid` (set names).
     static func placeInsideAtomicRegion(
         mask: Int,
         sample: SetsRegionSample,
@@ -211,12 +211,14 @@ extension SetsLayout {
         activeMask: Int,
         text: String,
         tag: String,
+        sizes: [(Double, Double)],
+        avoid: [TextBox],
         occupied: [TextBox],
         measurer: inout Measurer
     ) -> (block: PlacedBlock, tagBlock: PlacedBlock?)? {
         guard !text.isEmpty || !tag.isEmpty else { return nil }
 
-        for (size, lh) in [(contentFontSize, lineHeight14), (smallFontSize, lineHeight12)] {
+        for (size, lh) in sizes {
             let medium = size >= 14
             let widthsToTry = contentWidths(text, size: size, medium: medium, measurer: &measurer)
             for maxW in widthsToTry {
@@ -233,7 +235,8 @@ extension SetsLayout {
                     let topY = center.y - combinedH / 2
                     let combinedBox = TextBox(x: center.x - combinedW / 2, y: topY, w: combinedW, h: combinedH)
                     guard boxFitsStrictlyInMask(combinedBox, mask: mask, circles: circles, activeMask: activeMask, margin: edgePad),
-                          !occupied.contains(where: { $0.intersects(combinedBox, pad: 2) }) else { continue }
+                          !occupied.contains(where: { $0.intersects(combinedBox, pad: 2) }),
+                          avoid.allSatisfy({ clearOfSetName(combinedBox, $0) }) else { continue }
                     let textBox = TextBox(x: center.x - textW / 2, y: topY, w: textW, h: max(textH, lh))
                     let block = PlacedBlock(lines: lines, fontSize: size, anchor: "middle", anchorX: center.x, topY: topY, box: textBox, leaderTarget: nil)
                     var tagBlock: PlacedBlock?
@@ -247,6 +250,13 @@ extension SetsLayout {
             }
         }
         return nil
+    }
+
+    /// Contents keep 14 pt from a set name above or below it, or 10 pt beside it.
+    static func clearOfSetName(_ box: TextBox, _ name: TextBox) -> Bool {
+        let gapX = max(0, max(name.x - box.right, box.x - name.right))
+        let gapY = max(0, max(name.y - box.bottom, box.y - name.bottom))
+        return gapX >= 10 || gapY >= 14
     }
 
     /// The widths tried for region contents, widest first. A comma list also tries a width that holds its

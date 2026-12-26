@@ -46,7 +46,7 @@ extension SetsLayout {
         circles: [SetsCircle],
         activeMask: Int,
         occupied: [TextBox]
-    ) -> LeaderRoute {
+    ) -> LeaderRoute? {
         let avoid = occupied.filter { !$0.intersects(box, pad: -0.5) }
         let targets = leaderTargets(candidates, mask: mask, circles: circles, activeMask: activeMask)
             .filter { p in !avoid.contains { $0.padded(2.5).contains(p) } }
@@ -62,10 +62,9 @@ extension SetsLayout {
                 }
             }
         }
-        if let best {
-            return LeaderRoute(path: polyline([best.start, best.target]), target: best.target)
-        }
-        return LeaderRoute(path: routeLeader(from: box, to: target, avoid: avoid), target: target)
+        // No clear route: the caller moves the text under the figure instead. A leader never runs through text.
+        guard let best else { return nil }
+        return LeaderRoute(path: polyline([best.start, best.target]), target: best.target)
     }
 
     /// The region's sampled candidates plus nearby points that stay inside the same region with some clearance.
@@ -144,7 +143,7 @@ extension SetsLayout {
     }
 
     /// Set leaders take the shortest of the direct, elbow or detour routes that clears all text.
-    static func routeLeader(from box: TextBox, to target: FlowPoint, avoid: [TextBox]) -> String {
+    static func routeLeader(from box: TextBox, to target: FlowPoint, avoid: [TextBox]) -> String? {
         let start = leaderStart(from: box, toward: target)
         func clearPath(_ pts: [FlowPoint]) -> Bool { pathIsClear(pts, avoid: avoid) }
 
@@ -170,14 +169,17 @@ extension SetsLayout {
         for d in detours where clearPath(d) {
             return polyline(d)
         }
-        return polyline([start, target])
+        return nil
     }
 }
 
 extension SetsLayout.Context {
     /// Routes every leader: set names to their circle rims, region contents to a point inside the region.
-    func routeLeaders() -> (sets: [Int: String], regions: [SetsLayout.LeaderSlot: SetsLayout.LeaderRoute]) {
-        var setPaths: [Int: String] = [:]
+    /// Stores the routes for the mark states. Returns the regions with a leader that has no clear route;
+    /// their text moves under the figure as a note, so the caller places again.
+    mutating func routeLeaders() -> Set<Int> {
+        setPaths = [:]
+        regionRoutes = [:]
         for sp in setPlacements {
             guard let target = sp.block.leaderTarget else { continue }
             var combined = sp.block.box
@@ -186,7 +188,7 @@ extension SetsLayout.Context {
             setPaths[sp.setIndex] = SetsLayout.routeLeader(from: combined, to: target, avoid: avoid)
         }
 
-        var regionRoutes: [SetsLayout.LeaderSlot: SetsLayout.LeaderRoute] = [:]
+        var blocked = Set<Int>()
         for reg in model.regions {
             guard let cp = contentPlacements[reg.index], let maskVal = reg.masks.first,
                   let sample = atomicSamples[maskVal] else { continue }
@@ -194,18 +196,26 @@ extension SetsLayout.Context {
                 // A value that leaves its region anchors on the outer edge of its text and tag block.
                 var combined = cp.block.box
                 if let tb = cp.tagBlock, tb.leaderTarget == nil { combined = combined.union(tb.box) }
-                regionRoutes[SetsLayout.LeaderSlot(regionIndex: reg.index, isTag: false)] = SetsLayout.leaderRoute(
+                if let route = SetsLayout.leaderRoute(
                     from: combined, target: target, mask: maskVal, candidates: sample.candidates,
                     circles: model.circles, activeMask: fullMask, occupied: occupied
-                )
+                ) {
+                    regionRoutes[SetsLayout.LeaderSlot(regionIndex: reg.index, isTag: false)] = route
+                } else {
+                    blocked.insert(reg.index)
+                }
             }
             if let tb = cp.tagBlock, let target = tb.leaderTarget {
-                regionRoutes[SetsLayout.LeaderSlot(regionIndex: reg.index, isTag: true)] = SetsLayout.leaderRoute(
+                if let route = SetsLayout.leaderRoute(
                     from: tb.box, target: target, mask: maskVal, candidates: sample.candidates,
                     circles: model.circles, activeMask: fullMask, occupied: occupied
-                )
+                ) {
+                    regionRoutes[SetsLayout.LeaderSlot(regionIndex: reg.index, isTag: true)] = route
+                } else {
+                    blocked.insert(reg.index)
+                }
             }
         }
-        return (setPaths, regionRoutes)
+        return blocked
     }
 }

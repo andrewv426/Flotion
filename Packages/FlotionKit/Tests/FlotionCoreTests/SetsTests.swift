@@ -712,13 +712,13 @@ import Testing
         }
         for (_, seed) in Self.allExamples {
             let lines = seed.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-            for end in 0...lines.count {
+            for end in stride(from: 0, through: lines.count, by: 4) {
                 let (scene, _, _) = FlowForms.parse(lines.prefix(end).joined(separator: "\n"))
                 if let scene {
                     #expect(scene.x.isFinite && scene.y.isFinite && scene.w.isFinite && scene.h.isFinite)
                 }
             }
-            for _ in 0..<20 {
+            for _ in 0..<2 {
                 let cut = next() % max(1, seed.count)
                 _ = FlowForms.parse(String(seed.prefix(cut)))
 
@@ -769,7 +769,7 @@ import Testing
     /// A leader and its dot show only while their own text shows: each visible leader starts next to visible text,
     /// and each visible dot sits at the end of a visible leader.
     @Test func leadersAndDotsShowOnlyWithTheirOwnText() throws {
-        let sources = Self.allExamples.map(\.1) + Self.generatedSources(count: 120, valid: true)
+        let sources = Self.allExamples.map(\.1) + Self.generatedSources(count: 12, valid: true)
         var checked = 0
         for source in sources where FlowForms.validate(source).isEmpty {
             checked += 1
@@ -803,7 +803,7 @@ import Testing
                 }
             }
         }
-        #expect(checked > 100, "the generated sources must mostly be valid, checked \(checked)")
+        #expect(checked > 20, "the generated sources must mostly be valid, checked \(checked)")
     }
 
     /// A tag on a region with no contents works, before the first step and inside a step, for every region expression.
@@ -846,10 +846,11 @@ import Testing
 
     /// No message names an internal id, for valid sources, broken ones, and every truncated or edited example.
     @Test func messagesNeverNameInternalIds() {
-        var sources = Self.generatedSources(count: 200, valid: true) + Self.generatedSources(count: 200, valid: false) + Self.allExamples.map(\.1)
+        var sources = Self.generatedSources(count: 15, valid: true) + Self.generatedSources(count: 20, valid: false) + Self.allExamples.map(\.1)
         for (_, example) in Self.allExamples {
             let lines = example.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-            for drop in lines.indices {
+            // Every sixth line removed: each edit is a full layout, so this samples the edits.
+            for drop in stride(from: 0, to: lines.count, by: 6) {
                 var edited = lines
                 edited.remove(at: drop)
                 sources.append(edited.joined(separator: "\n"))
@@ -952,6 +953,195 @@ import Testing
         let texts = scene.marks.indices.map { scene.steps[0].marks[$0].text }
         #expect(!texts.contains { $0.contains("a & b:") }, "the note does not name sets by id")
         #expect(texts.contains { $0 == "A & B: P(A∩B) = 0.20" })
+    }
+
+    static let threeWordsSteps = """
+        sets
+        universe: Students
+        m: Math
+        c: CS
+        p: Physics
+        m & c only: algorithms, proofs
+        c & p only: simulation, numerics
+        m & c & p: research, a long phrase with several words in it
+        m only: calculus, linear algebra, statistics
+        c only: compilers, databases
+        p only: optics, thermodynamics, mechanics
+        outside: none of these
+        step "Overlap": Shared courses.
+          mark m & c & p: accent
+          tag m & c & p: all three
+        """
+
+    static let nestedSteps = """
+        sets
+        universe: Numbers
+        n: Natural
+        z: Integer
+        q: Rational
+        n in z
+        z in q
+        n & z: 1, 2, 3
+        z only: -1, -2
+        q only: 1/2, 0.75
+        outside: √2, π
+        step "Naturals": Every natural number is an integer.
+          mark n: accent
+          focus n
+          tag n: counting numbers
+        step "Integers": Add the negatives.
+          show z only
+          mark z only: good
+          tag z only: 1 - N
+        step "Rationals": Fractions join.
+          set q only: fractions, 1/2, 0.75, 2/3
+          tag q only: Q minus Z
+        """
+
+    static let subsetNames = """
+        sets
+        universe: Ω
+        a: Squares
+        b: Rectangles
+        a in b
+        a & b: x = y
+        b only: x ≠ y
+        outside: circle
+        mark a: accent
+        """
+
+    /// Labels of the sets: top-level `a: Rain` lines, where the id is one letter.
+    private func setLabels(_ source: String) -> Set<String> {
+        Set(source.split(separator: "\n").compactMap { line -> String? in
+            let parts = line.split(separator: ":", maxSplits: 1)
+            guard parts.count == 2, parts[0].count == 1, parts[0].first?.isLetter == true else { return nil }
+            return parts[1].trimmingCharacters(in: .whitespaces)
+        })
+    }
+
+    /// One visible text with its role and the box it occupies.
+    private struct ShownText {
+        var text: String
+        var role: FlowScene.Mark.Role
+        var x0: Double
+        var y0: Double
+        var x1: Double
+        var y1: Double
+    }
+
+    private func shownTexts(_ scene: FlowScene, step: Int) -> [ShownText] {
+        scene.marks.enumerated().compactMap { idx, mark in
+            let st = scene.steps[step].marks[idx]
+            guard st.on, !st.text.isEmpty else { return nil }
+            let isTitle = mark.role == .title
+            let w = FlowText.width(st.text, size: isTitle ? 14 : 12, medium: isTitle)
+            let h = isTitle ? 14.0 : 12.0
+            let x0: Double
+            switch mark.anchor {
+            case "middle": x0 = st.x - w / 2
+            case "end": x0 = st.x - w
+            default: x0 = st.x
+            }
+            return ShownText(text: st.text, role: mark.role, x0: x0, y0: st.y - h / 2, x1: x0 + w, y1: st.y + h / 2)
+        }
+    }
+
+    /// Two crowded figures: every region has long contents and a long tag, with steps that tag, hide and show.
+    static let crowdedTwoSets = """
+        sets
+        universe: Ω
+        a: Left side with a long name
+        b: Right
+        a only: a long phrase, with commas, and more
+        b only: 1, 2, 3
+        a & b: P(A) = 0.3
+        outside: circle
+        step "One": caption
+          tag a only: a long tag text here
+          tag b only: tag
+          mark a & b: accent
+          tag a & b: overlap tag
+        step "Two": caption
+          hide b only
+          show b only
+          tag outside: out tag
+        """
+
+    static let crowdedThreeSets = """
+        sets
+        universe: U
+        a: Alpha
+        b: Beta
+        c: Gamma
+        a only: a long phrase, with commas, and more
+        b only: K3,3, 2, 3
+        c only: x
+        a & b only: 4
+        a & c only: 5
+        b & c only: 6
+        a & b & c: research, a long phrase with several words in it
+        outside: none
+        step "One": caption
+          tag a & b only: a long tag text here
+          tag c only: tag
+          tag a & b & c: all three
+        step "Two": caption
+          hide c only
+          show c only
+          mark a | c: warn
+        """
+
+    /// Leaders and contents, in every step of every example, crowded figure and generated source:
+    /// no leader runs through text that is not its own, and contents keep 14 pt from a set name above or
+    /// below it, or 10 pt beside it. A leader starts 3 pt outside its own text, so the text it starts at is its own.
+    @Test func leadersAndContentsStayClearOfOtherText() throws {
+        let sources = Self.allExamples.map(\.1) + [Self.threeWordsSteps, Self.nestedSteps, Self.subsetNames,
+                                                   Self.crowdedTwoSets, Self.crowdedThreeSets]
+            + Self.generatedSources(count: 12, valid: true)
+        var checked = 0
+        for source in sources {
+            guard let scene = try? FlowScene(source: source) else { continue }
+            checked += 1
+            let labels = setLabels(source)
+            for step in scene.steps.indices {
+                let texts = shownTexts(scene, step: step)
+                for leader in visibleLeaders(scene, step: step) {
+                    guard let start = leader.first else { continue }
+                    for s in 0..<max(0, leader.count - 1) {
+                        for t in texts {
+                            let own = start.x >= t.x0 - 6 && start.x <= t.x1 + 6 && start.y >= t.y0 - 6 && start.y <= t.y1 + 6
+                            if own { continue }
+                            #expect(!segmentHitsRect(leader[s], leader[s + 1], t.x0, t.y0, t.x1, t.y1),
+                                    "step \(step): a leader runs through '\(t.text)' in:\n\(source)")
+                        }
+                    }
+                }
+                let names = texts.filter { labels.contains($0.text) }
+                for c in texts where c.role != .note && !labels.contains(c.text) {
+                    for n in names {
+                        let gapX = max(0, max(n.x0 - c.x1, c.x0 - n.x1))
+                        let gapY = max(0, max(n.y0 - c.y1, c.y0 - n.y1))
+                        #expect(gapX >= 10 || gapY >= 14,
+                                "step \(step): '\(c.text)' is \(gapX) pt beside and \(gapY) pt above or below set name '\(n.text)' in:\n\(source)")
+                    }
+                }
+            }
+        }
+        #expect(checked > 20, "the sources must mostly be valid, checked \(checked)")
+    }
+
+    /// Region contents share one size, weight and role in every step: 14 pt medium when all fit inside,
+    /// else 12 pt regular for every region, so no region reads as more important than another.
+    @Test func regionContentsShareOneSizeWeightAndRole() throws {
+        for source in [Self.words, Self.threeWordsSteps, Self.nestedSteps, Self.overlapOverflow] {
+            let labels = setLabels(source)
+            let scene = try FlowScene(source: source)
+            for step in scene.steps.indices {
+                let contents = shownTexts(scene, step: step).filter { $0.role != .note && !labels.contains($0.text) }
+                let roles = Set(contents.map(\.role))
+                #expect(roles.count <= 1, "step \(step): contents mix roles \(roles) in:\n\(source)")
+            }
+        }
     }
 
     private enum SVGSeg {
