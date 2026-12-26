@@ -453,10 +453,12 @@ public struct FlowLayout: Sendable, Equatable {
             }
             var order: [Int] = []
             for next in list {
-                var at = 0, least = Int.max
-                for i in 0...order.count {
-                    let added = order[..<i].reduce(0) { $0 + cost($1, next) } + order[i...].reduce(0) { $0 + cost(next, $1) }
-                    if added < least { least = added; at = i }
+                // In front of everything, `next` turns before each hop; moving it past one swaps that pair's cost.
+                var added = order.reduce(0) { $0 + cost(next, $1) }
+                var least = added, at = 0
+                for (i, other) in order.enumerated() {
+                    added += cost(other, next) - cost(next, other)
+                    if added < least { least = added; at = i + 1 }
                 }
                 order.insert(next, at: at)
             }
