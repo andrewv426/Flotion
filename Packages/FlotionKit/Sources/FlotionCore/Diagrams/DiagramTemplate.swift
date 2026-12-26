@@ -267,6 +267,7 @@ public enum DiagramTemplate {
         .m-title.active:not([data-tone]) text { fill: var(--fl-text); }
         .m-value text { fill: var(--tone, var(--fl-muted)); font-size: 12px; font-variant-numeric: tabular-nums; }
         .m-note text { fill: var(--tone, var(--fl-muted)); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .mark.halo text { paint-order: stroke; stroke: var(--fl-bg); stroke-width: 5px; stroke-linejoin: round; }
         .m-ghost { pointer-events: none; }
 
         .strip { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -356,7 +357,7 @@ public enum DiagramTemplate {
 
           const marks = (S.marks || []).map(d => {
             const host = d.layer === 'front' ? gFront : gBack;
-            const e = host.appendChild(el('g', { class: 'mark m-' + d.role }));
+            const e = host.appendChild(el('g', { class: 'mark m-' + d.role + (d.halo ? ' halo' : '') }));
             const path = e.appendChild(el('path', { d: '' }));
             const text = e.appendChild(el('text', { x: d.x, y: d.y, dy: '.35em', 'text-anchor': d.anchor || 'start' }));
             return { e, path, text, x: d.x, y: d.y, d: '', ghost: null, ghostAnim: null, fadeAnim: null };

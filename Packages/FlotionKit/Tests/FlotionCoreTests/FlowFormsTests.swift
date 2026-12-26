@@ -237,6 +237,24 @@ import Testing
             """)), allowNumbers: false)
         #expect(rejected.issues.map(\.line) == [2, 4])
     }
+
+    @Test func encodesMarkHaloOnlyWhenTrue() throws {
+        let plain = FlowScene.Mark(role: .value)
+        let plainJSON = String(decoding: try JSONEncoder().encode(plain), as: UTF8.self)
+        #expect(!plainJSON.contains("halo"))
+        #expect(try JSONDecoder().decode(FlowScene.Mark.self, from: Data(plainJSON.utf8)).halo == false)
+
+        let haloed = FlowScene.Mark(role: .value, halo: true)
+        let haloJSON = String(decoding: try JSONEncoder().encode(haloed), as: UTF8.self)
+        #expect(haloJSON.contains("\"halo\":true"))
+        #expect(try JSONDecoder().decode(FlowScene.Mark.self, from: Data(haloJSON.utf8)).halo == true)
+
+        let scene = FlowScene(x: 0, y: 0, w: 40, h: 20, stepped: false, titleWidth: 0, marks: [haloed],
+                              steps: [FlowScene.Step(title: "", caption: "", marks: [FlowScene.MarkState(text: "8", x: 10, y: 10)])])
+        let html = DiagramTemplate.flowDocument(scene)
+        #expect(html.contains(".mark.halo text"))
+        #expect(html.contains("d.halo ? ' halo' : ''"))
+    }
 }
 
 @Suite struct PlotPieTests {
