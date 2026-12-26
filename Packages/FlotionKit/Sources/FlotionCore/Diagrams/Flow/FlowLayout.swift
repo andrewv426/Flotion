@@ -23,15 +23,34 @@ enum FlowMetrics {
 
 /// Measures text in the system font, the same face the web view draws with.
 public enum FlowText {
+    /// Making a font costs more than measuring a short line, so each size and weight is made once.
+    private static let fonts = FlowFontCache()
+
     public static func width(_ text: String, size: Double, medium: Bool) -> Double {
+        let font = fonts.font(size: size, medium: medium)
+        let string = NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+        // A little slack: the web view may shape the same text a fraction wider.
+        return ceil(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil) * 1.03)
+    }
+}
+
+/// Fonts made once per size and weight. CoreText fonts are immutable, so sharing one across threads is safe.
+private final class FlowFontCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fonts: [String: CTFont] = [:]
+
+    func font(size: Double, medium: Bool) -> CTFont {
+        let key = "\(size)|\(medium)"
+        lock.lock()
+        defer { lock.unlock() }
+        if let hit = fonts[key] { return hit }
         var font = CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica Neue" as CFString, size, nil)
         if medium {
             let traits = [kCTFontTraitsAttribute: [kCTFontWeightTrait: 0.23]] as CFDictionary
             font = CTFontCreateWithFontDescriptor(CTFontDescriptorCreateCopyWithAttributes(CTFontCopyFontDescriptor(font), traits), size, nil)
         }
-        let string = NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
-        // A little slack: the web view may shape the same text a fraction wider.
-        return ceil(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil) * 1.03)
+        fonts[key] = font
+        return font
     }
 }
 
