@@ -102,7 +102,7 @@ mark P1: accent
 - A bar id names every bar with that id, so `mark P1: accent` colors all of them. `lane.id` names one bar: `mark cpu.P1: good`, `tag ready.P1: waiting`, `cpu.P1 -> disk.Read`. `set` needs `lane.id` when the id is on several lanes; an unknown name gets a guess.
 - Overlapping bars in the same lane automatically stack onto extra rows.
 - `a -> b` draws an end-to-start dependency arrow from a bar's end to another bar's start. When a name has multiple bars, Flotion picks the pair nearest in time: the smallest non-negative gap from end to start, or if none exists, the smallest absolute gap.
-- Arrows run on their own tracks between bar rows and never cross a bar that is not their end. A bar takes at most three arrows out and three in. An arrow that cannot be drawn clear of other bars is an error: move one bar to another lane, or leave a gap.
+- An arrow leaves the end of its source bar and enters the start of its target. It runs straight, bends once, or runs along a track in the gap beside the target's row. A vertical may pass behind a bar; a horizontal never touches a bar other than its ends. Bars joined by an arrow and less than 30 pt apart go on separate rows. A bar takes at most three arrows out and three in.
 - Grid lines and `at` lines run behind the bars.
 - `signal id: Label = ...` aligns one value per numeric unit with the axis. `0` and `1` draw as a binary waveform; other values merge into labeled bus segments.
 - `at <value>: Label` draws a vertical reference line with a label.
@@ -126,7 +126,7 @@ mark merge-feature: good
 - `merge branch` creates a merge commit labeled `merge` with automatic id `merge-<branch>` (then `merge-<branch>-2`, `-3`, ... if merged again). Write `merge branch as m1` to give it an explicit id and label.
 - `mark`, `focus`, `tag`, `hide`, `show`, and `set` accept commit ids (including merge ids), branch names, or both. Marking a branch colors its row, lines, and commits unless overridden on a commit.
 - Steps can add branches and commits so history grows over time with fixed column and row positions.
-- A fork leaves its parent on a diagonal, drops in the gap between two columns, and runs along its own row. A merge runs back along its row and rises into the merge commit. Lines never share a stretch. When columns are too tight for the lines, they move apart. A history that still cannot be drawn clear of other commits is an error.
+- A fork drops from its parent straight down or up, turns, and runs along its own row to its first commit. Forks from one commit share that line. A merge runs along its source's row to the merge commit, then rises or drops into it. A merge that would pass another commit on its source row runs along a track between rows instead. Every commit keeps its own column, so a line never passes through another commit.
 - Limits: 12 branches, 60 commits, 60 steps.
 
 ## Forms registry
