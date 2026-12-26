@@ -1,3 +1,4 @@
+import FlotionCore
 import MCP
 
 private func object(_ properties: [String: Value], required: [String] = []) -> Value {
@@ -80,7 +81,8 @@ private let diagramGuide = """
 
     If the source has mistakes the call fails with `line N: problem` for each one and nothing is saved: fix those \
     lines and call again.
-    """
+
+    """ + FlowForms.guideTable
 
 private let htmlNote = """
     Only when Flow cannot express the visual: one self-contained HTML document (inline CSS, JS and SVG) that runs \

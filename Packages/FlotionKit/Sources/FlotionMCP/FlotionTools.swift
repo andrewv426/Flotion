@@ -163,9 +163,14 @@ public struct FlotionTools: Sendable {
     /// What the caller gets back: enough to see the diagram came out the size and shape it meant.
     private func diagramResult(blockID: String, _ diagram: Diagram) -> String {
         var out: [String: Value] = ["block_id": .string(blockID), "diagram_id": .string(diagram.id), "format": .string(diagram.format.rawValue)]
-        if diagram.format == .flow, let scene = try? FlowScene(source: diagram.source) {
-            out["nodes"] = .int(scene.nodes.count)
-            out["edges"] = .int(scene.edges.count)
+        if diagram.format == .flow, case (let scene?, let form, _) = FlowForms.parse(diagram.source) {
+            if let form {
+                out["form"] = .string(form.name)
+                for (key, value) in form.summary?(scene) ?? [:] { out[key] = .int(value) }
+            } else {
+                out["nodes"] = .int(scene.nodes.count)
+                out["edges"] = .int(scene.edges.count)
+            }
             out["steps"] = .int(scene.stepped ? scene.steps.count : 0)
             out["size"] = .string("\(Int(scene.w))x\(Int(scene.h))")
         } else {
@@ -174,15 +179,25 @@ public struct FlotionTools: Sendable {
         return json(.object(out))
     }
 
+    private func withFormGuide(_ error: Error, source: String?) -> Error {
+        guard let source, let form = FlowForms.form(for: source),
+              case FlotionError.invalid(let message) = error else { return error }
+        return FlotionError.invalid(message + "\n\n" + form.guide)
+    }
+
     private func createDiagram(_ a: Args) throws -> String {
         guard let content = try diagramContent(a) else {
             throw FlotionError.invalid("Provide the diagram as Flow in `source`.")
         }
         let position: InsertPosition = a.optString("after_block_id").map { .after($0) } ?? .end
-        let (diagram, block) = try workspace.createDiagram(
-            pageID: try a.string("page_id"), title: try a.string("title"), format: content.format, source: content.source,
-            height: a.double("height"), at: position, context: context)
-        return diagramResult(blockID: block.id, diagram)
+        do {
+            let (diagram, block) = try workspace.createDiagram(
+                pageID: try a.string("page_id"), title: try a.string("title"), format: content.format, source: content.source,
+                height: a.double("height"), at: position, context: context)
+            return diagramResult(blockID: block.id, diagram)
+        } catch {
+            throw withFormGuide(error, source: content.format == .flow ? content.source : nil)
+        }
     }
 
     private func getDiagram(_ a: Args) throws -> String {
@@ -203,9 +218,14 @@ public struct FlotionTools: Sendable {
             }
             content = (.flow, try Self.apply(edits, to: existing.source))
         }
-        let d = try workspace.updateDiagram(id: existing.id, title: a.optString("title"), format: content?.format, source: content?.source,
-                                            height: a.double("height"), notify: true)
-        return diagramResult(blockID: blockID, d)
+        do {
+            let d = try workspace.updateDiagram(id: existing.id, title: a.optString("title"), format: content?.format, source: content?.source,
+                                                height: a.double("height"), notify: true)
+            return diagramResult(blockID: blockID, d)
+        } catch {
+            let activeSource = content?.format == .flow ? content?.source : nil
+            throw withFormGuide(error, source: activeSource)
+        }
     }
 
     /// Replaces each `old` with its `new`, in order. An `old` must match exactly once, so an edit can never land somewhere unintended.
