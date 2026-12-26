@@ -98,7 +98,7 @@ private enum PlotQuadrant {
                     return [FlowIssue(line: line, message: "point `\(id)` takes two numbers `x, y` in 0..1, got \(nums.count)")]
                 }
                 for v in nums where v < 0 || v > 1 {
-                    issues.append(FlowIssue(line: line, message: "coordinate \(PlotAxes.formatValue(v)) in `\(id)` must be between 0 and 1"))
+                    issues.append(FlowIssue(line: line, message: "coordinate \(FlowSyntax.formatNumber(v)) in `\(id)` must be between 0 and 1"))
                 }
                 return issues
             },
@@ -112,7 +112,7 @@ private enum PlotQuadrant {
                         doc.fail(item.line, "point `\(item.id)` takes two numbers `x, y` in 0..1")
                     } else {
                         for v in item.numbers where v < 0 || v > 1 {
-                            doc.fail(item.line, "coordinate \(PlotAxes.formatValue(v)) in `\(item.id)` must be between 0 and 1")
+                            doc.fail(item.line, "coordinate \(FlowSyntax.formatNumber(v)) in `\(item.id)` must be between 0 and 1")
                         }
                     }
                 }

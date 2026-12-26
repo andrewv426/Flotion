@@ -94,149 +94,113 @@ private enum Plot2D {
         }
     }
 
-    struct Series {
-        var id: String
-        var kind: Kind
-        var label: String
-        var payload: Payload
-        var enter: Int
-        var line: Int
-        var labels: [String]
-        var tags: [String]
-        var payloads: [Payload]
-    }
-
-    enum Op {
-        case show([String])
-        case hide([String])
-        case focus([String])
-        case tag([String], String)
-        case mark([String], FlowTone?)
-        case setLabel(String, String)
-        case setPayload(String, Payload)
-        case setBoth(String, String, Payload)
-    }
-
-    struct Step {
-        var title: String
-        var caption: String
-        var ops: [Op] = []
-        var line: Int
-    }
-
     struct AxisSpec {
         var title: String?
         var range: (low: Double, high: Double)?
         var line: Int
     }
 
-    struct Doc {
-        var unit: String?
+    struct PlotModel {
+        var doc: FlowItemDoc
         var xAxis: AxisSpec?
         var yAxis: AxisSpec?
-        var series: [Series] = []
-        var indexOf: [String: Int] = [:]
-        var preOps: [Op] = []
-        var steps: [Step] = []
-        var issues: [FlowIssue] = []
-
-        mutating func fail(_ line: Int, _ msg: String) {
-            issues.append(FlowIssue(line: line, message: msg))
-        }
-    }
-
-    struct ResolvedSeries {
-        var visible: Bool
-        var dim: Bool
-        var label: String
-        var tag: String
-        var tone: FlowTone?
-        var payload: Payload
-        var active: Bool
+        var kinds: [String: Kind]
+        var payloads: [Payload]
     }
 
     static func build(_ body: FlowBody) -> (scene: FlowScene?, issues: [FlowIssue]) {
-        var doc = parse(body)
-        guard doc.issues.isEmpty else { return (nil, doc.issues) }
-        guard let scales = resolveScales(&doc) else { return (nil, doc.issues) }
-        return (layout(doc, xScale: scales.x, yScale: scales.y), [])
+        var model = parse(body)
+        guard model.doc.issues.isEmpty else { return (nil, model.doc.issues) }
+        guard let scales = resolveScales(&model) else { return (nil, model.doc.issues) }
+        return (layout(model, xScale: scales.x, yScale: scales.y), [])
     }
 
     // MARK: Parsing
 
     private static let seriesKeywords: Set<String> = ["line", "curve", "points", "stairs", "area", "rule"]
     private static let verbs: Set<String> = ["show", "hide", "focus", "tag", "mark", "set"]
-    private static let preStepVerbs: Set<String> = ["mark", "focus", "tag"]
 
-    private static func parse(_ body: FlowBody) -> Doc {
-        var doc = Doc()
+    private static func parse(_ body: FlowBody) -> PlotModel {
+        var headerIssues: [FlowIssue] = []
         if !body.args.isEmpty {
-            doc.fail(body.headerLine, "`plot` takes no extra words after the header, got `\(body.args)`")
+            headerIssues.append(FlowIssue(line: body.headerLine, message: "`plot` takes no extra words after the header, got `\(body.args)`"))
         }
 
-        for line in body.lines {
-            let s = line.text
-            let step = doc.steps.count - 1
-            let word = FlowSyntax.leadingWord(s)
-            let rest = word.isEmpty ? s : s.dropFirst(word.count).trimmingCharacters(in: .whitespaces)
+        var xAxis: AxisSpec?
+        var yAxis: AxisSpec?
+        var kinds: [String: Kind] = [:]
+        var payloads: [Payload] = []
 
-            if word == "unit", !rest.hasPrefix(":"), !rest.hasPrefix("=") {
-                if step >= 0 { doc.fail(line.number, "write `unit` before the first step") }
-                else if rest.isEmpty { doc.fail(line.number, "write a unit after `unit`, such as `unit ms`") }
-                else { doc.unit = FlowSyntax.unquote(rest) }
-                continue
-            }
-            if (word == "x" || word == "y"), rest.hasPrefix(":") || rest.hasPrefix("=") {
-                readAxis(axis: word, body: rest, line: line.number, step: step, doc: &doc)
-                continue
-            }
-            if word == "step", !rest.hasPrefix(":"), !rest.hasPrefix("=") {
-                let parsed = FlowSyntax.parseStepHeader(rest, line: line.number)
-                doc.issues.append(contentsOf: parsed.issues)
-                if doc.steps.count >= maxSteps {
-                    doc.fail(line.number, "a plot can have at most \(maxSteps) steps")
-                    continue
+        func storePayload(_ payload: Payload) -> Double {
+            if let existing = payloads.firstIndex(of: payload) { return Double(existing) }
+            payloads.append(payload)
+            return Double(payloads.count - 1)
+        }
+
+        let doc = FlowItems.parse(
+            body,
+            maxItems: maxSeries,
+            maxSteps: maxSteps,
+            allowNumbers: true,
+            allowGroups: false,
+            extraKeywords: seriesKeywords,
+            readLine: { line, step, doc in
+                let s = line.text
+                if s == "}" { return false }
+                let word = FlowSyntax.leadingWord(s)
+                let rest = word.isEmpty ? s : s.dropFirst(word.count).trimmingCharacters(in: .whitespaces)
+
+                if (word == "x" || word == "y"), rest.hasPrefix(":") || rest.hasPrefix("=") {
+                    if let spec = readAxis(axis: word, body: rest, line: line.number, step: step, xAxis: xAxis, yAxis: yAxis, doc: &doc) {
+                        if word == "x" { xAxis = spec } else { yAxis = spec }
+                    }
+                    return true
                 }
-                doc.steps.append(Step(title: parsed.title, caption: parsed.caption, line: line.number))
-                continue
+                if seriesKeywords.contains(word), !rest.hasPrefix(":"), !rest.hasPrefix("=") {
+                    readSeries(keyword: word, body: rest, line: line.number, step: step, doc: &doc, kinds: &kinds, store: storePayload)
+                    return true
+                }
+                let guess = FlowSyntax.closest(word, in: Array(seriesKeywords.union(verbs)) + ["step", "unit"])
+                doc.fail(line.number, "cannot read this line. Start with `x:`, `y:`, `line`, `curve`, `points`, `stairs`, `area`, `rule`, or `step`" + FlowSyntax.didYouMean(guess))
+                return true
+            },
+            readSetValue: { id, rawRHS, line, doc in
+                guard let kind = kinds[id] else {
+                    return ([], [FlowIssue(line: line, message: "unknown series `\(id)`")])
+                }
+                var issues: [FlowIssue] = []
+                guard let payload = parsePayload(kind: kind, rhs: rawRHS, line: line, doc: doc, kinds: kinds, selfID: id, issues: &issues) else {
+                    return ([], issues)
+                }
+                return ([storePayload(payload)], issues)
+            },
+            finish: { doc in
+                if doc.items.isEmpty && doc.issues.isEmpty && headerIssues.isEmpty {
+                    let line = body.headerLine > 0 ? body.headerLine : 1
+                    doc.fail(line, "`plot` needs at least one series (`line`, `curve`, `points`, `stairs`, `area`, or `rule`)")
+                }
             }
-            if word == "send", !rest.hasPrefix(":"), !rest.hasPrefix("=") {
-                doc.fail(line.number, "`send` only works in `flow` and `sequence`")
-                continue
-            }
-            if verbs.contains(word), !rest.hasPrefix(":"), !rest.hasPrefix("=") {
-                readVerb(word, body: rest, line: line.number, step: step, doc: &doc)
-                continue
-            }
-            if seriesKeywords.contains(word), !rest.hasPrefix(":"), !rest.hasPrefix("=") {
-                readSeries(keyword: word, body: rest, line: line.number, step: step, doc: &doc)
-                continue
-            }
-            let guess = FlowSyntax.closest(word, in: Array(seriesKeywords.union(verbs)) + ["step", "unit"])
-            doc.fail(line.number, "cannot read this line. Start with `x:`, `y:`, `line`, `curve`, `points`, `stairs`, `area`, `rule`, or `step`" + FlowSyntax.didYouMean(guess))
-        }
+        )
 
-        if doc.series.isEmpty {
-            let line = body.headerLine > 0 ? body.headerLine : 1
-            if doc.issues.isEmpty {
-                doc.fail(line, "`plot` needs at least one series (`line`, `curve`, `points`, `stairs`, `area`, or `rule`)")
-            }
+        var merged = doc
+        if !headerIssues.isEmpty {
+            merged.issues = headerIssues + merged.issues
         }
-        return doc
+        return PlotModel(doc: merged, xAxis: xAxis, yAxis: yAxis, kinds: kinds, payloads: payloads)
     }
 
-    private static func readAxis(axis: String, body: String, line: Int, step: Int, doc: inout Doc) {
+    private static func readAxis(axis: String, body: String, line: Int, step: Int, xAxis: AxisSpec?, yAxis: AxisSpec?, doc: inout FlowItemDoc) -> AxisSpec? {
         if step >= 0 {
             doc.fail(line, "declare `\(axis):` before the first step")
-            return
+            return nil
         }
-        if axis == "x", doc.xAxis != nil {
-            doc.fail(line, "x axis is already declared on line \(doc.xAxis!.line)")
-            return
+        if axis == "x", let existing = xAxis {
+            doc.fail(line, "x axis is already declared on line \(existing.line)")
+            return nil
         }
-        if axis == "y", doc.yAxis != nil {
-            doc.fail(line, "y axis is already declared on line \(doc.yAxis!.line)")
-            return
+        if axis == "y", let existing = yAxis {
+            doc.fail(line, "y axis is already declared on line \(existing.line)")
+            return nil
         }
 
         var title: String?
@@ -258,21 +222,24 @@ private enum Plot2D {
             let r = FlowSyntax.parseRange(rawRange)
             if let err = r.error {
                 doc.fail(line, "\(axis) axis range: \(err)")
-                return
+                return nil
             }
             if let range = r.range {
                 if range.low >= range.high {
                     doc.fail(line, "\(axis) axis range must increase (`low < high`), got `\(rawRange)`")
-                    return
+                    return nil
                 }
                 parsedRange = range
             }
         }
-        let spec = AxisSpec(title: (title?.isEmpty == false ? title : nil), range: parsedRange, line: line)
-        if axis == "x" { doc.xAxis = spec } else { doc.yAxis = spec }
+        return AxisSpec(title: (title?.isEmpty == false ? title : nil), range: parsedRange, line: line)
     }
 
-    private static func readSeries(keyword: String, body: String, line: Int, step: Int, doc: inout Doc) {
+    private static func readSeries(
+        keyword: String, body: String, line: Int, step: Int,
+        doc: inout FlowItemDoc, kinds: inout [String: Kind],
+        store: (Payload) -> Double
+    ) {
         let kind: Kind
         switch keyword {
         case "line": kind = .line
@@ -305,40 +272,52 @@ private enum Plot2D {
             doc.fail(line, "invalid id `\(id)`. Start with a letter or `_`, then letters, digits, `_`, or `-`")
             return
         }
-        if let earlier = doc.indexOf[id].map({ doc.series[$0].line }) {
+        if let earlier = doc.itemIndex(id).map({ doc.items[$0].line }) {
             doc.fail(line, "`\(id)` is already declared on line \(earlier)")
             return
         }
-        if doc.series.count >= maxSeries {
+        if doc.items.count >= maxSeries {
             doc.fail(line, "a plot can have at most \(maxSeries) series")
             return
         }
 
-        guard let payload = parsePayload(kind: kind, rhs: rhs, line: line, doc: &doc, selfID: id) else { return }
-        let s = Series(id: id, kind: kind, label: label, payload: payload, enter: step, line: line,
-                       labels: [label], tags: [], payloads: [payload])
-        doc.indexOf[id] = doc.series.count
-        doc.series.append(s)
+        var issues: [FlowIssue] = []
+        guard let payload = parsePayload(kind: kind, rhs: rhs, line: line, doc: doc, kinds: kinds, selfID: id, issues: &issues) else {
+            doc.issues.append(contentsOf: issues)
+            return
+        }
+        doc.issues.append(contentsOf: issues)
+        let payloadIndex = store(payload)
+        let item = FlowItem(id: id, label: label, numbers: [payloadIndex], enter: step, line: line)
+        if doc.addItem(item, maxItems: maxSeries) != nil {
+            kinds[id] = kind
+        }
     }
 
-    private static func parsePayload(kind: Kind, rhs: String, line: Int, doc: inout Doc, selfID: String?) -> Payload? {
+    private static func parsePayload(
+        kind: Kind, rhs: String, line: Int,
+        doc: FlowItemDoc, kinds: [String: Kind], selfID: String?,
+        issues: inout [FlowIssue]
+    ) -> Payload? {
+        func fail(_ msg: String) { issues.append(FlowIssue(line: line, message: msg)) }
+
         switch kind {
         case .line, .points, .stairs:
             let parts = FlowSyntax.splitTopLevel(rhs, by: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             if parts.isEmpty || parts.allSatisfy(\.isEmpty) {
-                doc.fail(line, "`\(kind.title)` expects points like `(0, 1), (2, 3)`")
+                fail("`\(kind.title)` expects points like `(0, 1), (2, 3)`")
                 return nil
             }
             var pts: [(x: Double, y: Double)] = []
             for part in parts {
                 guard part.hasPrefix("("), part.hasSuffix(")") else {
-                    doc.fail(line, "`\(kind.title)` expects points written `(x, y)`, got `\(part)`")
+                    fail("`\(kind.title)` expects points written `(x, y)`, got `\(part)`")
                     return nil
                 }
                 let inner = String(part.dropFirst().dropLast())
                 let coords = inner.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
                 guard coords.count == 2 else {
-                    doc.fail(line, "point `\(part)` needs exactly two numbers `(x, y)`")
+                    fail("point `\(part)` needs exactly two numbers `(x, y)`")
                     return nil
                 }
                 let rx = FlowSyntax.parseNumber(coords[0])
@@ -347,16 +326,16 @@ private enum Plot2D {
                 var px = 0.0, py = 0.0
                 switch rx {
                 case .value(let v): px = v
-                case .invalid(let m): doc.fail(line, m); ok = false
+                case .invalid(let m): fail(m); ok = false
                 }
                 switch ry {
                 case .value(let v): py = v
-                case .invalid(let m): doc.fail(line, m); ok = false
+                case .invalid(let m): fail(m); ok = false
                 }
                 if ok { pts.append((px, py)) }
             }
             if pts.count > maxPoints {
-                doc.fail(line, "`\(kind.title)` can have at most \(maxPoints) points, got \(pts.count)")
+                fail("`\(kind.title)` can have at most \(maxPoints) points, got \(pts.count)")
                 return nil
             }
             guard !pts.isEmpty else { return nil }
@@ -364,12 +343,12 @@ private enum Plot2D {
 
         case .curve:
             if rhs.trimmingCharacters(in: .whitespaces).hasPrefix("("), rhs.contains("),") {
-                doc.fail(line, "`curve` takes a math expression in `x` (such as `normal(x, 0, 1)`), not points")
+                fail("`curve` takes a math expression in `x` (such as `normal(x, 0, 1)`), not points")
                 return nil
             }
             let parsed = FlowExpr.parse(rhs, line: line)
             if let issue = parsed.issue {
-                doc.issues.append(issue)
+                issues.append(issue)
                 return nil
             }
             guard let expr = parsed.expr else { return nil }
@@ -378,45 +357,44 @@ private enum Plot2D {
         case .area:
             let parts = FlowSyntax.parseList(rhs)
             guard parts.count == 2 || parts.count == 3 else {
-                doc.fail(line, "`area` is written `area id: Label = f, -1..1` or `area id: Label = f, g, 0..2`")
+                fail("`area` is written `area id: Label = f, -1..1` or `area id: Label = f, g, 0..2`")
                 return nil
             }
             let firstID = parts[0]
             let secondID: String? = parts.count == 3 ? parts[1] : nil
             let rawRange = parts.last!
-            guard let fIdx = doc.indexOf[firstID] else {
-                let guess = FlowSyntax.closest(firstID, in: doc.series.filter { $0.kind == .curve || $0.kind == .line }.map(\.id))
-                doc.fail(line, "unknown series `\(firstID)` in `area`" + FlowSyntax.didYouMean(guess))
+            let curveOrLineIDs = doc.items.map(\.id).filter { kinds[$0] == .curve || kinds[$0] == .line }
+            guard let fKind = kinds[firstID], doc.itemIndex(firstID) != nil else {
+                let guess = FlowSyntax.closest(firstID, in: curveOrLineIDs)
+                fail("unknown series `\(firstID)` in `area`" + FlowSyntax.didYouMean(guess))
                 return nil
             }
             if firstID == selfID {
-                doc.fail(line, "`area` cannot reference itself")
+                fail("`area` cannot reference itself")
                 return nil
             }
-            let fKind = doc.series[fIdx].kind
             guard fKind == .curve || fKind == .line else {
-                doc.fail(line, "`area` works with a `curve` or `line`, not `\(fKind.title)` `\(firstID)`")
+                fail("`area` works with a `curve` or `line`, not `\(fKind.title)` `\(firstID)`")
                 return nil
             }
             if let secondID {
-                guard let gIdx = doc.indexOf[secondID] else {
-                    let guess = FlowSyntax.closest(secondID, in: doc.series.filter { $0.kind == .curve || $0.kind == .line }.map(\.id))
-                    doc.fail(line, "unknown series `\(secondID)` in `area`" + FlowSyntax.didYouMean(guess))
+                guard let gKind = kinds[secondID], doc.itemIndex(secondID) != nil else {
+                    let guess = FlowSyntax.closest(secondID, in: curveOrLineIDs)
+                    fail("unknown series `\(secondID)` in `area`" + FlowSyntax.didYouMean(guess))
                     return nil
                 }
-                let gKind = doc.series[gIdx].kind
                 guard gKind == .curve || gKind == .line else {
-                    doc.fail(line, "`area` works with a `curve` or `line`, not `\(gKind.title)` `\(secondID)`")
+                    fail("`area` works with a `curve` or `line`, not `\(gKind.title)` `\(secondID)`")
                     return nil
                 }
             }
             let parsedRange = FlowSyntax.parseRange(rawRange)
             if let err = parsedRange.error {
-                doc.fail(line, "`area` range: \(err)")
+                fail("`area` range: \(err)")
                 return nil
             }
             guard let range = parsedRange.range, range.low < range.high else {
-                doc.fail(line, "`area` range must increase (`low < high`), got `\(rawRange)`")
+                fail("`area` range must increase (`low < high`), got `\(rawRange)`")
                 return nil
             }
             return .area(first: firstID, second: secondID, low: range.low, high: range.high)
@@ -424,7 +402,7 @@ private enum Plot2D {
         case .rule:
             let parts = rhs.split(whereSeparator: \.isWhitespace).map(String.init)
             guard parts.count == 2 else {
-                doc.fail(line, "write `rule id: Label = x 3` or `rule id: Label = y 10`")
+                fail("write `rule id: Label = x 3` or `rule id: Label = y 10`")
                 return nil
             }
             let dirWord = parts[0].lowercased()
@@ -432,133 +410,34 @@ private enum Plot2D {
             if dirWord == "x" { axis = .x }
             else if dirWord == "y" { axis = .y }
             else {
-                doc.fail(line, "`rule` takes `x` or `y`, got `\(parts[0])`")
+                fail("`rule` takes `x` or `y`, got `\(parts[0])`")
                 return nil
             }
             switch FlowSyntax.parseNumber(parts[1]) {
             case .value(let v): return .rule(axis: axis, value: v)
-            case .invalid(let m): doc.fail(line, m); return nil
+            case .invalid(let m): fail(m); return nil
             }
-        }
-    }
-
-    private static func appendOp(_ op: Op, step: Int, doc: inout Doc) {
-        if step >= 0, step < doc.steps.count {
-            doc.steps[step].ops.append(op)
-        } else {
-            doc.preOps.append(op)
-        }
-    }
-
-    private static func resolveIDs(_ raw: String, line: Int, doc: inout Doc) -> [String] {
-        let parts = FlowSyntax.parseList(raw)
-        if parts.isEmpty {
-            doc.fail(line, "name at least one series")
-            return []
-        }
-        var out: [String] = []
-        for part in parts {
-            if doc.indexOf[part] != nil {
-                out.append(part)
-            } else {
-                let guess = FlowSyntax.closest(part, in: doc.series.map(\.id))
-                doc.fail(line, "unknown series `\(part)`" + FlowSyntax.didYouMean(guess))
-            }
-        }
-        return out
-    }
-
-    private static func readVerb(_ verb: String, body: String, line: Int, step: Int, doc: inout Doc) {
-        if step < 0 && !preStepVerbs.contains(verb) {
-            doc.fail(line, "`\(verb)` only works inside a step")
-            return
-        }
-        switch verb {
-        case "show":
-            appendOp(.show(resolveIDs(body, line: line, doc: &doc)), step: step, doc: &doc)
-        case "hide":
-            appendOp(.hide(resolveIDs(body, line: line, doc: &doc)), step: step, doc: &doc)
-        case "focus":
-            appendOp(.focus(resolveIDs(body, line: line, doc: &doc)), step: step, doc: &doc)
-        case "tag":
-            let split = FlowSyntax.splitFirst(body, on: ":")
-            let head = split?.head ?? body.trimmingCharacters(in: .whitespaces)
-            let value = split.map { FlowSyntax.unquote($0.tail) } ?? ""
-            let ids = resolveIDs(head, line: line, doc: &doc)
-            for id in ids { if let i = doc.indexOf[id] { doc.series[i].tags.append(value) } }
-            appendOp(.tag(ids, value), step: step, doc: &doc)
-        case "mark":
-            guard let split = FlowSyntax.splitFirst(body, on: ":") else {
-                doc.fail(line, "write `mark id: accent|good|warn|bad|muted|none`")
-                return
-            }
-            let parsed = FlowSyntax.parseTone(split.tail, line: line)
-            if let issue = parsed.issue { doc.issues.append(issue); return }
-            appendOp(.mark(resolveIDs(split.head, line: line, doc: &doc), parsed.tone), step: step, doc: &doc)
-        case "set":
-            readSet(body: body, line: line, step: step, doc: &doc)
-        default:
-            break
-        }
-    }
-
-    private static func readSet(body: String, line: Int, step: Int, doc: inout Doc) {
-        let head: String
-        var newLabel: String?
-        var rawRHS: String?
-        if let colon = FlowSyntax.splitFirst(body, on: ":") {
-            head = colon.head
-            if let eq = FlowSyntax.splitFirst(colon.tail, on: "=") {
-                newLabel = FlowSyntax.unquote(eq.head)
-                rawRHS = eq.tail
-            } else {
-                newLabel = FlowSyntax.unquote(colon.tail)
-            }
-        } else if let eq = FlowSyntax.splitFirst(body, on: "=") {
-            head = eq.head
-            rawRHS = eq.tail
-        } else {
-            doc.fail(line, "write `set id: New label` or `set id = ...`")
-            return
-        }
-
-        guard let idx = doc.indexOf[head] else {
-            let guess = FlowSyntax.closest(head, in: doc.series.map(\.id))
-            doc.fail(line, "unknown series `\(head)`" + FlowSyntax.didYouMean(guess))
-            return
-        }
-        let kind = doc.series[idx].kind
-        var payload: Payload?
-        if let rawRHS {
-            guard let p = parsePayload(kind: kind, rhs: rawRHS, line: line, doc: &doc, selfID: head) else { return }
-            payload = p
-        }
-        if let l = newLabel, !l.isEmpty { doc.series[idx].labels.append(l) }
-        if let p = payload { doc.series[idx].payloads.append(p) }
-
-        switch (newLabel, payload) {
-        case (let l?, let p?) where !l.isEmpty:
-            appendOp(.setBoth(head, l, p), step: step, doc: &doc)
-        case (_, let p?):
-            appendOp(.setPayload(head, p), step: step, doc: &doc)
-        case (let l?, nil) where !l.isEmpty:
-            appendOp(.setLabel(head, l), step: step, doc: &doc)
-        default:
-            doc.fail(line, "write `set id: New label` or `set id = ...`")
         }
     }
 
     // MARK: Scales across all steps
 
-    private static func resolveScales(_ doc: inout Doc) -> (x: PlotAxes.Scale, y: PlotAxes.Scale)? {
+    private static func payload(for numbers: [Double], in payloads: [Payload]) -> Payload? {
+        guard let raw = numbers.first, raw.isFinite else { return nil }
+        let idx = Int(raw)
+        return payloads.indices.contains(idx) ? payloads[idx] : nil
+    }
+
+    private static func resolveScales(_ model: inout PlotModel) -> (x: PlotAxes.Scale, y: PlotAxes.Scale)? {
         // Determine x range from fixed spec or data series over all steps.
         let xScale: PlotAxes.Scale
-        if let range = doc.xAxis?.range {
+        if let range = model.xAxis?.range {
             xScale = PlotAxes.scale(min: range.low, max: range.high, fixed: true)
         } else {
             var xs: [Double] = []
-            for s in doc.series {
-                for p in s.payloads {
+            for item in model.doc.items {
+                for tuple in item.allNumbers {
+                    guard let p = payload(for: tuple, in: model.payloads) else { continue }
                     switch p {
                     case .pts(let pts): xs.append(contentsOf: pts.map(\.x))
                     case .rule(axis: .x, value: let v): xs.append(v)
@@ -566,9 +445,9 @@ private enum Plot2D {
                     }
                 }
             }
-            let curves = doc.series.filter { $0.kind == .curve }
+            let curves = model.doc.items.filter { model.kinds[$0.id] == .curve }
             if let firstCurve = curves.first, xs.isEmpty || (xs.min()! == xs.max()!) {
-                doc.fail(firstCurve.line, "curve `\(firstCurve.id)` needs an x range; write `x: Name = 0..10`")
+                model.doc.fail(firstCurve.line, "curve `\(firstCurve.id)` needs an x range; write `x: Name = 0..10`")
                 return nil
             }
             let lo = xs.min() ?? 0
@@ -578,14 +457,15 @@ private enum Plot2D {
 
         // Determine y range from fixed spec or data + curve samples across all steps.
         let yScale: PlotAxes.Scale
-        if let range = doc.yAxis?.range {
+        if let range = model.yAxis?.range {
             yScale = PlotAxes.scale(min: range.low, max: range.high, fixed: true)
         } else {
             var ys: [Double] = []
             var curveYs: [Double] = []
             var needsZero = false
-            for s in doc.series {
-                for p in s.payloads {
+            for item in model.doc.items {
+                for tuple in item.allNumbers {
+                    guard let p = payload(for: tuple, in: model.payloads) else { continue }
                     switch p {
                     case .pts(let pts): ys.append(contentsOf: pts.map(\.y))
                     case .rule(axis: .y, value: let v): ys.append(v)
@@ -626,86 +506,17 @@ private enum Plot2D {
         return (xScale, yScale)
     }
 
-    // MARK: State resolution
-
-    private static func states(for doc: Doc) -> [[ResolvedSeries]] {
-        var hidden = Set<String>()
-        var label: [String: String] = [:]
-        var payload: [String: Payload] = [:]
-        var tag: [String: String] = [:]
-        var tone: [String: FlowTone] = [:]
-        var preFocus: Set<String>?
-
-        func apply(_ op: Op, focus: inout Set<String>?) {
-            switch op {
-            case .show(let ids): for id in ids { hidden.remove(id) }
-            case .hide(let ids): for id in ids { hidden.insert(id) }
-            case .focus(let ids): focus = (focus ?? []).union(ids)
-            case .tag(let ids, let t): for id in ids { tag[id] = t.isEmpty ? nil : t }
-            case .mark(let ids, let v): for id in ids { tone[id] = v }
-            case .setLabel(let id, let l): label[id] = l
-            case .setPayload(let id, let p): payload[id] = p
-            case .setBoth(let id, let l, let p): label[id] = l; payload[id] = p
-            }
-        }
-
-        for op in doc.preOps { apply(op, focus: &preFocus) }
-
-        var before = doc.series.map { s in
-            ResolvedSeries(
-                visible: s.enter < 0 && !hidden.contains(s.id),
-                dim: false,
-                label: label[s.id] ?? s.label,
-                tag: tag[s.id] ?? "",
-                tone: tone[s.id],
-                payload: payload[s.id] ?? s.payload,
-                active: false
-            )
-        }
-
-        var out: [[ResolvedSeries]] = []
-        for i in 0..<max(1, doc.steps.count) {
-            var focus: Set<String>? = (i == 0 ? preFocus : nil)
-            if i < doc.steps.count {
-                for op in doc.steps[i].ops { apply(op, focus: &focus) }
-            }
-            var nowList = doc.series.map { s in
-                ResolvedSeries(
-                    visible: s.enter <= i && !hidden.contains(s.id),
-                    dim: focus.map { !$0.contains(s.id) } ?? false,
-                    label: label[s.id] ?? s.label,
-                    tag: tag[s.id] ?? "",
-                    tone: tone[s.id],
-                    payload: payload[s.id] ?? s.payload,
-                    active: false
-                )
-            }
-            let involved = focus ?? []
-            for k in nowList.indices {
-                let now = nowList[k], old = before[k]
-                let changed = now.visible != old.visible || now.label != old.label
-                    || now.tag != old.tag || now.tone != old.tone || now.payload != old.payload
-                nowList[k].active = !doc.steps.isEmpty && (changed || involved.contains(doc.series[k].id))
-            }
-            if !nowList.contains(where: { $0.visible && $0.active }) {
-                for k in nowList.indices { nowList[k].active = true }
-            }
-            before = nowList
-            out.append(nowList)
-        }
-        return out
-    }
-
     // MARK: Layout
 
-    private static func layout(_ doc: Doc, xScale: PlotAxes.Scale, yScale: PlotAxes.Scale) -> FlowScene {
-        let allStates = states(for: doc)
+    private static func layout(_ model: PlotModel, xScale: PlotAxes.Scale, yScale: PlotAxes.Scale) -> FlowScene {
+        let doc = model.doc
+        let allStates = doc.states()
 
         // Measure left margin from y tick labels (keep comfortable padding).
         let yTickTexts = yScale.ticks.map { PlotAxes.formatTick($0, step: yScale.step) }
         let maxYTickW = yTickTexts.map { FlowText.width($0, size: 12, medium: false) }.max() ?? 16
         let leftPad = max(44.0, maxYTickW + 14)
-        let hasYTitle = doc.yAxis?.title != nil
+        let hasYTitle = model.yAxis?.title != nil
         let topPad = hasYTitle ? 34.0 : 18.0
         let plotRect = PlotAxes.Rect(x: leftPad, y: topPad, w: plotW, h: plotH)
 
@@ -787,7 +598,7 @@ private enum Plot2D {
         }
 
         // Y axis title level above the axis.
-        if let yTitle = doc.yAxis?.title {
+        if let yTitle = model.yAxis?.title {
             let tx = max(margin, plotRect.left - 18)
             let ty = plotRect.top - 16
             let tw = FlowText.width(yTitle, size: 12, medium: false)
@@ -800,7 +611,7 @@ private enum Plot2D {
         }
 
         // X axis title centered below ticks.
-        if let xTitle = doc.xAxis?.title {
+        if let xTitle = model.xAxis?.title {
             let tx = plotRect.left + plotRect.w / 2
             let ty = plotRect.bottom + 34
             let tw = FlowText.width(xTitle, size: 12, medium: false)
@@ -822,37 +633,42 @@ private enum Plot2D {
         var tagSlot: [Int: Int] = [:]
 
         // Put area fills first (back layer) so curves always draw cleanly on top.
-        for (i, s) in doc.series.enumerated() where s.kind == .area {
+        for (i, item) in doc.items.enumerated() where model.kinds[item.id] == .area {
             areaSlot[i] = marks.count
             marks.append(.init(role: .band, layer: .back))
         }
-        for (i, s) in doc.series.enumerated() where s.kind != .area {
+        for (i, item) in doc.items.enumerated() where model.kinds[item.id] != .area {
+            let kind = model.kinds[item.id]!
             primarySlot[i] = marks.count
-            marks.append(.init(role: s.kind == .points ? .dot : .line, layer: .front))
+            marks.append(.init(role: kind == .points ? .dot : .line, layer: .front))
         }
-        for (i, s) in doc.series.enumerated() where s.kind == .stairs {
+        for (i, item) in doc.items.enumerated() where model.kinds[item.id] == .stairs {
             stairClosedSlot[i] = marks.count
             marks.append(.init(role: .dot, layer: .front))
             stairOpenSlot[i] = marks.count
             marks.append(.init(role: .frame, layer: .front))
         }
-        for (i, _) in doc.series.enumerated() {
+        for (i, _) in doc.items.enumerated() {
             labelSlot[i] = marks.count
             marks.append(.init(role: .title, layer: .front, anchor: "start"))
         }
-        for (i, _) in doc.series.enumerated() {
+        for (i, _) in doc.items.enumerated() {
             tagSlot[i] = marks.count
             marks.append(.init(role: .note, layer: .front, anchor: "start"))
         }
         let dynamicCount = marks.count - primaryStart
 
         // Pick a primary untoned series index for crisp ink contrast.
-        let firstStrokeIdx = doc.series.firstIndex { $0.kind == .curve || $0.kind == .line || $0.kind == .stairs }
+        let firstStrokeIdx = doc.items.firstIndex {
+            let k = model.kinds[$0.id]
+            return k == .curve || k == .line || k == .stairs
+        }
 
         var stepMarkLists: [[FlowScene.MarkState]] = []
         stepMarkLists.reserveCapacity(allStates.count)
 
         for stepState in allStates {
+            let itemStates = stepState.items
             var dyn = Array(repeating: FlowScene.MarkState(on: false), count: dynamicCount)
             func setDyn(_ slot: Int, _ st: FlowScene.MarkState) { dyn[slot - primaryStart] = st }
 
@@ -875,21 +691,25 @@ private enum Plot2D {
             var inlineLabels: [CandidateLabel] = []
             var placedRects = reservedRects
 
-            let stateByID = Dictionary(uniqueKeysWithValues: zip(doc.series.map(\.id), stepState))
+            let stateByID = Dictionary(uniqueKeysWithValues: zip(doc.items.map(\.id), itemStates))
 
             // Draw areas first.
-            for (i, s) in doc.series.enumerated() where s.kind == .area {
-                let rs = stepState[i]
-                guard rs.visible, case .area(let firstID, let secondID, let lo, let hi) = rs.payload,
-                      let firstState = stateByID[firstID] else { continue }
+            for (i, item) in doc.items.enumerated() where model.kinds[item.id] == .area {
+                let rs = itemStates[i]
+                guard rs.visible,
+                      let p = payload(for: rs.numbers, in: model.payloads),
+                      case .area(let firstID, let secondID, let lo, let hi) = p,
+                      let firstState = stateByID[firstID],
+                      let firstPayload = payload(for: firstState.numbers, in: model.payloads) else { continue }
                 let clampedLo = max(lo, xScale.min)
                 let clampedHi = min(hi, xScale.max)
                 guard clampedLo < clampedHi else { continue }
 
-                let upperPts = sampleSeries(firstState.payload, from: clampedLo, to: clampedHi, samples: areaSamples)
+                let upperPts = sampleSeries(firstPayload, from: clampedLo, to: clampedHi, samples: areaSamples)
                 let lowerPts: [(x: Double, y: Double)]
-                if let secondID, let secondState = stateByID[secondID] {
-                    lowerPts = sampleSeries(secondState.payload, from: clampedLo, to: clampedHi, samples: areaSamples)
+                if let secondID, let secondState = stateByID[secondID],
+                   let secondPayload = payload(for: secondState.numbers, in: model.payloads) {
+                    lowerPts = sampleSeries(secondPayload, from: clampedLo, to: clampedHi, samples: areaSamples)
                 } else {
                     lowerPts = upperPts.map { ($0.x, 0.0) }
                 }
@@ -929,14 +749,16 @@ private enum Plot2D {
             }
 
             // Draw lines, curves, points, stairs, rules.
-            for (i, s) in doc.series.enumerated() where s.kind != .area {
-                let rs = stepState[i]
-                guard rs.visible, let slot = primarySlot[i] else { continue }
+            for (i, item) in doc.items.enumerated() where model.kinds[item.id] != .area {
+                let kind = model.kinds[item.id]!
+                let rs = itemStates[i]
+                guard rs.visible, let slot = primarySlot[i],
+                      let p = payload(for: rs.numbers, in: model.payloads) else { continue }
                 let tone = rs.tone?.rawValue
                 // Keep first untoned stroke series in ink so multiple series stay readable.
-                let strokeActive = rs.active && (tone != nil || doc.steps.isEmpty ? (i == firstStrokeIdx || doc.series.count <= 2) : true)
+                let strokeActive = rs.active && (tone != nil || doc.steps.isEmpty ? (i == firstStrokeIdx || doc.items.count <= 2) : true)
 
-                switch rs.payload {
+                switch p {
                 case .expr(let expr):
                     let raw = (0..<curveSamples).map { k -> (x: Double, y: Double) in
                         let x = xScale.min + (xScale.max - xScale.min) * Double(k) / Double(curveSamples - 1)
@@ -958,7 +780,7 @@ private enum Plot2D {
                     }
 
                 case .pts(let pts):
-                    switch s.kind {
+                    switch kind {
                     case .line:
                         let mapped = pts.map { (mapX($0.x), mapY($0.y)) }
                         let runs = PlotAxes.clipPolyline(mapped, to: plotRect)

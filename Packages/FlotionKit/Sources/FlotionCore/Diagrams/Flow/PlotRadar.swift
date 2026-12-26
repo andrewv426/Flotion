@@ -99,7 +99,7 @@ private enum PlotRadar {
                 }
                 if headerIssues.isEmpty {
                     for v in nums where v < low || v > high {
-                        issues.append(FlowIssue(line: line, message: "value \(PlotAxes.formatValue(v)) in `\(id)` is outside the range \(PlotAxes.formatValue(low))..\(PlotAxes.formatValue(high))"))
+                        issues.append(FlowIssue(line: line, message: "value \(FlowSyntax.formatNumber(v)) in `\(id)` is outside the range \(FlowSyntax.formatNumber(low))..\(FlowSyntax.formatNumber(high))"))
                     }
                 }
                 return issues
@@ -117,7 +117,7 @@ private enum PlotRadar {
                     }
                     if headerIssues.isEmpty {
                         for v in item.numbers where v < low || v > high {
-                            doc.fail(item.line, "value \(PlotAxes.formatValue(v)) in `\(item.id)` is outside the range \(PlotAxes.formatValue(low))..\(PlotAxes.formatValue(high))")
+                            doc.fail(item.line, "value \(FlowSyntax.formatNumber(v)) in `\(item.id)` is outside the range \(FlowSyntax.formatNumber(low))..\(FlowSyntax.formatNumber(high))")
                         }
                     }
                 }
@@ -163,7 +163,7 @@ private enum PlotRadar {
         // Ring scale numbers slightly right of top spoke.
         for rv in rings {
             let p = point(axis: 0, value: rv)
-            let label = PlotAxes.formatValue(rv)
+            let label = FlowSyntax.formatNumber(rv)
             let lx = p.x + 5, ly = p.y
             marks.append(.init(role: .tick, layer: .front, x: lx, y: ly, anchor: "start"))
             staticStates.append(.init(on: true, text: label, x: lx, y: ly, active: false))

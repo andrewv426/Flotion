@@ -187,7 +187,7 @@ enum PlotAxes {
         if decimals == 0 {
             rounded = clean.rounded()
             if abs(clean - rounded) > max(1e-9, abs(clean) * 1e-9) {
-                return formatValue(clean)
+                return FlowSyntax.formatNumber(clean).replacingOccurrences(of: "-", with: "\u{2212}")
             }
         } else {
             let factor = pow(10, Double(decimals))
@@ -199,29 +199,6 @@ enum PlotAxes {
             return prefix + String(Int64(absVal.rounded()))
         }
         let s = String(format: "%.\(decimals)f", absVal)
-        return prefix + s
-    }
-
-    /// Formats a data value cleanly for small decimals and large integers without noise.
-    static func formatValue(_ value: Double) -> String {
-        guard value.isFinite else { return "0" }
-        if abs(value) < 1e-12 { return "0" }
-        let absVal = abs(value)
-        let prefix = value < 0 ? "\u{2212}" : ""
-        if absVal >= 1000 && abs(absVal - absVal.rounded()) < 1e-6 && absVal < 1e15 {
-            return prefix + String(Int64(absVal.rounded()))
-        }
-        let decimals: Int
-        if absVal >= 100 { decimals = 1 }
-        else if absVal >= 1 { decimals = 2 }
-        else if absVal >= 0.01 { decimals = 3 }
-        else { decimals = 5 }
-        var s = String(format: "%.\(decimals)f", absVal)
-        if s.contains(".") {
-            while s.hasSuffix("0") { s.removeLast() }
-            if s.hasSuffix(".") { s.removeLast() }
-        }
-        if s == "0" { return "0" }
         return prefix + s
     }
 

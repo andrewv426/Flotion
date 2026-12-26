@@ -299,7 +299,7 @@ private enum PlotBars {
                         // Keep a 4-vertex rectangle path even when hidden so height animates from zero.
                         barStates[slot] = .init(on: item.visible, dim: item.dim, d: PlotAxes.rectPath(x: x, y: top, w: barW, h: h), tone: shade, active: item.active)
                         if item.visible {
-                            let vText = PlotAxes.formatValue(val) + unitSuffix
+                            let vText = FlowSyntax.formatNumber(val) + unitSuffix
                             let vy = val >= 0 ? top - 8 : (top + h) + 12
                             valStates[slot] = .init(on: true, dim: item.dim, text: vText, x: x + barW / 2, y: vy, tone: item.tone?.rawValue, active: item.active)
                             minY = min(minY, vy - 8)
@@ -327,7 +327,7 @@ private enum PlotBars {
                     maxY = max(maxY, catY + 10)
 
                     if item.visible {
-                        let vText = PlotAxes.formatValue(val) + unitSuffix
+                        let vText = FlowSyntax.formatNumber(val) + unitSuffix
                         let vy = val >= 0 ? top - 8 : (top + h) + 12
                         valStates[g] = .init(on: true, dim: item.dim, text: vText, x: catX, y: vy, tone: item.tone?.rawValue, active: item.active)
                         minY = min(minY, vy - 8)
@@ -383,7 +383,7 @@ private enum PlotBars {
         // Reserve room left of negative bars so value labels sit cleanly outside instead of overlapping fills or category labels.
         let maxNegValW = scale.min < 0
             ? (doc.items.flatMap(\.allNumbers).flatMap { $0 }.filter { $0 < 0 }
-                .map { FlowText.width(PlotAxes.formatValue($0) + unitSuffix, size: 12, medium: false) + 12 }.max() ?? 0)
+                .map { FlowText.width(FlowSyntax.formatNumber($0) + unitSuffix, size: 12, medium: false) + 12 }.max() ?? 0)
             : 0
         let leftPad = max(maxCatW, maxTagW) + 22 + maxNegValW
         let topPad = grouped ? 34.0 : 18.0
@@ -503,7 +503,7 @@ private enum PlotBars {
                     let slot = g * nSeries + s
                     barStates[slot] = .init(on: item.visible, dim: item.dim, d: PlotAxes.rectPath(x: left, y: y, w: w, h: barH), tone: shade, active: item.active)
                     if item.visible {
-                        let vText = PlotAxes.formatValue(val) + unitSuffix
+                        let vText = FlowSyntax.formatNumber(val) + unitSuffix
                         let vw = FlowText.width(vText, size: 12, medium: false)
                         let vx = val >= 0 ? left + w + 6 : left - vw - 6
                         valStates[slot] = .init(on: true, dim: item.dim, text: vText, x: vx, y: y + barH / 2, tone: item.tone?.rawValue, active: item.active)
