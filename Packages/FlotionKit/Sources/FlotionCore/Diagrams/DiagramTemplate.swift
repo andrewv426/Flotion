@@ -614,7 +614,8 @@ public enum DiagramTemplate {
             if (!S.stepped) return;
             if (e.key === 'ArrowRight') { seek(index + 1); e.preventDefault(); }
             if (e.key === 'ArrowLeft') { seek(index - 1); e.preventDefault(); }
-            if (e.key === ' ') { timer ? stop() : start(); e.preventDefault(); }
+            // A focused button takes Space as a press, as it should.
+            if (e.key === ' ' && !e.target.closest?.('button')) { timer ? stop() : start(); e.preventDefault(); }
           });
 
           window.flotion = { count: S.steps.length, go: seek, index: () => index };

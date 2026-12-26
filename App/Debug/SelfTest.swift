@@ -365,11 +365,20 @@ enum SelfTest {
               const titles = [...document.querySelectorAll('.dot .title')].map(s => s.textContent);
               const ring = parseFloat(getComputedStyle(document.querySelector('.dot span')).outlineOffset) + 2;
               const span = [...document.querySelectorAll('.dot span')].find(s => s.getClientRects().length);
-              return { titles: titles.join('|'), inside: span.getBoundingClientRect().left - ring >= 0 };
+              // Space on a focused station presses it; anywhere else it plays or pauses.
+              const space = target => !target.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+              const playing = () => document.getElementById('play').getAttribute('aria-label') === 'Pause';
+              const onStation = [space(document.querySelector('.dot')), playing()];
+              const onBody = [space(document.body), playing()];
+              space(document.body);
+              return { titles: titles.join('|'), inside: span.getBoundingClientRect().left - ring >= 0,
+                       space: [...onStation, ...onBody, playing()].join(' ') };
             })()
             """) as? [String: Any]
         check(result?["titles"] as? String == "Ask|2|Done", "a step without a title shows its number, got \(String(describing: result?["titles"]))")
         check(result?["inside"] as? Bool == true, "the first station's focus ring stays inside the figure")
+        check(result?["space"] as? String == "false false true true false",
+              "Space on a station is left to the button, and elsewhere toggles play, got \(String(describing: result?["space"]))")
     }
 
     /// A figure without steps has no step text, so VoiceOver reads the nodes on show.
