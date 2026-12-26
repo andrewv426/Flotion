@@ -240,7 +240,7 @@ enum Plot2D {
         var rawRange: String?
         if body.hasPrefix(":") {
             let tail = body.dropFirst().trimmingCharacters(in: .whitespaces)
-            if let eq = FlowSyntax.splitFirst(tail, on: "=") {
+            if let eq = FlowSyntax.splitLast(tail, on: "=") {
                 title = FlowSyntax.unquote(eq.head)
                 rawRange = eq.tail
             } else {
@@ -284,7 +284,7 @@ enum Plot2D {
         default: return
         }
 
-        guard let eq = FlowSyntax.splitFirst(body, on: "=") else {
+        guard let eq = FlowSyntax.splitLast(body, on: "=") else {
             doc.fail(line, "write `\(keyword) id: Label = ...`")
             return
         }

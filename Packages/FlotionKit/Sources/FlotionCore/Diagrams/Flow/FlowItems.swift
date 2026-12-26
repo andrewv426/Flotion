@@ -389,6 +389,16 @@ public enum FlowItems {
         }
     }
 
+    /// Short on purpose: a block of bad lines would repeat a long hint on every line.
+    /// A name that starts with a digit gets the same line with a letter in front, built from the reader's values.
+    static func badNameMessage(head: String, statement: String) -> String {
+        let fix = "k" + head
+        if !head.isEmpty, FlowSyntax.isID(fix) {
+            return "`\(head)` is not a name, since names start with a letter. Try `\(fix): \(statement)`"
+        }
+        return "cannot read this line. Write an item as `id: Label = 8` or `id = 8`"
+    }
+
     private static func readSet(
         body: String,
         line: Int,
@@ -405,7 +415,7 @@ public enum FlowItems {
 
         if let colon = FlowSyntax.splitFirst(body, on: ":") {
             head = colon.head
-            if allowNumbers, let eq = FlowSyntax.splitFirst(colon.tail, on: "=") {
+            if allowNumbers, let eq = FlowSyntax.splitLast(colon.tail, on: "=") {
                 newLabel = FlowSyntax.unquote(eq.head)
                 rawNumbers = eq.tail
             } else {
@@ -531,7 +541,7 @@ public enum FlowItems {
 
         if let colon = FlowSyntax.splitFirst(s, on: ":") {
             head = colon.head
-            if allowNumbers, let eq = FlowSyntax.splitFirst(colon.tail, on: "=") {
+            if allowNumbers, let eq = FlowSyntax.splitLast(colon.tail, on: "=") {
                 label = FlowSyntax.unquote(eq.head)
                 rawNumbers = eq.tail
             } else {
@@ -545,7 +555,7 @@ public enum FlowItems {
         }
 
         guard FlowSyntax.isID(head) else {
-            doc.fail(line, "cannot read this line. Write an item as `id: Label = 8` or `id = 8`")
+            doc.fail(line, badNameMessage(head: head, statement: s))
             return
         }
         if reserved.contains(head) {
