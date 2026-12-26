@@ -1099,6 +1099,23 @@ enum SelfTest {
                     w.setFrame(NSRect(origin: frame.origin, size: NSSize(width: 820, height: frame.height)), display: true)
                     await pause(500)
                     snapshot("14-narrow-with-assistant")
+                    // Too narrow for the figure's menu button left of the figure: it must stay on the page.
+                    if let row = model.editor?.blocks.firstIndex(where: { $0.type == .diagram }).map({ $0 + 1 }) {
+                        table.scrollRowToVisible(row)
+                        if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? DiagramBlockCell,
+                           controller.selectDiagram(cell.blockID) {
+                            cell.layoutSubtreeIfNeeded()
+                            await pause(200)
+                            window()?.displayIfNeeded()
+                            snapshot("14b-narrow-figure-menu")
+                            let button = cell.actionsButton.frame, title = cell.titleLabel.frame
+                            check(cell.bounds.contains(button) && !button.intersects(title) && !cell.actionsButton.isHidden,
+                                  "on a narrow page the figure's menu button stays in its row, clear of the title, got \(button) in \(cell.bounds.size), title \(title)")
+                            controller.clearDiagramSelection()
+                        } else {
+                            check(false, "the figure can be selected on a narrow page")
+                        }
+                    }
                     w.setFrame(frame, display: true)
                     await pause(300)
                 }

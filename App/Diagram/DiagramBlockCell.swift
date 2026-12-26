@@ -186,7 +186,13 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
             .insetBy(dx: frameless ? -DiagramTemplate.flowBleed : 0, dy: 0)
         selectionView.frame = NSRect(x: x, y: captionY, width: width, height: frameView.frame.maxY - captionY)
             .insetBy(dx: -Self.selectionOutset.width, dy: -Self.selectionOutset.height)
-        actionsButton.frame = NSRect(x: selectionView.frame.minX - 28, y: captionY - 2, width: 24, height: 22)
+        if selectionView.frame.minX - 28 >= 4 {
+            actionsButton.frame = NSRect(x: selectionView.frame.minX - 28, y: captionY - 2, width: 24, height: 22)
+        } else {
+            // No room left of the figure on a narrow page: end the caption row, with the title cut short for it.
+            actionsButton.frame = NSRect(x: x + width - 24, y: captionY - 2, width: 24, height: 22)
+            titleLabel.frame.size.width = max(0, titleLabel.frame.width - 28)
+        }
         webView?.frame = frameless ? frameView.bounds : frameView.bounds.insetBy(dx: 1, dy: 1)
     }
 
