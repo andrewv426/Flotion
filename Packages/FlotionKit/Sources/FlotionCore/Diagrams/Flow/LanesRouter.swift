@@ -1,257 +1,319 @@
 import Foundation
 
-/// Picks orthogonal routes for `lanes` arrows. No route crosses a bar that is not its end, two routes never share
-/// a stretch or touch at a bend, and no route runs along an `at` line.
-/// A route leaves its source beside the bar or off its top or bottom edge, runs on a free track between bar rows,
-/// and enters its target beside the bar or from above or below.
-struct LanesRouter {
-    /// Arrowhead tip gap plus head length: the last run into a bar must be at least this long to hold the head.
+/// Draws the dependency arrows of a `lanes` figure by a fixed construction, so no dependency is refused.
+/// An arrow leaves its source bar at the end and enters its target at the start. Three shapes:
+/// - straight: same row, room between, nothing in the way. One plain arrow into the target's left edge.
+/// - bend: right along the source row, then one corner down or up into the target.
+/// - track: out of the source, along a free track in the gap beside the target's row, then into the target.
+/// A vertical may pass behind a bar. A horizontal run never touches a bar other than its own ends.
+enum LanesRouter {
+    static let stubLength = 7.0
+    /// Arrows leaving one bar are spaced this far apart, one step higher and further right each.
+    static let exitStep = 6.0
+    static let entryInset = 8.0
+    /// Arrows entering one bar are spaced this far apart along its start.
+    static let entryStep = 8.0
+    /// The last run into a bar. Long enough to hold the arrowhead.
     static let entryRun = 11.0
-    static let channelStep = 4.0
-    static let channelCount = 6
-    static let trackSpacing = 5.0
-    /// Two routes closer than this read as one line.
+    static let trackStep = 6.0
+    static let straightMinGap = 14.0
+    /// A vertical this close to an `at` line is moved sideways.
+    static let markerClearance = 4.0
+    /// Two bars of one lane joined by a dependency and closer than this (pt) go on different rows.
+    static let separateRowsBelow = 30.0
+    /// Two lines closer than this read as one line.
     static let lineTolerance = 3.5
-    /// Search budget per arrow. A figure that needs more is refused with an issue rather than drawn wrong.
-    static let maxChecks = 4000
 
-    let boxes: [LanesGeo.Box]
-    let markerXs: [Double]
-    let tracks: [Double]
-    let minEntryX: Double
+    /// Nearest-first shifts tried when a vertical column is taken by another arrow.
+    static let columnOffsets: [Double] = {
+        var out: [Double] = [0]
+        for step in 1...20 {
+            out.append(4 * Double(step))
+            out.append(-4 * Double(step))
+        }
+        return out
+    }()
+    static let edgeOffsets: [Double] = (0...4).map { Double(4 * $0) }
 
-    private var drawn = RouteIndex()
-    private var checks = 0
-
-    init(boxes: [LanesGeo.Box], markerXs: [Double], minEntryX: Double) {
-        self.boxes = boxes
-        self.markerXs = markerXs
-        self.minEntryX = minEntryX
-        self.tracks = LanesRouter.trackYs(boxes)
+    struct Span {
+        var x0: Double
+        var x1: Double
     }
 
-    /// Horizontal track positions in every gap between bar rows (bars padded by 3 pt).
-    static func trackYs(_ boxes: [LanesGeo.Box]) -> [Double] {
-        let bands = boxes.map { ($0.y0 - 3, $0.y1 + 3) }.sorted { $0.0 < $1.0 }
-        var merged: [(Double, Double)] = []
-        for band in bands {
-            if let last = merged.last, band.0 <= last.1 {
-                merged[merged.count - 1].1 = max(last.1, band.1)
-            } else {
-                merged.append(band)
-            }
-        }
-        var ys: [Double] = []
-        for (above, below) in zip(merged, merged.dropFirst()) {
-            var y = above.1 + trackSpacing / 2
-            while y <= below.0 - trackSpacing / 2 {
-                ys.append(y)
-                y += trackSpacing
-            }
-        }
-        return ys
+    enum Shape {
+        case straight, bend, track
     }
 
-    /// The first clear route, recorded so later routes keep clear of it. Nil when none is clear within the budget.
-    mutating func route(from: Int, to: Int, start: FlowPoint, end: FlowPoint) -> [FlowPoint]? {
-        checks = 0
-        let req = Request(from: from, to: to, start: start, end: end)
-        if let straight = straightRoute(req) {
-            commit(straight)
-            return straight
-        }
-        let exits = [Port(point: start, horizontal: true, side: 0)] + Port.edges(of: boxes[from])
-        let entries = [Port(point: end, horizontal: true, side: 0)] + Port.edges(of: boxes[to])
-        let startColumns = exitChannels(from: start.x)
-        let endColumns = entryChannels(before: end.x)
-        let mid = (start.y + end.y) / 2
-        for track in tracks.sorted(by: { abs($0 - mid) < abs($1 - mid) }) {
-            for ex in exits where ex.allows(track) {
-                for en in entries where en.allows(track) && (en.horizontal || abs(track - en.point.y) >= LanesRouter.entryRun) {
-                    if let pts = route(ex, en, track: track, startColumns: startColumns, endColumns: endColumns, req: req) {
-                        commit(pts)
-                        return pts
-                    }
-                    if checks > LanesRouter.maxChecks { return nil }
-                }
-            }
-        }
-        return nil
-    }
-
-    private struct Request {
+    struct Arrow {
         var from: Int
         var to: Int
-        var start: FlowPoint
-        var end: FlowPoint
+        var shape: Shape
+        /// Order among the arrows that leave `from`.
+        var exitOrdinal: Int
+        /// The column the arrow leaves on. Track shape: the vertical that drops or rises into the gap.
+        var exitX: Double
+        /// The column the arrow enters the target on.
+        var entryX: Double
+        /// Track shape only: the stub is blocked by another bar, so the arrow leaves the source's top or bottom edge.
+        var fromEdge = false
+        /// Track shape only: gap index, 0 through the slot count. Gap g lies above slot g.
+        var gap = -1
+        /// Track shape only: the target is the lower of the two bars beside the gap.
+        var targetIsLower = false
+        /// Track shape only: place among the tracks of its gap and side.
+        var trackOrdinal = 0
     }
 
-    /// A place where a route touches a bar: beside it (`horizontal`), or straight off its top or bottom edge.
-    /// `side` is the direction the track must lie from the point: +1 below, -1 above, 0 beside the bar.
-    private struct Port {
-        var point: FlowPoint
-        var horizontal: Bool
-        var side: Double
+    struct Plan {
+        var arrows: [Arrow]
+        /// Per gap, the number of tracks on the upper side and on the lower side.
+        var upper: [Int]
+        var lower: [Int]
+    }
 
-        func allows(_ track: Double) -> Bool {
-            side == 0 || (track - point.y) * side > 0
+    /// Chooses a shape and columns for every dependency. Uses only bar spans and rows, never heights.
+    /// - Parameters:
+    ///   - slot: the row slot of each bar. Slots run top to bottom across lanes.
+    static func plan(spans: [Span], slot: [Int], slotCount: Int, deps: [(from: Int, to: Int)], markerXs: [Double]) -> Plan {
+        var outCount = Array(repeating: 0, count: spans.count)
+        var inCount = Array(repeating: 0, count: spans.count)
+        var arrows: [Arrow] = []
+        arrows.reserveCapacity(deps.count)
+
+        // Columns already taken by a vertical of another arrow. Two verticals closer than a line width read as one.
+        var columns: [Double] = []
+        /// The nearest column to `x` within `lo...hi` that is clear of `at` lines and of every column taken so far.
+        /// Falls back to `x` itself when none is clear.
+        func freeColumn(_ x: Double, _ lo: Double, _ hi: Double, offsets: [Double] = columnOffsets) -> Double {
+            for d in offsets {
+                let c = x + d
+                guard c >= lo, c <= hi else { continue }
+                guard !markerXs.contains(where: { abs($0 - c) < markerClearance }) else { continue }
+                guard !columns.contains(where: { abs($0 - c) < lineTolerance }) else { continue }
+                return c
+            }
+            return x
+        }
+        func reserve(_ x: Double) { columns.append(x) }
+        /// True when a bar other than `skip` in `row` reaches into the x range `lo...hi`.
+        func rowBusy(_ row: Int, _ lo: Double, _ hi: Double, skip: [Int]) -> Bool {
+            for i in spans.indices where slot[i] == row && !skip.contains(i) {
+                if spans[i].x0 < hi + 0.5 && spans[i].x1 > lo - 0.5 { return true }
+            }
+            return false
         }
 
-        /// The top and bottom edge points of a bar, a few steps in from its ends so arrows do not stack on a corner.
-        static func edges(of box: LanesGeo.Box) -> [Port] {
-            [box.x1 - 4, box.x0 + 4].flatMap { x in
-                [Port(point: FlowPoint(x: x, y: box.y1), horizontal: false, side: 1),
-                 Port(point: FlowPoint(x: x, y: box.y0), horizontal: false, side: -1)]
+        for (from, to) in deps {
+            let a = spans[from], b = spans[to]
+            let sA = slot[from], sB = slot[to]
+            let k = outCount[from]
+            outCount[from] += 1
+            let j = inCount[to]
+            inCount[to] += 1
+            let entryRaw = min(max(b.x0 + entryInset + entryStep * Double(j), b.x0 + 4), b.x1 - 4)
+
+            if sA == sB, k == 0, b.x0 - a.x1 >= straightMinGap, !rowBusy(sA, a.x1, b.x0, skip: [from, to]) {
+                arrows.append(Arrow(from: from, to: to, shape: .straight, exitOrdinal: k, exitX: a.x1, entryX: b.x0))
+                continue
+            }
+            if sA != sB {
+                let entryX = freeColumn(entryRaw, b.x0 + 1, b.x1 - 1)
+                if entryX >= a.x1 + 8, !rowBusy(sA, a.x1, entryX, skip: [from]) {
+                    reserve(entryX)
+                    arrows.append(Arrow(from: from, to: to, shape: .bend, exitOrdinal: k, exitX: a.x1, entryX: entryX))
+                    continue
+                }
+            }
+
+            var arrow = Arrow(from: from, to: to, shape: .track, exitOrdinal: k, exitX: a.x1, entryX: entryRaw)
+            let stubRaw = a.x1 + stubLength + exitStep * Double(k)
+            if rowBusy(sA, a.x1, stubRaw, skip: [from]) {
+                arrow.fromEdge = true
+                // An edge exit stays within 6 pt steps of the bar's end, so it only moves right.
+                arrow.exitX = freeColumn(max(a.x0 + 4, a.x1 - 6 - exitStep * Double(k)), a.x0 + 4, a.x1 - 2, offsets: edgeOffsets)
+            } else {
+                arrow.exitX = freeColumn(stubRaw, a.x1 + 1, .infinity)
+            }
+            reserve(arrow.exitX)
+            arrow.entryX = freeColumn(entryRaw, b.x0 + 1, b.x1 - 1)
+            reserve(arrow.entryX)
+            if sB > sA {
+                arrow.gap = sB
+                arrow.targetIsLower = true
+            } else {
+                arrow.gap = sB + 1
+            }
+            arrows.append(arrow)
+        }
+
+        // Tracks in one gap and on one side get their own ordinal where their x ranges overlap.
+        var upper = Array(repeating: 0, count: slotCount + 1)
+        var lower = Array(repeating: 0, count: slotCount + 1)
+        var placed: [(gap: Int, lower: Bool, ordinal: Int, lo: Double, hi: Double)] = []
+        for i in arrows.indices where arrows[i].shape == .track {
+            let r = arrows[i]
+            let lo = min(r.exitX, r.entryX) - 3, hi = max(r.exitX, r.entryX) + 3
+            var ordinal = 0
+            while placed.contains(where: { $0.gap == r.gap && $0.lower == r.targetIsLower && $0.ordinal == ordinal && $0.lo < hi && lo < $0.hi }) {
+                ordinal += 1
+            }
+            arrows[i].trackOrdinal = ordinal
+            placed.append((r.gap, r.targetIsLower, ordinal, lo, hi))
+            if r.targetIsLower {
+                lower[r.gap] = max(lower[r.gap], ordinal + 1)
+            } else {
+                upper[r.gap] = max(upper[r.gap], ordinal + 1)
             }
         }
+        return Plan(arrows: arrows, upper: upper, lower: lower)
     }
 
-    private func straightRoute(_ req: Request) -> [FlowPoint]? {
-        guard abs(req.start.y - req.end.y) < 0.5, req.start.x < req.end.x else { return nil }
-        let pts = [req.start, req.end]
-        return isFree(pts, req) ? pts : nil
+    /// Height a gap needs for its tracks. Upper tracks sit 11 pt below the gap top and lower tracks 11 pt above its bottom,
+    /// so the two sides never meet while the gap holds 16 pt plus 6 pt per track.
+    static func gapHeight(base: Double, upper: Int, lower: Int) -> Double {
+        let tracks = upper + lower
+        return tracks > 0 ? max(base, 16 + trackStep * Double(tracks)) : base
     }
 
-    /// Joins an exit port to an entry port through one track. Each leg is checked before the next is tried.
-    private mutating func route(
-        _ ex: Port, _ en: Port, track: Double, startColumns: [Double], endColumns: [Double], req: Request
-    ) -> [FlowPoint]? {
-        let exitColumns = ex.horizontal ? startColumns : [ex.point.x]
-        let entryColumns = en.horizontal ? endColumns : [en.point.x]
-        for xc in exitColumns {
-            let exitLeg = ex.horizontal
-                ? [ex.point, FlowPoint(x: xc, y: ex.point.y), FlowPoint(x: xc, y: track)]
-                : [ex.point, FlowPoint(x: xc, y: track)]
-            checks += 1
-            guard clear(exitLeg, req) else { continue }
-            for xe in entryColumns where abs(xc - xe) > 1 {
-                let entryLeg = en.horizontal
-                    ? [FlowPoint(x: xe, y: track), FlowPoint(x: xe, y: en.point.y), en.point]
-                    : [FlowPoint(x: xe, y: track), en.point]
-                checks += 1
-                guard clear(entryLeg, req) else { continue }
-                let pts = exitLeg + entryLeg
-                if isFree(pts, req) { return pts }
+    /// Routes every arrow in order. An arrow that would share a stretch with one already drawn tries, in turn, the other
+    /// tracks of its gap (the gap already holds them), then the nearest clear entry column on its bar, and for a track
+    /// that leaves a bar's edge or a stub, the nearest clear exit column. Only tracks and columns are searched.
+    static func routeAll(_ plan: Plan, boxes: [LanesGeo.Box], gapTop: [Double], gapH: [Double], markerXs: [Double]) -> [[FlowPoint]] {
+        var drawn: [(FlowPoint, FlowPoint)] = []
+        var routes: [[FlowPoint]] = []
+        routes.reserveCapacity(plan.arrows.count)
+        for original in plan.arrows {
+            var arrow = original
+            var pts = points(arrow, boxes: boxes, gapTop: gapTop, gapH: gapH)
+            if clashes(pts, drawn) {
+                let b = boxes[arrow.to]
+                let entries = columnCandidates(near: arrow.entryX, lo: b.x0 + 1, hi: b.x1 - 1, markerXs: markerXs)
+                let tracks = trackChoices(arrow, plan)
+                search: for track in tracks {
+                    var trial = arrow
+                    trial.trackOrdinal = track
+                    for x in entries {
+                        trial.entryX = x
+                        let candidate = points(trial, boxes: boxes, gapTop: gapTop, gapH: gapH)
+                        if !clashes(candidate, drawn) {
+                            arrow = trial
+                            pts = candidate
+                            break search
+                        }
+                    }
+                }
             }
+            if clashes(pts, drawn), arrow.shape == .track {
+                // A stub leaves the source's end and may move right; an edge exit stays on the source's edge.
+                let a = boxes[arrow.from]
+                let range = arrow.fromEdge ? (a.x0 + 4, a.x1 - 2) : (a.x1 + 1, a.x1 + 400)
+                let exits = columnCandidates(near: arrow.exitX, lo: range.0, hi: range.1, markerXs: markerXs)
+                search: for x in exits {
+                    var trial = arrow
+                    trial.exitX = x
+                    let candidate = points(trial, boxes: boxes, gapTop: gapTop, gapH: gapH)
+                    if !clashes(candidate, drawn) {
+                        arrow = trial
+                        pts = candidate
+                        break search
+                    }
+                }
+            }
+            for (a, b) in zip(pts, pts.dropFirst()) { drawn.append((a, b)) }
+            routes.append(pts)
         }
-        return nil
+        return routes
     }
 
-    /// A full route: every leg clear, and no bend lying on a route already drawn.
-    private func isFree(_ pts: [FlowPoint], _ req: Request) -> Bool {
-        clear(pts, req) && !pts.contains { drawn.touches($0) }
+    /// The arrow's own track first, then the other tracks of its gap and side. Other shapes keep their one choice.
+    static func trackChoices(_ arrow: Arrow, _ plan: Plan) -> [Int] {
+        guard arrow.shape == .track, arrow.gap >= 0 else { return [arrow.trackOrdinal] }
+        let count = arrow.targetIsLower ? plan.lower[arrow.gap] : plan.upper[arrow.gap]
+        return [arrow.trackOrdinal] + (0..<count).filter { $0 != arrow.trackOrdinal }
     }
 
-    /// Legs clear of every bar (own ends may be touched on their edge), every `at` line, and every route drawn so far.
-    private func clear(_ pts: [FlowPoint], _ req: Request) -> Bool {
-        for (a, b) in zip(pts, pts.dropFirst()) where !segmentIsClear(a, b, req) { return false }
-        return true
-    }
-
-    private func segmentIsClear(_ a: FlowPoint, _ b: FlowPoint, _ req: Request) -> Bool {
-        if abs(a.x - b.x) < 0.5, markerXs.contains(where: { abs($0 - a.x) < LanesRouter.lineTolerance }) { return false }
-        for (idx, box) in boxes.enumerated() {
-            let zone = idx == req.from || idx == req.to ? box.padded(-0.5) : box.padded(0.5)
-            if zone.intersectsSegment(a, b) { return false }
+    /// Columns within `lo...hi`, nearest `x` first, 1.5 pt apart, away from `at` lines.
+    static func columnCandidates(near x: Double, lo: Double, hi: Double, markerXs: [Double]) -> [Double] {
+        var out: [Double] = []
+        var step = 0
+        while step <= 400 {
+            for c in [x + Double(step) * 1.5, x - Double(step) * 1.5] where c >= lo && c <= hi {
+                if !markerXs.contains(where: { abs($0 - c) < markerClearance }) { out.append(c) }
+            }
+            step += 1
+            if out.count >= 60 { break }
         }
-        return !drawn.conflicts(a, b)
+        return out
     }
 
-    private mutating func commit(_ pts: [FlowPoint]) {
-        drawn.add(pts)
-    }
-
-    /// True when point `p` lies on the axis-aligned segment `a`-`b` (a bend or end touching a route).
-    static func onSegment(_ p: FlowPoint, _ a: FlowPoint, _ b: FlowPoint) -> Bool {
-        if abs(a.y - b.y) < 0.5 {
-            return abs(p.y - a.y) < 0.5 && p.x >= min(a.x, b.x) - 0.5 && p.x <= max(a.x, b.x) + 0.5
-        }
-        return abs(p.x - a.x) < 0.5 && p.y >= min(a.y, b.y) - 0.5 && p.y <= max(a.y, b.y) + 0.5
-    }
-
-    /// Columns to leave a source edge on, nearest first. Columns 3 pt clear of a bar edge come before tight ones (1 pt).
-    private func exitChannels(from x: Double) -> [Double] {
-        var near = (0..<LanesRouter.channelCount).map { x + 1 + Double($0) * LanesRouter.channelStep }
-        var tight: [Double] = []
-        for box in boxes {
-            near += [box.x1 + 3, box.x0 - 3].filter { $0 > x + 0.5 }
-            tight += [box.x1 + 1, box.x0 - 1].filter { $0 > x + 0.5 }
-        }
-        return LanesRouter.sortedChannels(near: near, tight: tight, origin: x)
-    }
-
-    /// Columns to enter a target edge from, nearest its entry run first. Columns 3 pt clear of a bar edge come first.
-    private func entryChannels(before x: Double) -> [Double] {
-        let origin = x - LanesRouter.entryRun
-        var near = (0..<LanesRouter.channelCount).map { origin - Double($0) * LanesRouter.channelStep }
-        var tight: [Double] = []
-        for box in boxes {
-            near += [box.x1 + 3, box.x0 - 3].filter { $0 < origin - 0.5 }
-            tight += [box.x1 + 1, box.x0 - 1].filter { $0 < origin - 0.5 }
-        }
-        return LanesRouter.sortedChannels(near: near, tight: tight, origin: origin).filter { $0 >= minEntryX }
-    }
-
-    private static func sortedChannels(near: [Double], tight: [Double], origin: Double) -> [Double] {
-        let clear = Set(near.map { ($0 * 10).rounded() / 10 })
-        let loose = Set(tight.map { ($0 * 10).rounded() / 10 }).subtracting(clear)
-        let byDistance = { (a: Double, b: Double) in abs(a - origin) < abs(b - origin) }
-        return Array(clear.sorted(by: byDistance).prefix(40)) + Array(loose.sorted(by: byDistance).prefix(20))
-    }
-}
-
-/// Routes already drawn, bucketed by coordinate so a new leg only compares with the few lines near it.
-struct RouteIndex {
-    private static let bucketSize = 8.0
-    private var horizontal: [Int: [(y: Double, x0: Double, x1: Double)]] = [:]
-    private var vertical: [Int: [(x: Double, y0: Double, y1: Double)]] = [:]
-    private var points: [Int: [FlowPoint]] = [:]
-
-    private static func bucket(_ v: Double) -> Int { Int((v / bucketSize).rounded(.down)) }
-
-    mutating func add(_ pts: [FlowPoint]) {
+    /// True when a segment of `pts` shares a stretch with a drawn segment: parallel and within a line width, overlapping.
+    static func clashes(_ pts: [FlowPoint], _ drawn: [(FlowPoint, FlowPoint)]) -> Bool {
         for (a, b) in zip(pts, pts.dropFirst()) {
-            if abs(a.y - b.y) < 0.5 {
-                horizontal[Self.bucket(a.y), default: []].append((a.y, min(a.x, b.x), max(a.x, b.x)))
-            } else if abs(a.x - b.x) < 0.5 {
-                vertical[Self.bucket(a.x), default: []].append((a.x, min(a.y, b.y), max(a.y, b.y)))
-            }
-        }
-        for p in pts { points[Self.bucket(p.y), default: []].append(p) }
-    }
-
-    /// True when the segment a-b runs along a drawn line and shares a stretch, or meets a drawn bend or end.
-    func conflicts(_ a: FlowPoint, _ b: FlowPoint) -> Bool {
-        let tolerance = LanesRouter.lineTolerance
-        if abs(a.y - b.y) < 0.5 {
-            let lo = min(a.x, b.x), hi = max(a.x, b.x)
-            for k in Self.bucket(a.y - tolerance)...Self.bucket(a.y + tolerance) {
-                for s in horizontal[k] ?? [] where abs(s.y - a.y) < tolerance && min(hi, s.x1) - max(lo, s.x0) > 0.5 {
-                    return true
+            let vertical = abs(a.x - b.x) < 0.5
+            let horizontal = abs(a.y - b.y) < 0.5
+            for (c, d) in drawn {
+                if vertical, abs(c.x - d.x) < 0.5, abs(a.x - c.x) < lineTolerance {
+                    if min(max(a.y, b.y), max(c.y, d.y)) - max(min(a.y, b.y), min(c.y, d.y)) > 0.5 { return true }
+                }
+                if horizontal, abs(c.y - d.y) < 0.5, abs(a.y - c.y) < lineTolerance {
+                    if min(max(a.x, b.x), max(c.x, d.x)) - max(min(a.x, b.x), min(c.x, d.x)) > 0.5 { return true }
                 }
             }
-        } else if abs(a.x - b.x) < 0.5 {
-            let lo = min(a.y, b.y), hi = max(a.y, b.y)
-            for k in Self.bucket(a.x - tolerance)...Self.bucket(a.x + tolerance) {
-                for s in vertical[k] ?? [] where abs(s.x - a.x) < tolerance && min(hi, s.y1) - max(lo, s.y0) > 0.5 {
-                    return true
-                }
-            }
-        }
-        for k in Self.bucket(min(a.y, b.y) - 0.5)...Self.bucket(max(a.y, b.y) + 0.5) {
-            for p in points[k] ?? [] where LanesRouter.onSegment(p, a, b) { return true }
         }
         return false
     }
 
-    /// True when point `p` lies on a drawn line.
-    func touches(_ p: FlowPoint) -> Bool {
-        for s in horizontal[Self.bucket(p.y)] ?? [] where abs(s.y - p.y) < 0.5 && p.x >= s.x0 - 0.5 && p.x <= s.x1 + 0.5 {
-            return true
+    /// The polyline of one arrow, from the source's end to the target's start.
+    static func points(_ arrow: Arrow, boxes: [LanesGeo.Box], gapTop: [Double], gapH: [Double]) -> [FlowPoint] {
+        let a = boxes[arrow.from], b = boxes[arrow.to]
+        let yA = a.midY
+        let k = Double(arrow.exitOrdinal)
+        switch arrow.shape {
+        case .straight:
+            return [FlowPoint(x: a.x1, y: yA), FlowPoint(x: b.x0, y: yA)]
+        case .bend:
+            let sgn: Double = b.midY > yA ? 1 : -1
+            let yS = yA - sgn * exitStep * k
+            let yEdge = sgn > 0 ? b.y0 : b.y1
+            return withoutRepeats([
+                FlowPoint(x: a.x1, y: yS),
+                FlowPoint(x: arrow.entryX, y: yS),
+                FlowPoint(x: arrow.entryX, y: yEdge),
+            ])
+        case .track:
+            let g = arrow.gap
+            let kt = Double(arrow.trackOrdinal)
+            let trackY = arrow.targetIsLower
+                ? gapTop[g] + gapH[g] - entryRun - trackStep * kt
+                : gapTop[g] + entryRun + trackStep * kt
+            let yEdge = arrow.targetIsLower ? b.y0 : b.y1
+            let sgn: Double = trackY > yA ? 1 : -1
+            if arrow.fromEdge {
+                let yS = sgn > 0 ? a.y1 : a.y0
+                return withoutRepeats([
+                    FlowPoint(x: arrow.exitX, y: yS),
+                    FlowPoint(x: arrow.exitX, y: trackY),
+                    FlowPoint(x: arrow.entryX, y: trackY),
+                    FlowPoint(x: arrow.entryX, y: yEdge),
+                ])
+            }
+            let yS = yA - sgn * exitStep * k
+            return withoutRepeats([
+                FlowPoint(x: a.x1, y: yS),
+                FlowPoint(x: arrow.exitX, y: yS),
+                FlowPoint(x: arrow.exitX, y: trackY),
+                FlowPoint(x: arrow.entryX, y: trackY),
+                FlowPoint(x: arrow.entryX, y: yEdge),
+            ])
         }
-        for s in vertical[Self.bucket(p.x)] ?? [] where abs(s.x - p.x) < 0.5 && p.y >= s.y0 - 0.5 && p.y <= s.y1 + 0.5 {
-            return true
+    }
+
+    private static func withoutRepeats(_ pts: [FlowPoint]) -> [FlowPoint] {
+        var out: [FlowPoint] = []
+        for p in pts {
+            if let last = out.last, abs(last.x - p.x) < 0.5, abs(last.y - p.y) < 0.5 { continue }
+            out.append(p)
         }
-        return false
+        return out
     }
 }

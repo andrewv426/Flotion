@@ -17,6 +17,8 @@ enum LanesLayout {
     static let signalHeight = 24.0
     static let signalRowGap = 14.0
     static let markerRowHeight = 18.0
+    /// Gap between an `at` line and its label.
+    static let markerLabelGap = 5.0
     static let axisGap = 12.0
     static let tickLength = 5.0
     static let axisLabelOffset = 18.0
@@ -51,9 +53,11 @@ enum LanesLayout {
         var labelY: Double
         var row: Int
         var labelWidth: Double
+        /// The label sits to the right of its own `at` line, starting here.
+        var labelX: Double
 
         var textBox: LanesGeo.Box {
-            LanesGeo.textBox(x: x, y: labelY, width: labelWidth, size: 12, anchor: "middle")
+            LanesGeo.textBox(x: labelX, y: labelY, width: labelWidth, size: 12, anchor: "start")
         }
     }
 
@@ -77,7 +81,15 @@ enum LanesLayout {
         var laneY: [Double] = []
         var laneHeights: [Double] = []
         var laneSubRows: [Int] = []
+        /// The first row slot of each lane. Slots run top to bottom across all lanes.
+        var laneSlotStart: [Int] = []
         var barSubRow: [Int] = []
+        var barY: [Double] = []
+        /// Gap g lies above slot g; the last gap lies below the last slot. Arrow tracks sit in these gaps.
+        var gapTop: [Double] = []
+        var gapH: [Double] = []
+        var slotY: [Double] = []
+        var plan = LanesRouter.Plan(arrows: [], upper: [], lower: [])
         var signalY: [Double] = []
         var markerZoneTop: Double = 0
         var plotTop: Double = 0
@@ -112,11 +124,10 @@ enum LanesLayout {
 
         let placedMarkers = placeMarkers(model.markers, axis: axis, measure: measure)
         let markerRows = (placedMarkers.map(\.row).max() ?? -1) + 1
-        let geo = computeRows(model, markerRows: markerRows)
+        let geo = computeRows(model, markerRows: markerRows, axis: axis, markerXs: placedMarkers.map(\.x))
         // Arrows depend on bar boxes only, so route first and then keep outside labels off them.
-        let placedBarsForRoutes = placeBars(model, axis: axis, geo: geo, measure: measure)
-        let routed = routeDependencies(model, placedBars: placedBarsForRoutes, markerXs: placedMarkers.map(\.x), axis: axis)
-        let placedBars = placeBars(model, axis: axis, geo: geo, routes: routed.routes, measure: measure)
+        let placedDeps = routeDependencies(model, geo: geo, axis: axis, markerXs: placedMarkers.map(\.x))
+        let placedBars = placeBars(model, axis: axis, geo: geo, routes: placedDeps, measure: measure)
 
         let placedSignals = model.signals.enumerated().map { i, sig in
             buildSignalGeometry(sig, yTop: geo.signalY[i], yBot: geo.signalY[i] + signalHeight, axis: axis, measure: measure)
@@ -142,12 +153,6 @@ enum LanesLayout {
         let unitWidth = axis.unitText.map { measure($0, size: 12, medium: false) } ?? 0
         let maxContentX = max(axis.right, barLabelMaxX, markerMaxX, lastTickRight)
 
-        let placedDeps = routed.routes
-        let unroutable = routed.failed.map { index -> FlowIssue in
-            let dep = model.dependencies[index]
-            return FlowIssue(line: dep.line, message: "cannot draw `\(dep.fromID) -> \(dep.toID)` without crossing another bar; put one of the bars on another lane or leave a gap")
-        }
-        guard unroutable.isEmpty else { return (nil, unroutable) }
         let depMaxX = placedDeps.flatMap { $0 }.map(\.x).max() ?? axis.right
         let depMaxY = placedDeps.flatMap { $0 }.map(\.y).max() ?? geo.plotBottom
         let depMinY = placedDeps.flatMap { $0 }.map(\.y).min() ?? geo.plotTop
@@ -247,16 +252,24 @@ enum LanesLayout {
     }
     // MARK: Row Packing
 
-    static func computeRows(_ model: LanesModel, markerRows: Int) -> RowGeometry {
+    static func computeRows(_ model: LanesModel, markerRows: Int, axis: Axis, markerXs: [Double]) -> RowGeometry {
         var geo = RowGeometry()
         geo.markerZoneTop = margin
         let markerZoneHeight = markerRows > 0 ? Double(markerRows) * markerRowHeight + 8 : 0
         geo.plotTop = geo.markerZoneTop + markerZoneHeight
 
+        var partners = Array(repeating: Set<Int>(), count: model.bars.count)
+        for dep in model.dependencies {
+            partners[dep.fromBar].insert(dep.toBar)
+            partners[dep.toBar].insert(dep.fromBar)
+        }
+        let ptPerUnit = axis.width / max(1e-9, axis.maxVal - axis.minVal)
+
         var laneSubRows = Array(repeating: 1, count: model.lanes.count)
         var barSubRow = Array(repeating: 0, count: model.bars.count)
 
         // Greedy interval packing per lane: overlapping bars take extra rows, touching bars share a row.
+        // A bar joined to the bar before it by a dependency and closer than `separateRowsBelow` takes another row.
         for laneIdx in model.lanes.indices {
             let indices = model.bars.indices
                 .filter { model.bars[$0].laneIndex == laneIdx }
@@ -265,31 +278,70 @@ enum LanesLayout {
                     return model.bars[a].end < model.bars[b].end
                 }
             var rowEnds: [Double] = []
+            var rowLast: [Int] = []
             for idx in indices {
                 let bar = model.bars[idx]
-                if let fit = rowEnds.firstIndex(where: { $0 <= bar.start + 1e-9 }) {
+                let fit = rowEnds.indices.first { r in
+                    guard rowEnds[r] <= bar.start + 1e-9 else { return false }
+                    let tooClose = partners[idx].contains(rowLast[r])
+                        && (bar.start - rowEnds[r]) * ptPerUnit < LanesRouter.separateRowsBelow
+                    return !tooClose
+                }
+                if let fit {
                     barSubRow[idx] = fit
                     rowEnds[fit] = bar.end
+                    rowLast[fit] = idx
                 } else {
                     barSubRow[idx] = rowEnds.count
                     rowEnds.append(bar.end)
+                    rowLast.append(idx)
                 }
             }
             laneSubRows[laneIdx] = max(1, rowEnds.count)
         }
 
+        var laneSlotStart: [Int] = []
+        var slotLane: [Int] = []
+        for laneIdx in model.lanes.indices {
+            laneSlotStart.append(slotLane.count)
+            slotLane += Array(repeating: laneIdx, count: laneSubRows[laneIdx])
+        }
+        let slotCount = slotLane.count
+        let slotOfBar = model.bars.indices.map { laneSlotStart[model.bars[$0].laneIndex] + barSubRow[$0] }
+
+        let spans = model.bars.map { barSpan($0, axis: axis) }
+        let plan = LanesRouter.plan(
+            spans: spans, slot: slotOfBar, slotCount: slotCount,
+            deps: model.dependencies.map { (from: $0.fromBar, to: $0.toBar) }, markerXs: markerXs
+        )
+
         let rowGap = model.dependencies.isEmpty ? barRowGap : depRowGap
         let laneGapNow = model.dependencies.isEmpty ? laneGap : depLaneGap
         var y = geo.plotTop + 4
-        var laneY: [Double] = []
-        var laneHeights: [Double] = []
-        for laneIdx in model.lanes.indices {
-            let subCount = laneSubRows[laneIdx]
-            let h = Double(subCount) * barHeight + Double(subCount - 1) * rowGap
-            laneY.append(y)
-            laneHeights.append(h)
-            y += h + laneGapNow
+        for g in 0...slotCount {
+            let base: Double
+            if slotCount == 0 || g == 0 {
+                base = 0
+            } else if g == slotCount {
+                base = model.signals.isEmpty ? 0 : laneGapNow
+            } else {
+                base = slotLane[g - 1] == slotLane[g] ? rowGap : laneGapNow
+            }
+            let h = LanesRouter.gapHeight(base: base, upper: plan.upper[g], lower: plan.lower[g])
+            geo.gapTop.append(y)
+            geo.gapH.append(h)
+            y += h
+            if g < slotCount {
+                geo.slotY.append(y)
+                y += barHeight
+            }
         }
+
+        geo.laneY = laneSlotStart.map { geo.slotY[$0] }
+        geo.laneHeights = model.lanes.indices.map { lane in
+            geo.slotY[laneSlotStart[lane] + laneSubRows[lane] - 1] + barHeight - geo.laneY[lane]
+        }
+        geo.barY = slotOfBar.map { geo.slotY[$0] }
 
         var signalY: [Double] = []
         if !model.signals.isEmpty {
@@ -299,14 +351,12 @@ enum LanesLayout {
                 y += signalHeight + signalRowGap
             }
             y -= signalRowGap
-        } else if !model.lanes.isEmpty {
-            y -= laneGapNow
         }
 
-        geo.laneY = laneY
-        geo.laneHeights = laneHeights
+        geo.laneSlotStart = laneSlotStart
         geo.laneSubRows = laneSubRows
         geo.barSubRow = barSubRow
+        geo.plan = plan
         geo.signalY = signalY
         geo.plotBottom = max(geo.plotTop + 20, y + 6)
         geo.axisY = geo.plotBottom + axisGap
@@ -314,26 +364,37 @@ enum LanesLayout {
     }
     // MARK: Markers
 
+    /// Labels sit right of their own `at` line. A label takes the first row where no other label overlaps it and no
+    /// `at` line passes through it, keeping 4 pt clear.
     static func placeMarkers(_ markers: [LanesModel.Marker], axis: Axis, measure: (String, Double, Bool) -> Double) -> [PlacedMarker] {
-        var rowRights: [Double] = []
+        let clearance = 4.0
+        let unlabeledX = markers.filter { $0.label.isEmpty }.map { axis.x(for: $0.value) }
         var out: [PlacedMarker] = []
-        let sorted = markers.sorted { $0.value < $1.value }
-        for marker in sorted {
+        for marker in markers.sorted(by: { $0.value < $1.value }) {
             let x = axis.x(for: marker.value)
             let w = marker.label.isEmpty ? 0 : measure(marker.label, 12, false)
+            let labelX = x + markerLabelGap
             var row = 0
             if !marker.label.isEmpty {
-                let left = x - w / 2
-                if let fit = rowRights.firstIndex(where: { $0 + 8 <= left }) {
-                    row = fit
-                    rowRights[fit] = x + w / 2
-                } else {
-                    row = rowRights.count
-                    rowRights.append(x + w / 2)
+                let fits = { (r: Int) -> Bool in
+                    // Other labels in this row must not overlap.
+                    for p in out where p.row == r && !p.marker.label.isEmpty {
+                        if labelX - clearance < p.labelX + p.labelWidth && p.labelX - clearance < labelX + w { return false }
+                    }
+                    // Lines running down through this row: unlabeled `at` lines run from the top of the plot, labelled ones
+                    // start under their own label. A line from a higher label must not cross this one.
+                    for ux in unlabeledX where ux > labelX - clearance && ux < labelX + w + clearance { return false }
+                    for p in out where p.row < r && p.x > labelX - clearance && p.x < labelX + w + clearance { return false }
+                    // This line runs down past the labels in lower rows.
+                    for p in out where p.row > r && !p.marker.label.isEmpty {
+                        if x > p.labelX - clearance && x < p.labelX + p.labelWidth + clearance { return false }
+                    }
+                    return true
                 }
+                while !fits(row) { row += 1 }
             }
-            let labelY = margin + Double(row) * markerRowHeight + 7
-            out.append(PlacedMarker(marker: marker, x: x, labelY: labelY, row: row, labelWidth: w))
+            out.append(PlacedMarker(marker: marker, x: x, labelY: margin + Double(row) * markerRowHeight + 7,
+                                    row: row, labelWidth: w, labelX: labelX))
         }
         return out
     }
@@ -372,14 +433,14 @@ enum LanesLayout {
         _ model: LanesModel, geo: RowGeometry, axis: Axis, states: [FlowItemState],
         marks: inout [FlowScene.Mark], stepMarks: inout [[FlowScene.MarkState]]
     ) {
-        let laneGapNow = model.dependencies.isEmpty ? laneGap : depLaneGap
         for (i, lane) in model.lanes.enumerated() {
             let y = geo.laneY[i]
             let h = geo.laneHeights[i]
             let midY = y + h / 2
             // Subtle baseline separating adjacent lanes (omit after the final row when no signals follow).
             if i < model.lanes.count - 1 || !model.signals.isEmpty {
-                let ruleY = y + h + laneGapNow / 2
+                let gap = geo.laneSlotStart[i] + geo.laneSubRows[i]
+                let ruleY = geo.gapTop[gap] + geo.gapH[gap] / 2
                 let ruleD = "M\(FlowScene.n(axis.left)),\(FlowScene.n(ruleY))H\(FlowScene.n(axis.right))"
                 appendStatic(FlowScene.Mark(role: .grid, layer: .back), d: ruleD, marks: &marks, stepMarks: &stepMarks)
             }
@@ -424,11 +485,11 @@ enum LanesLayout {
                 stepMarks[stepIdx].append(FlowScene.MarkState(on: on, dim: false, d: d, text: "", x: pm.x, y: pm.labelY, active: true))
             }
             if !pm.marker.label.isEmpty {
-                marks.append(FlowScene.Mark(role: .note, layer: .front, x: pm.x, y: pm.labelY, anchor: "middle"))
+                marks.append(FlowScene.Mark(role: .note, layer: .front, x: pm.labelX, y: pm.labelY, anchor: "start"))
                 for stepIdx in states.indices {
                     let on = pm.marker.enter <= stepIdx
                     stepMarks[stepIdx].append(FlowScene.MarkState(
-                        on: on, dim: false, d: "", text: pm.marker.label, x: pm.x, y: pm.labelY, active: true
+                        on: on, dim: false, d: "", text: pm.marker.label, x: pm.labelX, y: pm.labelY, active: true
                     ))
                 }
             }

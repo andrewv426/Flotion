@@ -11,14 +11,12 @@ extension LanesLayout {
         var allBarBoxes: [LanesGeo.Box] = []
         let arrowsIn = Set(model.dependencies.map(\.toBar))
         let arrowsOut = Set(model.dependencies.map(\.fromBar))
-        let rowGap = model.dependencies.isEmpty ? barRowGap : depRowGap
-
         for (i, bar) in model.bars.enumerated() {
             let sub = geo.barSubRow[i]
-            let x0 = axis.x(for: bar.start)
-            let x1 = axis.x(for: bar.end)
-            let w = max(4.0, x1 - x0)
-            let y = geo.laneY[bar.laneIndex] + Double(sub) * (barHeight + rowGap)
+            let span = barSpan(bar, axis: axis)
+            let x0 = span.x0
+            let w = span.x1 - span.x0
+            let y = geo.barY[i]
             let item = model.doc.items[bar.itemIndex]
             let origLabel = item.label
             let baseText = bar.customLabel ?? origLabel
@@ -71,11 +69,11 @@ extension LanesLayout {
                     if hits == 0 { break }
                 }
             }
-            // If every standard spot collided (e.g. very packed short bars), place in clear row above/below.
+            // If every standard spot collided (e.g. very packed short bars), search a small grid to the right of the bar.
             if bestScore >= 10 {
                 let rightX = pb.x + pb.w + outsideLabelGap
                 if let clear = findClearOffset(x: rightX, baseY: cy, width: pb.labelWidth, anchor: "start",
-                                               bars: allBarBoxes, excludeBar: i, texts: occupiedTexts) {
+                                               bars: allBarBoxes, excludeBar: i, texts: occupiedTexts, routes: routes) {
                     chosen = (clear.x, clear.y, clear.anchor)
                 }
             }
@@ -87,15 +85,21 @@ extension LanesLayout {
         return placed
     }
 
+    /// The first spot near `x` and `baseY` where the text clears every bar, every other text and every arrow.
     static func findClearOffset(
         x: Double, baseY: Double, width: Double, anchor: String,
-        bars: [LanesGeo.Box], excludeBar: Int, texts: [LanesGeo.Box]
+        bars: [LanesGeo.Box], excludeBar: Int, texts: [LanesGeo.Box], routes: [[FlowPoint]]
     ) -> (x: Double, y: Double, anchor: String)? {
-        for shift in [16.0, -16.0, 28.0, -28.0, 40.0, -40.0] {
-            let box = LanesGeo.textBox(x: x, y: baseY + shift, width: width, size: 12, anchor: anchor)
-            let barHit = bars.indices.contains { $0 != excludeBar && box.intersects(bars[$0], pad: 1) }
-            let textHit = texts.contains { box.intersects($0, pad: 2) }
-            if !barHit && !textHit { return (x, baseY + shift, anchor) }
+        for dx in [0.0, 8, 16, 24, 32, 48, 64] {
+            for shift in [0.0, 16, -16, 28, -28, 40, -40] {
+                let box = LanesGeo.textBox(x: x + dx, y: baseY + shift, width: width, size: 12, anchor: anchor)
+                let barHit = bars.indices.contains { $0 != excludeBar && box.intersects(bars[$0], pad: 1) }
+                let textHit = texts.contains { box.intersects($0, pad: 2) }
+                let routeHit = routes.contains { route in
+                    zip(route, route.dropFirst()).contains { box.intersectsSegment($0.0, $0.1) }
+                }
+                if !barHit && !textHit && !routeHit { return (x + dx, baseY + shift, anchor) }
+            }
         }
         return nil
     }
@@ -107,7 +111,7 @@ extension LanesLayout {
             let rectD = LanesGeo.roundedRectPath(x: pb.x, y: pb.y, w: pb.w, h: pb.h, r: barRadius)
             let origLabel = model.doc.items[pb.bar.itemIndex].label
             // Band (fill) in .back
-            marks.append(FlowScene.Mark(role: .band, layer: .back))
+            marks.append(FlowScene.Mark(role: .bar, layer: .back))
             for stepIdx in states.indices {
                 let st = states[stepIdx].items[pb.bar.itemIndex]
                 let on = pb.bar.enter <= stepIdx && st.visible

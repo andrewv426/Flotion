@@ -27,25 +27,15 @@ enum LanesGitLayout {
     static func build(_ model: LanesGitModel) -> (scene: FlowScene?, issues: [FlowIssue]) {
         let states = model.doc.states()
         let leftWidth = computeLeftColumnWidth(model)
-        var colStep = computeColumnStep(model)
+        let colStep = computeColumnStep(model)
         let startX = margin + leftWidth + 14
         let startY = margin + 24
 
         let branchY: [Double] = model.branches.indices.map { startY + Double($0) * rowSpacing }
-        var commitPos: [FlowPoint] = []
-        var routed: [Connection]?
-        for _ in 0..<24 {
-            commitPos = model.commits.map { c in
-                FlowPoint(x: startX + Double(c.column) * colStep, y: branchY[c.branchIndex])
-            }
-            routed = routeConnections(model, commitPos: commitPos, colStep: colStep)
-            if routed != nil { break }
-            colStep += 12
+        let commitPos = model.commits.map { c in
+            FlowPoint(x: startX + Double(c.column) * colStep, y: branchY[c.branchIndex])
         }
-        guard let connections = routed else {
-            let line = model.commits.last?.line ?? 1
-            return (nil, [FlowIssue(line: line, message: "this history cannot be drawn with its forks and merges kept clear of other commits; use fewer branches or merges")])
-        }
+        let connections = routeConnections(model, commitPos: commitPos, colStep: colStep)
         let labelPlacements = placeCommitLabels(model, commitPos: commitPos, connections: connections, branchY: branchY)
 
         var maxX = startX + Double(max(0, model.commits.count - 1)) * colStep + 18
@@ -171,11 +161,15 @@ enum LanesGitLayout {
             else if c.branchIndex == lastRow { preferAbove = false }
             else { preferAbove = c.column % 2 == 0 }
 
-            let candidates: [(Double, Double)] = preferAbove
+            var candidates: [(Double, Double)] = preferAbove
                 ? [(pos.x, pos.y - commitLabelOffset), (pos.x, pos.y + commitLabelOffset),
                    (pos.x, pos.y - commitLabelOffset - 13), (pos.x, pos.y + commitLabelOffset + 13)]
                 : [(pos.x, pos.y + commitLabelOffset), (pos.x, pos.y - commitLabelOffset),
                    (pos.x, pos.y + commitLabelOffset + 13), (pos.x, pos.y - commitLabelOffset - 13)]
+            // Lines on both sides: the label goes beside the dot, at its upper right.
+            if hasAbove[i] && hasBelow[i] {
+                candidates.insert((pos.x + dotRadius + 4 + w / 2, pos.y - 9), at: 0)
+            }
 
             var chosen = candidates[0]
             var bestHits = Int.max

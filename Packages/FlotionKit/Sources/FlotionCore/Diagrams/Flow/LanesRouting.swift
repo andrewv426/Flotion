@@ -3,42 +3,21 @@ import Foundation
 extension LanesLayout {
     // MARK: Dependency Routing
 
-    /// Arrow heads leave a bar at these offsets from its middle, so up to three arrows share one edge without touching.
-    static let arrowSlots: [Double] = [0, -8, 8]
+    /// The horizontal extent of a bar. Bars narrower than 4 pt are drawn 4 pt wide.
+    static func barSpan(_ bar: LanesModel.Bar, axis: Axis) -> LanesRouter.Span {
+        let x0 = axis.x(for: bar.start)
+        return LanesRouter.Span(x0: x0, x1: x0 + max(4.0, axis.x(for: bar.end) - x0))
+    }
 
-    /// Each arrow leaves its source to the right, runs on a free track between rows, and enters its target from the left.
-    /// Returns one route per dependency (empty when it cannot be drawn clear) and the indices that failed.
-    static func routeDependencies(
-        _ model: LanesModel,
-        placedBars: [PlacedBar],
-        markerXs: [Double],
-        axis: Axis
-    ) -> (routes: [[FlowPoint]], failed: [Int]) {
-        guard !model.dependencies.isEmpty else { return ([], []) }
-        let boxes = placedBars.map(\.box)
-        var router = LanesRouter(boxes: boxes, markerXs: markerXs, minEntryX: axis.left - 11)
-        var outCount = Array(repeating: 0, count: placedBars.count)
-        var inCount = Array(repeating: 0, count: placedBars.count)
-        var routes: [[FlowPoint]] = []
-        var failed: [Int] = []
-        routes.reserveCapacity(model.dependencies.count)
-        for (index, dep) in model.dependencies.enumerated() {
-            let src = placedBars[dep.fromBar]
-            let dst = placedBars[dep.toBar]
-            let out = min(outCount[dep.fromBar], arrowSlots.count - 1)
-            let into = min(inCount[dep.toBar], arrowSlots.count - 1)
-            outCount[dep.fromBar] += 1
-            inCount[dep.toBar] += 1
-            let start = FlowPoint(x: src.x + src.w, y: src.y + src.h / 2 + arrowSlots[out])
-            let end = FlowPoint(x: dst.x, y: dst.y + dst.h / 2 + arrowSlots[into])
-            if let route = router.route(from: dep.fromBar, to: dep.toBar, start: start, end: end) {
-                routes.append(route)
-            } else {
-                routes.append([start, end])
-                failed.append(index)
-            }
-        }
-        return (routes, failed)
+    static func barBox(_ bar: LanesModel.Bar, index: Int, geo: RowGeometry, axis: Axis) -> LanesGeo.Box {
+        let span = barSpan(bar, axis: axis)
+        return LanesGeo.Box(x0: span.x0, y0: geo.barY[index], x1: span.x1, y1: geo.barY[index] + barHeight)
+    }
+
+    /// One route per dependency, in order. Never empty and never refused: every dependency is drawn.
+    static func routeDependencies(_ model: LanesModel, geo: RowGeometry, axis: Axis, markerXs: [Double]) -> [[FlowPoint]] {
+        let boxes = model.bars.indices.map { barBox(model.bars[$0], index: $0, geo: geo, axis: axis) }
+        return LanesRouter.routeAll(geo.plan, boxes: boxes, gapTop: geo.gapTop, gapH: geo.gapH, markerXs: markerXs)
     }
 
     // MARK: Edges

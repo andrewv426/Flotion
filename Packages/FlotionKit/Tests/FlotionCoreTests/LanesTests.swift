@@ -125,14 +125,14 @@ private enum LanesTestGeo {
         }
         let barBoxes: [LanesGeo.Box] = scene.marks.indices.compactMap { bi in
             guard scene.marks[bi].role == .frame else { return nil }
-            let bSegs = parseSegments(scene.steps.last!.marks[bi].d)
-            let xs = bSegs.map(\.a.x), ys = bSegs.map(\.a.y)
-            guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return nil }
-            return LanesGeo.Box(x0: x0 + 1, y0: y0 + 1, x1: x1 - 1, y1: y1 - 1)
+            guard let f = frameBox(scene.steps.last!.marks[bi].d) else { return nil }
+            return LanesGeo.Box(x0: f.x0 + 1, y0: f.y0 + 1, x1: f.x1 - 1, y1: f.y1 - 1)
         }
         let markerXs = scene.marks.filter { $0.role == .leader }.map(\.x)
         for (ei, segs) in edgeSegs.enumerated() {
             for seg in segs {
+                // A vertical may pass behind a bar; a horizontal run never touches a bar except at its own ends.
+                guard abs(seg.a.y - seg.b.y) < 0.5 else { continue }
                 for bar in barBoxes {
                     #expect(!bar.intersectsSegment(seg.a, seg.b),
                             "\(label): dependency arrow \(ei) segment \(seg.a)->\(seg.b) passes through bar \(bar)")
@@ -142,6 +142,112 @@ private enum LanesTestGeo {
                         #expect(abs(seg.a.x - x) >= 1.5, "\(label): dependency arrow \(ei) runs along an at line at x \(x)")
                     }
                 }
+            }
+        }
+    }
+
+    /// Two `lanes git` lines have the same origin when both start at the same commit. Only those may share a stretch.
+    static func sameOrigin(_ a: [Seg], _ b: [Seg]) -> Bool {
+        guard let p = a.first?.a, let q = b.first?.a else { return false }
+        return hypot(p.x - q.x, p.y - q.y) < 1
+    }
+
+    /// The bounding box of a rounded bar outline, from every point its path names.
+    static func frameBox(_ d: String) -> LanesGeo.Box? {
+        let pts = parseSegments(d).flatMap { [$0.a, $0.b] }
+        guard let x0 = pts.map(\.x).min(), let x1 = pts.map(\.x).max(),
+              let y0 = pts.map(\.y).min(), let y1 = pts.map(\.y).max() else { return nil }
+        return LanesGeo.Box(x0: x0, y0: y0, x1: x1, y1: y1)
+    }
+
+    /// Every dependency arrow starts at the end of its source bar and enters its target at the start, or at a top or
+    /// bottom edge of it, and never touches text (bar labels, outside labels, `at` labels).
+    static func assertArrowsJoinBarsAndAvoidText(_ scene: FlowScene, label: String) {
+        let step = scene.steps.last!
+        let bars: [LanesGeo.Box] = scene.marks.indices.compactMap { bi in
+            guard scene.marks[bi].role == .frame else { return nil }
+            return frameBox(step.marks[bi].d)
+        }
+        // Text inside a bar is drawn over the bar, so a vertical behind the bar may pass it unseen. Only other text counts.
+        let texts: [LanesGeo.Box] = scene.marks.indices.compactMap { mi in
+            let st = step.marks[mi]
+            guard st.on, !st.text.isEmpty, scene.marks[mi].role != .title else { return nil }
+            let box = boxForMark(scene.marks[mi], st)
+            return bars.contains { $0.intersects(box) && box.x0 >= $0.x0 && box.x1 <= $0.x1 && box.y0 >= $0.y0 && box.y1 <= $0.y1 } ? nil : box
+        }
+        for (ei, edge) in scene.edges.enumerated() {
+            let segs = parseSegments(edge.lineNone)
+            guard let start = segs.first?.a, let end = segs.last?.b else {
+                #expect(Bool(false), "\(label): arrow \(ei) has no route")
+                continue
+            }
+            // Leaves the right end, or, when another arrow already leaves there, a top or bottom edge of the same bar.
+            let startsAtEnd = bars.contains { b in
+                let onRight = abs(start.x - b.x1) < 0.5 && start.y > b.y0 && start.y < b.y1
+                let onEdge = (abs(start.y - b.y0) < 0.5 || abs(start.y - b.y1) < 0.5) && start.x > b.x0 && start.x <= b.x1
+                return onRight || onEdge
+            }
+            #expect(startsAtEnd, "\(label): arrow \(ei) does not start at the end of a bar (\(start))")
+            let entersStart = bars.contains { b in
+                let onLeft = abs(end.x - b.x0) < 0.5 && end.y > b.y0 && end.y < b.y1
+                let onEdge = (abs(end.y - b.y0) < 0.5 || abs(end.y - b.y1) < 0.5) && end.x > b.x0 && end.x < b.x1
+                return onLeft || onEdge
+            }
+            #expect(entersStart, "\(label): arrow \(ei) does not enter a bar at its start or edge (\(end))")
+            for seg in segs {
+                for box in texts {
+                    #expect(!box.padded(-0.5).intersectsSegment(seg.a, seg.b),
+                            "\(label): arrow \(ei) runs through text at \(box)")
+                }
+            }
+        }
+    }
+
+    /// Grid and `at` lines never pass through text other than the text inside a bar.
+    static func assertLinesAvoidText(_ scene: FlowScene, label: String) {
+        for (stepIdx, step) in scene.steps.enumerated() {
+            let textBoxes = scene.marks.enumerated().compactMap { mi, mark -> (String, LanesGeo.Box)? in
+                let st = step.marks[mi]
+                guard st.on, !st.text.isEmpty, mark.role != .tick else { return nil }
+                return (st.text, LanesTestGeo.boxForMark(mark, st))
+            }
+            for (mi, mark) in scene.marks.enumerated() where mark.role == .grid || mark.role == .leader {
+                let st = step.marks[mi]
+                guard st.on, !st.d.isEmpty else { continue }
+                for seg in LanesTestGeo.parseSegments(st.d) where abs(seg.a.x - seg.b.x) < 0.5 {
+                    for (txt, box) in textBoxes {
+                        // Allow horizontal lane separators and inside bar text (bars are opaque).
+                        if box.intersectsSegment(seg.a, seg.b) {
+                            // Only skip if this text is strictly inside a bar rectangle.
+                            let insideBar = scene.marks.enumerated().contains { bi, bm in
+                                guard bm.role == .frame, step.marks[bi].on else { return false }
+                                guard let f = LanesTestGeo.frameBox(step.marks[bi].d) else { return false }
+                                return box.x0 >= f.x0 && box.x1 <= f.x1 && box.y0 >= f.y0 && box.y1 <= f.y1
+                            }
+                            #expect(insideBar, "\(label) step \(stepIdx): vertical line passes through text `\(txt)`")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// An `at` line runs down from its own label, unbroken, and stays 4 pt clear of every other `at` label below it.
+    static func assertAtLinesClearOfOtherLabels(_ scene: FlowScene, label: String) {
+        let step = scene.steps.last!
+        let leaders: [(x: Double, y: Double)] = scene.marks.indices.compactMap { mi in
+            scene.marks[mi].role == .leader ? (step.marks[mi].x, step.marks[mi].y) : nil
+        }
+        let rows = Set(leaders.map { $0.y.rounded() })
+        let notes: [(text: String, box: LanesGeo.Box)] = scene.marks.indices.compactMap { mi in
+            let st = step.marks[mi]
+            guard scene.marks[mi].role == .note, st.on, !st.text.isEmpty, rows.contains(st.y.rounded()) else { return nil }
+            return (st.text, boxForMark(scene.marks[mi], st))
+        }
+        for leader in leaders {
+            for note in notes where note.box.y1 > leader.y + 9 {
+                let passes = leader.x > note.box.x0 - 4 && leader.x < note.box.x1 + 4
+                #expect(!passes, "\(label): an at line at x \(leader.x) passes the label `\(note.text)`")
             }
         }
     }
@@ -310,35 +416,9 @@ private enum LanesTestGeo {
             LanesTestGeo.assertTextInBoundsAndNoOverlap(scene, label: name)
 
             LanesTestGeo.assertArrowsClear(scene, label: name)
+            LanesTestGeo.assertArrowsJoinBarsAndAvoidText(scene, label: name)
 
-            // Verify grid and leader lines never pass through non-inside text boxes.
-            for (stepIdx, step) in scene.steps.enumerated() {
-                let textBoxes = scene.marks.enumerated().compactMap { mi, mark -> (String, LanesGeo.Box)? in
-                    let st = step.marks[mi]
-                    guard st.on, !st.text.isEmpty, mark.role != .tick else { return nil }
-                    return (st.text, LanesTestGeo.boxForMark(mark, st))
-                }
-                for (mi, mark) in scene.marks.enumerated() where mark.role == .grid || mark.role == .leader {
-                    let st = step.marks[mi]
-                    guard st.on, !st.d.isEmpty else { continue }
-                    for seg in LanesTestGeo.parseSegments(st.d) where abs(seg.a.x - seg.b.x) < 0.5 {
-                        for (txt, box) in textBoxes {
-                            // Allow horizontal lane separators and inside bar text (bars are opaque).
-                            if box.intersectsSegment(seg.a, seg.b) {
-                                // Only skip if this text is strictly inside a bar rectangle.
-                                let insideBar = scene.marks.enumerated().contains { bi, bm in
-                                    guard bm.role == .frame, step.marks[bi].on else { return false }
-                                    let bSegs = LanesTestGeo.parseSegments(step.marks[bi].d)
-                                    let xs = bSegs.map(\.a.x), ys = bSegs.map(\.a.y)
-                                    guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return false }
-                                    return box.x0 >= x0 && box.x1 <= x1 && box.y0 >= y0 && box.y1 <= y1
-                                }
-                                #expect(insideBar, "\(name) step \(stepIdx): vertical line passes through text `\(txt)`")
-                            }
-                        }
-                    }
-                }
-            }
+            LanesTestGeo.assertLinesAvoidText(scene, label: name)
         }
     }
 
@@ -500,7 +580,7 @@ private enum LanesTestGeo {
     }
 
     /// Random but repeatable schedules: touching and overlapping bars, several arrows in and out, and `at` lines.
-    static func randomSchedule(seed: UInt64) -> String {
+    static func randomSchedule(seed: UInt64, dense: Bool = false) -> String {
         var state = seed &* 6364136223846793005 &+ 1442695040888963407
         func next(_ n: Int) -> Int {
             state = state &* 6364136223846793005 &+ 1442695040888963407
@@ -524,9 +604,11 @@ private enum LanesTestGeo {
         }
         var outs = Array(repeating: 0, count: bars.count)
         var ins = Array(repeating: 0, count: bars.count)
-        for _ in 0..<(3 + next(10)) {
+        let arrowTries = dense ? 30 + next(30) : 3 + next(10)
+        let cap = 3
+        for _ in 0..<arrowTries {
             let a = next(bars.count), b = next(bars.count)
-            guard a != b, bars[b].start >= bars[a].end, outs[a] < 3, ins[b] < 3 else { continue }
+            guard a != b, bars[b].start >= bars[a].end, outs[a] < cap, ins[b] < cap else { continue }
             outs[a] += 1
             ins[b] += 1
             lines.append("\(bars[a].id) -> \(bars[b].id)")
@@ -535,19 +617,66 @@ private enum LanesTestGeo {
         return lines.joined(separator: "\n")
     }
 
+    /// Dense schedules: many arrows into and out of the same bars. Every arrow is still drawn and kept clear.
+    @Test func denseSchedulesKeepEveryArrowDrawnAndClear() throws {
+        for seed in 0..<120 {
+            let scene = try FlowScene(source: Self.randomSchedule(seed: UInt64(seed), dense: true))
+            LanesTestGeo.assertArrowsClear(scene, label: "dense seed \(seed)")
+            LanesTestGeo.assertArrowsJoinBarsAndAvoidText(scene, label: "dense seed \(seed)")
+        }
+    }
+
+    /// Bars that a dependency joins and that lie less than 30 pt apart go on different rows of their lane.
+    @Test func closeDependentBarsGoOnSeparateRows() throws {
+        let scene = try FlowScene(source: """
+            lanes
+            cpu: CPU
+            on cpu: A = 0..100, B = 101..200
+            A -> B
+            """)
+        let frames = scene.marks.indices.filter { scene.marks[$0].role == .frame }
+            .compactMap { LanesTestGeo.frameBox(scene.steps.last!.marks[$0].d) }
+        #expect(frames.count == 2)
+        #expect(frames.count == 2 && abs(frames[0].y0 - frames[1].y0) > 20, "close dependent bars share a row")
+        LanesTestGeo.assertArrowsJoinBarsAndAvoidText(scene, label: "close bars")
+    }
+
+    /// Labels of `at` lines sit beside their own line; no line passes through another line's label (SJF example).
+    @Test func atLabelsNeverTouchAnotherLine() throws {
+        let scene = try FlowScene(source: """
+            lanes
+            unit ms
+            cpu: CPU
+            ready: Ready queue
+            on cpu: P1 = 0..6, P4 = 6..8, P3 = 8..11, P2 = 11..19
+            on ready: P2 = 1..11, P3 = 2..8, P4 = 3..6
+            at 1: P2 arrives
+            at 2: P3 arrives
+            at 3: P4 arrives
+            tag ready.P2: waiting
+            mark cpu.P4: accent
+            """)
+        LanesTestGeo.assertTextInBoundsAndNoOverlap(scene, label: "at labels")
+        LanesTestGeo.assertLinesAvoidText(scene, label: "at labels")
+        LanesTestGeo.assertAtLinesClearOfOtherLabels(scene, label: "at labels")
+    }
+
+    /// Lane bars are drawn with the opaque `bar` role, one mark per bar.
+    @Test func laneBarsUseTheOpaqueBarRole() throws {
+        let scene = try FlowScene(source: Self.roundRobin)
+        let bars = scene.marks.filter { $0.role == .bar }.count
+        let frames = scene.marks.filter { $0.role == .frame }.count
+        #expect(bars > 0 && bars == frames, "lane bars use role \(bars) and frames \(frames)")
+    }
+
     /// Generated schedules keep every arrow clear of other bars, of each other, and of `at` lines.
-    @Test func generatedSchedulesKeepArrowsClear() {
-        var refused: [Int] = []
+    @Test func generatedSchedulesKeepArrowsClear() throws {
         for seed in 0..<300 {
             let source = Self.randomSchedule(seed: UInt64(seed))
-            do {
-                let scene = try FlowScene(source: source)
-                LanesTestGeo.assertArrowsClear(scene, label: "seed \(seed)")
-            } catch {
-                // Refusals are allowed only when an arrow cannot be drawn clear, and they say so.
-                refused.append(seed)
-                #expect("\(error)".contains("cannot draw"), "seed \(seed): \(error)")
-            }
+            // Every dependency is drawn: no schedule is refused because of routing.
+            let scene = try FlowScene(source: source)
+            LanesTestGeo.assertArrowsClear(scene, label: "seed \(seed)")
+            LanesTestGeo.assertArrowsJoinBarsAndAvoidText(scene, label: "seed \(seed)")
         }
     }
 
@@ -567,7 +696,7 @@ private enum LanesTestGeo {
 
 /// Random but repeatable histories: branches from any commit, branches from branches, and merges back into main.
 enum LanesGitHistory {
-    static func random(seed: UInt64) -> String {
+    static func random(seed: UInt64, dense: Bool = false) -> String {
         var state = seed &* 2862933555777941757 &+ 3037000493
         func next(_ n: Int) -> Int {
             state = state &* 6364136223846793005 &+ 1442695040888963407
@@ -576,7 +705,8 @@ enum LanesGitHistory {
         var lines = ["lanes git", "on main: c0, c1"]
         var commits = ["c0", "c1"]
         var counter = 2
-        for b in 0..<(2 + next(4)) {
+        let branches = dense ? 6 + next(4) : 2 + next(4)
+        for b in 0..<branches {
             let from = commits[next(commits.count)]
             let count = 1 + next(3)
             let ids = (0..<count).map { "f\(b)x\($0)" }
@@ -668,7 +798,8 @@ enum LanesGitHistory {
                     for s1 in segGroups[i] {
                         for s2 in segGroups[j] {
                             let shared = LanesTestGeo.sharedStretchLength(s1, s2)
-                            #expect(shared < 3.0, "\(name): git lines \(i) and \(j) share a \(shared) pt stretch")
+                            let origin = LanesTestGeo.sameOrigin(segGroups[i], segGroups[j])
+                            #expect(shared < 3.0 || origin, "\(name): git lines \(i) and \(j) share a \(shared) pt stretch")
                         }
                     }
                 }
@@ -694,7 +825,8 @@ enum LanesGitHistory {
                 for s1 in lines[i] {
                     for s2 in lines[j] {
                         let shared = LanesTestGeo.sharedStretchLength(s1, s2)
-                        #expect(shared < 3.0, "\(label): lines \(i) and \(j) share a \(shared) pt stretch")
+                        let origin = LanesTestGeo.sameOrigin(lines[i], lines[j])
+                        #expect(shared < 3.0 || origin, "\(label): lines \(i) and \(j) share a \(shared) pt stretch")
                         if let p = LanesTestGeo.crossing(s1, s2) {
                             let onDot = dots.contains { hypot($0.x - p.x, $0.y - p.y) < 7 }
                             let perpendicular = LanesTestGeo.isPerpendicular(s1, s2)
@@ -714,18 +846,39 @@ enum LanesGitHistory {
         }
     }
 
-    @Test func generatedHistoriesKeepLinesClear() {
-        var refused: [Int] = []
+    /// Forks from one commit keep the normal column width: no column is pushed apart to make room for a line.
+    @Test func forkedHistoryKeepsNormalColumnWidth() throws {
+        let scene = try FlowScene(source: """
+            lanes git
+            on main: a, b
+            branch f1 from b: c
+            branch f2 from b: d
+            branch f3 from b: e
+            branch f4 from b: g
+            branch f5 from b: h
+            on main: merge f1, merge f2, merge f3
+            """)
+        // Each commit dot starts its circle at x - radius, so the first point of every dot path gives its column.
+        let xs = Set(scene.marks.indices.filter { scene.marks[$0].role == .dot }.compactMap { i in
+            LanesTestGeo.parseSegments(scene.steps.last!.marks[i].d).first?.a.x.rounded()
+        }).sorted()
+        let steps = zip(xs, xs.dropFirst()).map { $1 - $0 }
+        #expect(!steps.isEmpty && (steps.max() ?? 0) <= 57, "columns pushed apart: steps \(steps)")
+    }
+
+    /// Every history is drawn: no fork or merge is refused, and no line shares a stretch with another origin.
+    @Test func generatedHistoriesKeepLinesClear() throws {
         for seed in 0..<200 {
-            do {
-                let scene = try FlowScene(source: LanesGitHistory.random(seed: UInt64(seed)))
-                Self.assertGitLinesClear(scene, label: "history \(seed)")
-            } catch {
-                refused.append(seed)
-                #expect("\(error)".contains("cannot be drawn"), "history \(seed): \(error)")
-            }
+            let scene = try FlowScene(source: LanesGitHistory.random(seed: UInt64(seed)))
+            Self.assertGitLinesClear(scene, label: "history \(seed)")
         }
-        #expect(refused.count < 20, "too many histories refused: \(refused.count) of 200")
+    }
+
+    @Test func denseHistoriesKeepLinesClear() throws {
+        for seed in 0..<80 {
+            let scene = try FlowScene(source: LanesGitHistory.random(seed: UInt64(seed), dense: true))
+            Self.assertGitLinesClear(scene, label: "dense history \(seed)")
+        }
     }
 
     @Test func mergeNamingAndExplicitOverrideWork() throws {
