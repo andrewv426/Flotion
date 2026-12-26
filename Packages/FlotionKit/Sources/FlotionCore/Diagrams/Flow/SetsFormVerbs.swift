@@ -9,6 +9,8 @@ extension SetsForm {
         var constraints: [SetsConstraint]
         var possibleMasks: Set<Int>
         var line: Int
+        /// The step the verb is in, or -1 before the first step.
+        var step: Int
     }
 
     static func rewriteVerb(
@@ -22,6 +24,7 @@ extension SetsForm {
         possibleMasks: Set<Int>,
         regions: inout [SetsRegionDecl],
         regionIndexByKey: inout [String: Int],
+        declarations: inout [FlowLine],
         showBox: inout Bool,
         issues: inout [FlowIssue]
     ) -> String? {
@@ -31,7 +34,7 @@ extension SetsForm {
         }
         let scope = VerbScope(
             sets: sets, setIndexByID: setIndexByID, constraints: constraints,
-            possibleMasks: possibleMasks, line: line
+            possibleMasks: possibleMasks, line: line, step: step
         )
 
         switch verb {
@@ -45,18 +48,18 @@ extension SetsForm {
                 issues.append(issue)
                 return nil
             }
-            guard let ids = targets(verb: "mark", rawList: split.head, scope: scope, regions: &regions, regionIndexByKey: &regionIndexByKey, showBox: &showBox, issues: &issues) else { return nil }
+            guard let ids = targets(verb: "mark", rawList: split.head, scope: scope, regions: &regions, regionIndexByKey: &regionIndexByKey, declarations: &declarations, showBox: &showBox, issues: &issues) else { return nil }
             return "mark \(ids.joined(separator: ", ")): \(split.tail)"
 
         case "focus", "hide", "show":
-            guard let ids = targets(verb: verb, rawList: body, scope: scope, regions: &regions, regionIndexByKey: &regionIndexByKey, showBox: &showBox, issues: &issues) else { return nil }
+            guard let ids = targets(verb: verb, rawList: body, scope: scope, regions: &regions, regionIndexByKey: &regionIndexByKey, declarations: &declarations, showBox: &showBox, issues: &issues) else { return nil }
             return "\(verb) \(ids.joined(separator: ", "))"
 
         case "tag":
             let split = FlowSyntax.splitFirst(body, on: ":")
             if let split, !withinTextLimit(split.tail, line: line, issues: &issues) { return nil }
             let head = split?.head ?? body.trimmingCharacters(in: .whitespaces)
-            guard let ids = targets(verb: "tag", rawList: head, scope: scope, regions: &regions, regionIndexByKey: &regionIndexByKey, showBox: &showBox, issues: &issues) else { return nil }
+            guard let ids = targets(verb: "tag", rawList: head, scope: scope, regions: &regions, regionIndexByKey: &regionIndexByKey, declarations: &declarations, showBox: &showBox, issues: &issues) else { return nil }
             if let split {
                 return "tag \(ids.joined(separator: ", ")): \(split.tail)"
             }
@@ -77,6 +80,7 @@ extension SetsForm {
         scope: VerbScope,
         regions: inout [SetsRegionDecl],
         regionIndexByKey: inout [String: Int],
+        declarations: inout [FlowLine],
         showBox: inout Bool,
         issues: inout [FlowIssue]
     ) -> [String]? {
@@ -99,7 +103,7 @@ extension SetsForm {
 
             let singleSetIdx = (!parsed.isComplement && !parsed.hasOnly && !parsed.hasOperator) ? parsed.singleSetIndex : nil
             if verb == "tag" {
-                guard let ids = tagTarget(parsed: parsed, singleSetIdx: singleSetIdx, scope: scope, regions: &regions, regionIndexByKey: &regionIndexByKey, issues: &issues) else { return nil }
+                guard let ids = tagTarget(parsed: parsed, singleSetIdx: singleSetIdx, scope: scope, regions: &regions, regionIndexByKey: &regionIndexByKey, declarations: &declarations, issues: &issues) else { return nil }
                 out += ids
             } else {
                 out += regionTargets(verb: verb, parsed: parsed, singleSetIdx: singleSetIdx, sets: scope.sets, regions: regions)
@@ -156,6 +160,7 @@ extension SetsForm {
         scope: VerbScope,
         regions: inout [SetsRegionDecl],
         regionIndexByKey: inout [String: Int],
+        declarations: inout [FlowLine],
         issues: inout [FlowIssue]
     ) -> [String]? {
         if let idx = singleSetIdx {
@@ -178,12 +183,17 @@ extension SetsForm {
             mentionedBits: parsed.mentionedBits,
             isComplement: parsed.isComplement,
             initialText: "",
-            enter: -1,
+            enter: scope.step,
             line: scope.line,
-            tagOnly: true
+            tagOnly: true,
+            contentStep: Int.max,
+            declaredEmpty: true
         )
         regions.append(decl)
         regionIndexByKey[maskKey(parsed.masks)] = idx
+        // FlowItems must know the item before a verb can name it. The empty label is a placeholder;
+        // the layout shows no contents until a later `set` gives them.
+        declarations.append(FlowLine(number: scope.line, raw: "", text: "\(decl.syntheticID): \(SetsForm.quoteIfNeeded(""))"))
         return [decl.syntheticID]
     }
 
@@ -218,7 +228,7 @@ extension SetsForm {
             sets: scope.sets, constraints: scope.constraints, possibleMasks: scope.possibleMasks,
             showBox: &showBox, issues: &issues
         ) else { return nil }
-        guard let regIdx = regionIndexByKey[maskKey(parsed.masks)] else {
+        guard let regIdx = regionIndexByKey[maskKey(parsed.masks)], !regions[regIdx].tagOnly else {
             issues.append(FlowIssue(line: scope.line, message: "region `\(head)` has no contents yet; declare `\(head): text` first"))
             return nil
         }

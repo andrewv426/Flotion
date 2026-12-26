@@ -28,7 +28,8 @@ public let setsForm = FlowForm(
         - Order does not matter: `b & a` is `a & b`. `outside a | b` is the complement of `a | b`.
         - In three sets, `a & b: text` means the whole overlap (both `a & b only` and `a & b & c`),
           so it is shown outside with its region name. Use `a & b only: text` for just that part.
-        - Circle areas are fixed and symmetric, not drawn to scale.
+        - `a only` is inside `a` and outside every other set, except sets that contain `a`: with `a in b`, `a only` is `a` without the rest.
+        - Circle areas are not drawn to scale. All circles grow together when contents need the room.
 
         Example:
         sets
@@ -73,10 +74,15 @@ struct SetsRegionDecl: Sendable {
     var mentionedBits: Int
     var isComplement: Bool
     var initialText: String
+    /// The step where the item is declared (a tag or the contents, whichever comes first).
     var enter: Int
     var line: Int
-    /// True when created solely to hold a `tag` on a region with no contents.
+    /// True while no contents have been written: the region only holds a `tag`.
     var tagOnly: Bool
+    /// The first step where the contents show; `Int.max` while there are none.
+    var contentStep: Int
+    /// True when the FlowItem was declared with an empty label as a placeholder for a tag.
+    var declaredEmpty: Bool
 }
 
 struct SetsConstraint: Sendable {
@@ -203,7 +209,8 @@ enum SetsForm {
                     continue
                 }
                 if let prev = setIndexByID[head].map({ sets[$0].line }) {
-                    issues.append(FlowIssue(line: line.number, message: "`\(head)` is already declared on line \(prev)"))
+                    let contents = colon.tail.trimmingCharacters(in: .whitespaces)
+                    issues.append(FlowIssue(line: line.number, message: "`\(head)` is already declared on line \(prev). To write inside it, use `\(head) only: \(contents)`"))
                     continue
                 }
                 if sets.count >= maxSets {
@@ -351,22 +358,23 @@ enum SetsForm {
 
         var currentStep = -1
 
+        /// Declares the contents of a region. Returns its index, and whether a tag had already declared it
+        /// (then the contents arrive as a `set` rather than a new declaration).
         func addRegion(
-            for parsed: ParsedRegion, text: String, line: Int, step: Int, tagOnly: Bool,
+            for parsed: ParsedRegion, text: String, line: Int, step: Int,
             regions: inout [SetsRegionDecl], regionIndexByKey: inout [String: Int], issues: inout [FlowIssue]
-        ) -> Int? {
+        ) -> (index: Int, declaredByTag: Bool)? {
             let key = maskKey(parsed.masks)
             if let existing = regionIndexByKey[key] {
-                if !tagOnly {
-                    if !regions[existing].tagOnly {
-                        issues.append(FlowIssue(line: line, message: "`\(parsed.raw)` already has contents on line \(regions[existing].line); combine them or update in a step with `set`"))
-                        return nil
-                    }
-                    regions[existing].tagOnly = false
-                    regions[existing].initialText = text
-                    regions[existing].line = line
+                guard regions[existing].tagOnly else {
+                    issues.append(FlowIssue(line: line, message: "`\(parsed.raw)` already has contents on line \(regions[existing].line); combine them or update in a step with `set`"))
+                    return nil
                 }
-                return existing
+                regions[existing].tagOnly = false
+                regions[existing].initialText = text
+                regions[existing].line = line
+                regions[existing].contentStep = step
+                return (existing, true)
             }
             if regions.count >= maxContentRegions {
                 issues.append(FlowIssue(line: line, message: "`sets` can have at most \(maxContentRegions) region declarations"))
@@ -384,11 +392,13 @@ enum SetsForm {
                 initialText: text,
                 enter: step,
                 line: line,
-                tagOnly: tagOnly
+                tagOnly: false,
+                contentStep: step,
+                declaredEmpty: false
             )
             regions.append(decl)
             regionIndexByKey[key] = idx
-            return idx
+            return (idx, false)
         }
 
         for line in body.lines {
@@ -413,13 +423,15 @@ enum SetsForm {
             }
 
             if sharedVerbs.contains(word), !rest.hasPrefix(":"), !rest.hasPrefix("=") {
+                var declarations: [FlowLine] = []
                 let mapped = rewriteVerb(
                     verb: word, body: rest, line: line.number, step: currentStep,
                     sets: sets, setIndexByID: setIndexByID, constraints: constraints,
                     possibleMasks: possibleMasks,
                     regions: &regions, regionIndexByKey: &regionIndexByKey,
-                    showBox: &showBox, issues: &issues
+                    declarations: &declarations, showBox: &showBox, issues: &issues
                 )
+                rewrittenLines.append(contentsOf: declarations)
                 if let mapped {
                     rewrittenLines.append(FlowLine(number: line.number, raw: line.raw, text: mapped))
                 }
@@ -440,10 +452,12 @@ enum SetsForm {
                         issues.append(FlowIssue(line: line.number, message: "write contents after `\(head):`, such as `\(head): 2`"))
                         continue
                     }
-                    if let idx = addRegion(for: parsed, text: text, line: line.number, step: currentStep, tagOnly: false,
-                                           regions: &regions, regionIndexByKey: &regionIndexByKey, issues: &issues) {
-                        let reg = regions[idx]
-                        rewrittenLines.append(FlowLine(number: line.number, raw: line.raw, text: "\(reg.syntheticID): \(quoteIfNeeded(text))"))
+                    if let added = addRegion(for: parsed, text: text, line: line.number, step: currentStep,
+                                             regions: &regions, regionIndexByKey: &regionIndexByKey, issues: &issues) {
+                        // A tag already declared the item, so the contents only change its label.
+                        let id = regions[added.index].syntheticID
+                        let statement = added.declaredByTag ? "set \(id): " : "\(id): "
+                        rewrittenLines.append(FlowLine(number: line.number, raw: line.raw, text: statement + quoteIfNeeded(text)))
                     }
                     continue
                 }

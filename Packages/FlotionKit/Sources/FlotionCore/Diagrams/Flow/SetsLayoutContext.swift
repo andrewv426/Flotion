@@ -20,6 +20,10 @@ extension SetsLayout {
         var setPlacements: [SetPlacement] = []
         var contentPlacements: [Int: ContentPlacement] = [:]
         var contentRect: FlowRect
+        /// Boxes of composite notes, placed under the universe box. They are not part of the box.
+        var notes: [TextBox] = []
+        /// Atomic regions whose contents (not their tag) sit outside the region, counted by the scale search.
+        var outsideAtomicCount = 0
 
         init(model: SetsModel) {
             self.model = model
@@ -27,20 +31,38 @@ extension SetsLayout {
             atomicSamples = SetsGeometry.sampleAtomicRegions(circles: model.circles, activeMask: fullMask)
             circleBounds = SetsGeometry.circleBounds(model.circles)
             setTexts = model.sets.map { Context.longestTexts(model.doc, $0.syntheticID, fallback: $0.label) }
-            regionTexts = model.regions.map { Context.longestTexts(model.doc, $0.syntheticID, fallback: $0.initialText) }
+            regionTexts = model.regions.map {
+                Context.longestTexts(model.doc, $0.syntheticID, fallback: $0.initialText, skipPlaceholder: $0.declaredEmpty)
+            }
             contentRect = circleBounds
         }
 
-        static func longestTexts(_ doc: FlowItemDoc, _ id: String, fallback: String) -> Texts {
+        /// The longest contents and tag over every step. A placeholder label (see `SetsRegionDecl.declaredEmpty`) is not contents.
+        static func longestTexts(_ doc: FlowItemDoc, _ id: String, fallback: String, skipPlaceholder: Bool = false) -> Texts {
             guard let idx = doc.itemIndex(id) else { return (fallback, "") }
             let item = doc.items[idx]
-            let longest = item.labels.max(by: { $0.count < $1.count }) ?? fallback
+            let labels = skipPlaceholder ? Array(item.labels.dropFirst()) : item.labels
+            let longest = labels.max(by: { $0.count < $1.count }) ?? ""
             let longestTag = item.tags.max(by: { $0.count < $1.count }) ?? ""
             return (longest, longestTag)
         }
 
+        /// Places every label, content and note, in the fixed order the layout relies on.
+        mutating func placeAll() {
+            placeSetLabels()
+            let atomic = placeAtomicContents()
+            placeOverflowContents(atomic.overflowing, tagOverflow: atomic.tagOverflow)
+            placeOutsideContents()
+            let base = boxRect() ?? SetsLayout.unionRect(circleBounds, occupied)
+            placeCompositeContents(below: base.y + base.h)
+            // Only contents count: a tag that does not fit keeps its own leader at every size.
+            outsideAtomicCount = atomic.overflowing.count
+        }
+
         /// Circle names, outside their own circle (see `placeSetLabel`).
         mutating func placeSetLabels() {
+            let anyTag = setTexts.contains { !$0.longestTag.isEmpty }
+            let nameBottom = SetsLayout.sharedNameBottom(sets: model.sets, circles: model.circles, anyTag: anyTag)
             for st in model.sets {
                 let info = setTexts[st.index]
                 let placement = SetsLayout.placeSetLabel(
@@ -50,6 +72,7 @@ extension SetsLayout {
                     circleBounds: circleBounds,
                     label: info.longest,
                     tag: info.longestTag,
+                    nameBottom: nameBottom,
                     occupied: &occupied,
                     measurer: &measurer
                 )
@@ -87,6 +110,15 @@ extension SetsLayout {
                     leaderAvoidBoxes.append(valueOnly.block.box)
                     contentPlacements[reg.index] = ContentPlacement(block: valueOnly.block, tagBlock: nil)
                     tagOverflow.append((reg, sample.pole))
+                } else if info.longest.isEmpty {
+                    // Only a tag, and it does not fit: it goes outside with its own leader to the region.
+                    let empty = PlacedBlock(
+                        lines: [], fontSize: SetsLayout.contentFontSize, anchor: "middle",
+                        anchorX: sample.pole.x, topY: sample.pole.y,
+                        box: TextBox(x: sample.pole.x, y: sample.pole.y, w: 0, h: 0), leaderTarget: nil
+                    )
+                    contentPlacements[reg.index] = ContentPlacement(block: empty, tagBlock: nil)
+                    tagOverflow.append((reg, sample.pole))
                 } else {
                     overflowing.append((reg, sample.pole))
                 }
@@ -94,12 +126,21 @@ extension SetsLayout {
             return (overflowing, tagOverflow)
         }
 
+        /// Contents of an overlap (two or more sets) go centered above or below the circles, nearest the pole.
+        /// Other regions go to the side the pole points to.
+        func outerSide(for reg: SetsRegionDecl, pole: FlowPoint) -> Int {
+            guard let mask = reg.masks.first, mask.nonzeroBitCount >= 2 else {
+                return SetsLayout.chooseOuterSide(pole: pole, circleBounds: circleBounds, occupied: occupied)
+            }
+            return pole.y <= circleBounds.y + circleBounds.h / 2 ? 2 : 3
+        }
+
         /// Whole regions that did not fit inside, then their tags, each with a leader to the region.
         mutating func placeOverflowContents(_ overflowing: [Overflow], tagOverflow: [Overflow]) {
             contentRect = SetsLayout.unionRect(circleBounds, occupied)
 
             var entries: [(reg: SetsRegionDecl, pole: FlowPoint, side: Int)] = overflowing.map { item in
-                (item.region, item.pole, SetsLayout.chooseOuterSide(pole: item.pole, circleBounds: circleBounds, occupied: occupied))
+                (item.region, item.pole, outerSide(for: item.region, pole: item.pole))
             }
             // Sort stably by pole y for left/right and pole x for top/bottom so leaders never cross unnecessarily.
             entries.sort { a, b in
@@ -121,7 +162,7 @@ extension SetsLayout {
             for item in tagOverflow {
                 let info = regionTexts[item.region.index]
                 guard !info.longestTag.isEmpty else { continue }
-                let side = SetsLayout.chooseOuterSide(pole: item.pole, circleBounds: circleBounds, occupied: occupied)
+                let side = outerSide(for: item.region, pole: item.pole)
                 let placed = SetsLayout.placeOutsideWithLeader(
                     side: side, pole: item.pole, text: info.longestTag, tag: "", maxWidth: .infinity,
                     circleBounds: circleBounds, contentRect: contentRect, occupied: &occupied, measurer: &measurer
@@ -132,8 +173,7 @@ extension SetsLayout {
         }
 
         /// Contents of `outside` go strictly outside every circle, bottom-left of the box.
-        /// Returns the y below them, where composite regions start.
-        mutating func placeOutsideContents() -> Double {
+        mutating func placeOutsideContents() {
             var bottomY = max(circleBounds.y + circleBounds.h, contentRect.y + contentRect.h) + 14
             let span = horizontalSpan()
             let wrapWidth = max(240, span.right - span.left)
@@ -141,7 +181,7 @@ extension SetsLayout {
             for reg in model.regions where reg.masks == [0] {
                 let info = regionTexts[reg.index]
                 let text = info.longest
-                let lines = text.isEmpty ? [] : SetsLayout.wrapText(text, maxWidth: wrapWidth, size: SetsLayout.contentFontSize, medium: true, measurer: &measurer)
+                let lines = text.isEmpty ? [] : SetsLayout.contentLines(text, maxWidth: wrapWidth, size: SetsLayout.contentFontSize, medium: true, measurer: &measurer)
                 let w = maxWidth(of: lines, size: SetsLayout.contentFontSize, medium: true)
                 let h = Double(max(0, lines.count)) * SetsLayout.lineHeight14
                 var y = bottomY
@@ -166,36 +206,36 @@ extension SetsLayout {
                 }
                 contentPlacements[reg.index] = ContentPlacement(block: block, tagBlock: tagBlock)
             }
-            return bottomY
         }
 
-        /// Composite regions go outside the circles under their own region name, never inside one sub-region.
-        mutating func placeCompositeContents(startY: Double, hasOutside: Bool) {
+        /// Composite regions are noted under the universe box, under their expression with set names
+        /// (`A & B: 0.20`), never inside the box, so they do not read as part of `outside`.
+        mutating func placeCompositeContents(below boxBottom: Double) {
             let composites = model.regions.filter { $0.masks != [0] && !$0.isAtomic }
             guard !composites.isEmpty else { return }
             let span = horizontalSpan()
             let wrapWidth = max(240, span.right - span.left)
-            var cy = max(startY + (hasOutside ? 6 : 0), max(circleBounds.y + circleBounds.h, contentRect.y + contentRect.h) + 14)
+            var cy = boxBottom + 12
 
             for reg in composites {
                 let info = regionTexts[reg.index]
-                let full = info.longest.isEmpty ? "" : reg.rawExpr + ": " + info.longest
+                let full = SetsLayout.compositeNoteText(reg, contents: info.longest, sets: model.sets)
                 let lines = full.isEmpty ? [] : SetsLayout.wrapText(full, maxWidth: wrapWidth, size: SetsLayout.smallFontSize, medium: false, measurer: &measurer)
                 let w = maxWidth(of: lines, size: SetsLayout.smallFontSize, medium: false)
                 let h = Double(max(1, lines.count)) * SetsLayout.lineHeight12
                 var box = TextBox(x: span.left, y: cy, w: w, h: h)
-                while occupied.contains(where: { $0.intersects(box, pad: 4) }) {
+                while notes.contains(where: { $0.intersects(box, pad: 4) }) {
                     cy += 8
                     box.y = cy
                 }
-                occupied.append(box)
+                notes.append(box)
                 let block = PlacedBlock(lines: lines, fontSize: SetsLayout.smallFontSize, anchor: "start", anchorX: span.left, topY: cy, box: box, leaderTarget: nil)
                 var tagBlock: PlacedBlock?
                 if !info.longestTag.isEmpty {
                     let tw = measurer.width(info.longestTag, size: SetsLayout.smallFontSize, medium: false)
                     let ty = box.bottom + 1
                     let tbox = TextBox(x: span.left, y: ty, w: tw, h: SetsLayout.lineHeight12)
-                    occupied.append(tbox)
+                    notes.append(tbox)
                     tagBlock = PlacedBlock(lines: [info.longestTag], fontSize: SetsLayout.smallFontSize, anchor: "start", anchorX: span.left, topY: ty, box: tbox, leaderTarget: nil)
                     cy = tbox.bottom + 6
                 } else {
@@ -205,27 +245,30 @@ extension SetsLayout {
             }
         }
 
-        /// The universe box (when shown) and the viewBox around everything placed.
+        /// The universe box when shown, around the circles and every label placed so far (notes excluded).
+        mutating func boxRect() -> FlowRect? {
+            guard model.showBox else { return nil }
+            let everythingRect = SetsLayout.unionRect(circleBounds, occupied)
+            let label = model.universeLabel ?? ""
+            let hasName = !label.isEmpty
+            let nameW = hasName ? measurer.width(label, size: SetsLayout.smallFontSize, medium: false) : 0
+            let topPad = hasName ? max(SetsLayout.boxPad, SetsLayout.boxTopBand) : SetsLayout.boxPad
+            let bx = (everythingRect.x - SetsLayout.boxPad).rounded(.down)
+            let by = (everythingRect.y - topPad).rounded(.down)
+            let bw = max(everythingRect.w + SetsLayout.boxPad * 2, nameW + SetsLayout.boxPad * 2).rounded(.up)
+            let bh = (everythingRect.h + topPad + SetsLayout.boxPad).rounded(.up)
+            return FlowRect(x: bx, y: by, w: bw, h: bh)
+        }
+
+        /// The universe box (when shown) and the viewBox around everything placed, notes included.
         mutating func frame() -> Frame {
             let everythingRect = SetsLayout.unionRect(circleBounds, occupied)
-            var boxRect: FlowRect?
-            var universeTextPos: FlowPoint?
-            if model.showBox {
-                let label = model.universeLabel ?? ""
-                let hasName = !label.isEmpty
-                let nameW = hasName ? measurer.width(label, size: SetsLayout.smallFontSize, medium: false) : 0
-                let topPad = hasName ? max(SetsLayout.boxPad, SetsLayout.boxTopBand) : SetsLayout.boxPad
-                let bx = (everythingRect.x - SetsLayout.boxPad).rounded(.down)
-                let by = (everythingRect.y - topPad).rounded(.down)
-                let bw = max(everythingRect.w + SetsLayout.boxPad * 2, nameW + SetsLayout.boxPad * 2).rounded(.up)
-                let bh = (everythingRect.h + topPad + SetsLayout.boxPad).rounded(.up)
-                boxRect = FlowRect(x: bx, y: by, w: bw, h: bh)
-                universeTextPos = FlowPoint(x: bx + 12, y: by + 13)
-            }
-            let contentBounds = boxRect ?? everythingRect
+            let box = boxRect()
+            let universeTextPos = box.map { FlowPoint(x: $0.x + 12, y: $0.y + 13) }
+            let contentBounds = SetsLayout.unionRect(box ?? everythingRect, notes)
             let margin = SetsLayout.outerMargin
             return Frame(
-                boxRect: boxRect,
+                boxRect: box,
                 universeTextPos: universeTextPos,
                 viewX: (contentBounds.x - margin).rounded(.down),
                 viewY: (contentBounds.y - margin).rounded(.down),

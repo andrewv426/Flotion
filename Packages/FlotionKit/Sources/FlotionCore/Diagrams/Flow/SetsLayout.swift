@@ -137,13 +137,13 @@ enum SetsLayout {
         var regionRefs: [Int: BlockMarkRefs]
     }
 
+    /// Circle sizes to try, smallest first, as multiples of the drawn size.
+    static let circleScales = [1.0, 1.25, 1.45, 1.7]
+    /// The widest figure, in points, so it fits the 708 pt column without shrinking its text.
+    static let maxFigureWidth = 708.0
+
     static func layout(_ model: SetsModel) -> FlowScene {
-        var ctx = Context(model: model)
-        ctx.placeSetLabels()
-        let atomic = ctx.placeAtomicContents()
-        ctx.placeOverflowContents(atomic.overflowing, tagOverflow: atomic.tagOverflow)
-        let outsideBottom = ctx.placeOutsideContents()
-        ctx.placeCompositeContents(startY: outsideBottom, hasOutside: model.regions.contains { $0.masks == [0] })
+        var ctx = placeAtBestScale(model)
         let frame = ctx.frame()
         let refs = ctx.allocateMarks(showBox: frame.boxRect != nil)
         let leaders = ctx.routeLeaders()
@@ -157,5 +157,33 @@ enum SetsLayout {
             marks: refs.marks,
             steps: steps
         )
+    }
+
+    /// The smallest circle size at which every region's contents fit inside and the figure stays within
+    /// `maxFigureWidth`. When no size does, the one with the fewest texts outside, the smaller one on a tie.
+    /// One size serves every step, because the placement uses the longest text over all steps.
+    static func placeAtBestScale(_ model: SetsModel) -> Context {
+        var best: Context?
+        var bestScore = (Int.max, Int.max)
+        for scale in circleScales {
+            var ctx = Context(model: model.scaled(by: scale))
+            ctx.placeAll()
+            let score = (ctx.frame().viewW > maxFigureWidth ? 1 : 0, ctx.outsideAtomicCount)
+            if score < bestScore {
+                best = ctx
+                bestScore = score
+            }
+            if score == (0, 0) { break }
+        }
+        return best ?? Context(model: model)
+    }
+}
+
+extension SetsModel {
+    /// The same figure with every circle scaled about the origin.
+    func scaled(by s: Double) -> SetsModel {
+        var out = self
+        out.circles = circles.map { SetsCircle(cx: $0.cx * s, cy: $0.cy * s, r: $0.r * s) }
+        return out
     }
 }

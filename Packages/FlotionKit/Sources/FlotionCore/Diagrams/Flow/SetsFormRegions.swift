@@ -100,8 +100,7 @@ extension SetsForm {
 
         var masks = result.masks
         if hasOnly {
-            let unmentioned = ((1 << sets.count) - 1) & ~result.mentionedBits
-            masks = masks.filter { ($0 & unmentioned) == 0 }
+            masks = onlyMasks(masks, mentioned: result.mentionedBits, possibleMasks: possibleMasks, setCount: sets.count)
         }
         if isComplement {
             let universe = Set(0..<(1 << sets.count))
@@ -126,6 +125,19 @@ extension SetsForm {
             hasOperator: hasOp,
             singleSetIndex: singleIdx
         )
+    }
+
+    /// `X only`: inside X and outside every other set, except sets that contain all of X.
+    /// So `z only` with `z in q` is Z without N, and the strict reading is never what anyone means.
+    static func onlyMasks(_ masks: Set<Int>, mentioned: Int, possibleMasks: Set<Int>, setCount: Int) -> Set<Int> {
+        let base = masks.intersection(possibleMasks)
+        var excluded = 0
+        for i in 0..<setCount where mentioned & (1 << i) == 0 {
+            let bit = 1 << i
+            let containsAll = !base.isEmpty && base.allSatisfy { $0 & bit != 0 }
+            if !containsAll { excluded |= bit }
+        }
+        return masks.filter { $0 & excluded == 0 }
     }
 
     enum ExprToken: Equatable {

@@ -141,7 +141,7 @@ extension SetsLayout.Context {
             }
 
             fillSetMarks(&ms, state: state, vis: vis, refs: refs, circlePaths: circlePaths, leaderPaths: leaders.sets)
-            fillRegionMarks(&ms, state: state, vis: vis, refs: refs, leaders: leaders.regions)
+            fillRegionMarks(&ms, state: state, vis: vis, refs: refs, leaders: leaders.regions, step: stepIdx)
 
             let title = stepIdx < model.doc.steps.count ? model.doc.steps[stepIdx].title : ""
             let caption = stepIdx < model.doc.steps.count ? model.doc.steps[stepIdx].caption : ""
@@ -247,21 +247,23 @@ extension SetsLayout.Context {
                 tone: uniformTone, active: item.active
             )
             if let lIdx = blockRefs.leaderIndex, let path = leaderPaths[sp.setIndex], !path.isEmpty {
-                ms[lIdx] = FlowScene.MarkState(on: item.visible, dim: item.dim, d: path, text: "", x: 0, y: 0, tone: uniformTone, active: item.active)
+                ms[lIdx] = FlowScene.MarkState(on: item.visible && !item.label.isEmpty, dim: item.dim, d: path, text: "", x: 0, y: 0, tone: uniformTone, active: item.active)
             }
             if let dIdx = blockRefs.dotIndex, let target = sp.block.leaderTarget {
-                ms[dIdx] = Self.dotState(at: target, on: item.visible, dim: item.dim, tone: uniformTone, active: item.active)
+                ms[dIdx] = Self.dotState(at: target, on: item.visible && !item.label.isEmpty, dim: item.dim, tone: uniformTone, active: item.active)
             }
         }
     }
 
     /// Region contents, their tags and leaders. Each region's text is wrapped to its own box.
+    /// A leader and its dot show only while their own text shows.
     mutating func fillRegionMarks(
         _ ms: inout [FlowScene.MarkState],
         state: FlowItemState,
         vis: SetsLayout.StepVisibility,
         refs: SetsLayout.MarkRefs,
-        leaders: [SetsLayout.LeaderSlot: SetsLayout.LeaderRoute]
+        leaders: [SetsLayout.LeaderSlot: SetsLayout.LeaderRoute],
+        step: Int
     ) {
         for reg in model.regions {
             guard let cp = contentPlacements[reg.index],
@@ -278,7 +280,7 @@ extension SetsLayout.Context {
                 ? regTones.first
                 : item.tone?.rawValue
 
-            let displayText = regionDisplayText(reg, label: item.label)
+            let displayText = regionDisplayText(reg, label: item.label, step: step)
             let lines = wrappedLines(displayText, block: cp.block)
             let lh = cp.block.fontSize >= 14 ? SetsLayout.lineHeight14 : SetsLayout.lineHeight12
             let startY = cp.block.topY + max(0, (cp.block.box.h - Double(lines.count) * lh) / 2)
@@ -287,28 +289,49 @@ extension SetsLayout.Context {
             if let tb = cp.tagBlock {
                 fillTag(&ms, indices: blockRefs.tagLineIndices, tag: item.tag, block: tb, on: isVisible, dim: item.dim, tone: uniformTone, active: item.active)
             }
-            if let lIdx = blockRefs.leaderIndex, let route = leaders[SetsLayout.LeaderSlot(regionIndex: reg.index, isTag: false)], !route.path.isEmpty {
-                ms[lIdx] = FlowScene.MarkState(on: isVisible, dim: item.dim, d: route.path, text: "", x: 0, y: 0, tone: uniformTone, active: item.active)
-            }
-            if let dIdx = blockRefs.dotIndex, let route = leaders[SetsLayout.LeaderSlot(regionIndex: reg.index, isTag: false)] {
-                ms[dIdx] = Self.dotState(at: route.target, on: isVisible, dim: item.dim, tone: uniformTone, active: item.active)
-            }
-            if let lIdx = blockRefs.tagLeaderIndex, let route = leaders[SetsLayout.LeaderSlot(regionIndex: reg.index, isTag: true)], !route.path.isEmpty {
-                ms[lIdx] = FlowScene.MarkState(on: isVisible, dim: item.dim, d: route.path, text: "", x: 0, y: 0, tone: uniformTone, active: item.active)
-            }
-            if let dIdx = blockRefs.tagDotIndex, let route = leaders[SetsLayout.LeaderSlot(regionIndex: reg.index, isTag: true)] {
-                ms[dIdx] = Self.dotState(at: route.target, on: isVisible, dim: item.dim, tone: uniformTone, active: item.active)
-            }
+            let valueShows = isVisible && !lines.isEmpty
+            let tagShows = isVisible && !item.tag.isEmpty
+            Self.fillLeader(
+                &ms, leaderIndex: blockRefs.leaderIndex, dotIndex: blockRefs.dotIndex,
+                route: leaders[SetsLayout.LeaderSlot(regionIndex: reg.index, isTag: false)],
+                on: valueShows, dim: item.dim, tone: uniformTone, active: item.active
+            )
+            Self.fillLeader(
+                &ms, leaderIndex: blockRefs.tagLeaderIndex, dotIndex: blockRefs.tagDotIndex,
+                route: leaders[SetsLayout.LeaderSlot(regionIndex: reg.index, isTag: true)],
+                on: tagShows, dim: item.dim, tone: uniformTone, active: item.active
+            )
         }
     }
 
-    /// The text a region shows: its contents, with its expression in front when it is composite.
-    func regionDisplayText(_ reg: SetsRegionDecl, label: String) -> String {
-        if reg.isAtomic || reg.masks == [0] {
-            return reg.tagOnly ? "" : label
+    /// One leader line and its dot, both on or both off.
+    static func fillLeader(
+        _ ms: inout [FlowScene.MarkState],
+        leaderIndex: Int?,
+        dotIndex: Int?,
+        route: SetsLayout.LeaderRoute?,
+        on: Bool,
+        dim: Bool,
+        tone: String?,
+        active: Bool
+    ) {
+        guard let route else { return }
+        if let lIdx = leaderIndex, !route.path.isEmpty {
+            ms[lIdx] = FlowScene.MarkState(on: on, dim: dim, d: route.path, text: "", x: 0, y: 0, tone: tone, active: active)
         }
-        if reg.tagOnly { return reg.rawExpr }
-        return label.isEmpty ? "" : "\(reg.rawExpr): \(label)"
+        if let dIdx = dotIndex {
+            ms[dIdx] = dotState(at: route.target, on: on, dim: dim, tone: tone, active: active)
+        }
+    }
+
+    /// The text a region shows at one step. Contents show from the step they are declared in; a composite
+    /// region also shows its expression, with set names, because its note is its name.
+    func regionDisplayText(_ reg: SetsRegionDecl, label: String, step: Int) -> String {
+        let contents = step >= reg.contentStep ? label : ""
+        if reg.isAtomic || reg.masks == [0] {
+            return contents
+        }
+        return SetsLayout.compositeNoteText(reg, contents: contents, sets: model.sets)
     }
 
     /// Lines for a region's contents: one line when it fits the placed box, else wrapped to the box width.
@@ -318,7 +341,7 @@ extension SetsLayout.Context {
         if block.lines.count == 1 && !text.isEmpty && measurer.width(text, size: block.fontSize, medium: medium) <= maxW + 12 {
             return [text]
         }
-        return text.isEmpty ? [] : SetsLayout.wrapText(text, maxWidth: maxW, size: block.fontSize, medium: medium, measurer: &measurer)
+        return text.isEmpty ? [] : SetsLayout.contentLines(text, maxWidth: maxW, size: block.fontSize, medium: medium, measurer: &measurer)
     }
 
     /// A set name, wrapped to the label width, with its tag.

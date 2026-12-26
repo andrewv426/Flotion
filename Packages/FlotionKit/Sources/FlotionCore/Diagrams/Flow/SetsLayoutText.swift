@@ -64,6 +64,66 @@ extension SetsLayout {
         return lines
     }
 
+    /// Lines for region contents at one width. A comma list breaks at its commas first: one item per line when
+    /// every item fits, otherwise items packed by commas. An item too wide for the width is wrapped by word.
+    static func contentLines(
+        _ text: String,
+        maxWidth: Double,
+        size: Double,
+        medium: Bool,
+        measurer: inout Measurer
+    ) -> [String] {
+        let items = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard items.count > 1, measurer.width(text, size: size, medium: medium) > maxWidth else {
+            return wrapText(text, maxWidth: maxWidth, size: size, medium: medium, measurer: &measurer)
+        }
+        func fits(_ s: String) -> Bool { measurer.width(s, size: size, medium: medium) <= maxWidth }
+        if items.allSatisfy(fits) { return items }
+
+        var lines: [String] = []
+        var current = ""
+        for item in items {
+            let candidate = current.isEmpty ? item : "\(current), \(item)"
+            if fits(candidate) {
+                current = candidate
+                continue
+            }
+            if !current.isEmpty { lines.append(current) }
+            let wrapped = wrapText(item, maxWidth: maxWidth, size: size, medium: medium, measurer: &measurer)
+            lines.append(contentsOf: wrapped.dropLast())
+            current = wrapped.last ?? ""
+        }
+        if !current.isEmpty { lines.append(current) }
+        return lines
+    }
+
+    /// A region expression with set names in place of set ids: `a & b only` reads `A & B only`.
+    static func namedExpression(_ raw: String, sets: [SetsSetDecl]) -> String {
+        var out = ""
+        var word = ""
+        func flushWord() {
+            guard !word.isEmpty else { return }
+            out += sets.first { $0.id == word }?.label ?? word
+            word = ""
+        }
+        for ch in raw {
+            if FlowSyntax.isIDPart(ch) {
+                word.append(ch)
+            } else {
+                flushWord()
+                out.append(ch)
+            }
+        }
+        flushWord()
+        return out
+    }
+
+    /// The note for a composite region: its expression with set names, then its contents when it has some.
+    static func compositeNoteText(_ reg: SetsRegionDecl, contents: String, sets: [SetsSetDecl]) -> String {
+        let expr = namedExpression(reg.rawExpr, sets: sets)
+        return contents.isEmpty ? expr : "\(expr): \(contents)"
+    }
+
     static func unionRect(_ base: FlowRect, _ boxes: [TextBox]) -> FlowRect {
         var minX = base.x, maxX = base.x + base.w
         var minY = base.y, maxY = base.y + base.h

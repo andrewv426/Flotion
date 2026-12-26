@@ -20,6 +20,7 @@ extension SetsLayout {
         circleBounds: FlowRect,
         label: String,
         tag: String,
+        nameBottom: Double?,
         occupied: inout [TextBox],
         measurer: inout Measurer
     ) -> SetPlacement {
@@ -38,7 +39,7 @@ extension SetsLayout {
             )
         }
         return placeOuterSetLabel(
-            set: set, allSets: allSets, circle: c, metrics: metrics, circles: circles, occupied: &occupied
+            set: set, allSets: allSets, circle: c, metrics: metrics, circles: circles, nameBottom: nameBottom, occupied: &occupied
         )
     }
 
@@ -107,21 +108,41 @@ extension SetsLayout {
         return SetPlacement(setIndex: set.index, block: block, tagBlock: tagBlock)
     }
 
-    /// A circle's name sits above its circle, below it at the bottom of a 3-set triangle, or beside it,
-    /// and moves until it touches no circle and no other text.
+    /// Whether a circle's name goes under its circle: the bottom circle of a 3-set triangle.
+    static func isBelowLabel(_ c: SetsCircle, setCount: Int, circles: [SetsCircle]) -> Bool {
+        let centroidY = circles.reduce(0.0) { $0 + $1.cy } / Double(circles.count)
+        return setCount == 3 && c.cy - centroidY > 20
+    }
+
+    /// The bottom line shared by every name above its circle, so side-by-side names stand on one line.
+    /// It clears the highest circle top by 8 pt, and leaves room for a tag under the names when any set has one.
+    static func sharedNameBottom(sets: [SetsSetDecl], circles: [SetsCircle], anyTag: Bool) -> Double? {
+        var top: Double?
+        for set in sets {
+            let c = circles[set.index]
+            guard enclosingCircle(of: set.index, circles: circles) == nil,
+                  !isBelowLabel(c, setCount: sets.count, circles: circles) else { continue }
+            top = min(top ?? c.cy - c.r, c.cy - c.r)
+        }
+        guard let top else { return nil }
+        return top - 8 - (anyTag ? lineHeight12 + 2 : 0)
+    }
+
+    /// A circle's name sits above its circle, below it at the bottom of a 3-set triangle, or beside it.
+    /// Names above share `nameBottom`, so they stand on one line; a tag hangs under its own name.
     static func placeOuterSetLabel(
         set: SetsSetDecl,
         allSets: [SetsSetDecl],
         circle c: SetsCircle,
         metrics m: SetLabelMetrics,
         circles: [SetsCircle],
+        nameBottom: Double?,
         occupied: inout [TextBox]
     ) -> SetPlacement {
         let centroidX = circles.reduce(0.0) { $0 + $1.cx } / Double(circles.count)
-        let centroidY = circles.reduce(0.0) { $0 + $1.cy } / Double(circles.count)
         let dx = c.cx - centroidX
-        let dy = c.cy - centroidY
-        let below = allSets.count == 3 && dy > 20
+        let below = isBelowLabel(c, setCount: allSets.count, circles: circles)
+        let aboveTop = (nameBottom ?? (c.cy - c.r - 8)) - m.h
 
         let anchor: String
         let anchorX: Double
@@ -133,15 +154,15 @@ extension SetsLayout {
         } else if abs(dx) < 8 {
             anchor = "middle"
             anchorX = c.cx
-            topY = c.cy - c.r - 8 - m.totalH
+            topY = aboveTop
         } else if dx < 0 {
             anchor = "end"
             anchorX = c.cx - c.r * 0.25
-            topY = c.cy - c.r - 8 - m.totalH
+            topY = aboveTop
         } else {
             anchor = "start"
             anchorX = c.cx + c.r * 0.25
-            topY = c.cy - c.r - 8 - m.totalH
+            topY = aboveTop
         }
 
         let textLeftX: Double
@@ -197,9 +218,9 @@ extension SetsLayout {
 
         for (size, lh) in [(contentFontSize, lineHeight14), (smallFontSize, lineHeight12)] {
             let medium = size >= 14
-            let widthsToTry: [Double] = [1000, 92, 76, 60, 46, 36]
+            let widthsToTry = contentWidths(text, size: size, medium: medium, measurer: &measurer)
             for maxW in widthsToTry {
-                let lines = text.isEmpty ? [] : wrapText(text, maxWidth: maxW, size: size, medium: medium, measurer: &measurer)
+                let lines = text.isEmpty ? [] : contentLines(text, maxWidth: maxW, size: size, medium: medium, measurer: &measurer)
                 if lines.count > maxLines { continue }
                 let textW = lines.map { measurer.width($0, size: size, medium: medium) }.max() ?? 0
                 let textH = Double(lines.count) * lh
@@ -226,6 +247,18 @@ extension SetsLayout {
             }
         }
         return nil
+    }
+
+    /// The widths tried for region contents, widest first. A comma list also tries a width that holds its
+    /// longest item, so each item can stand on its own line instead of breaking mid-item.
+    static func contentWidths(_ text: String, size: Double, medium: Bool, measurer: inout Measurer) -> [Double] {
+        var widths: [Double] = [1000]
+        let items = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        if items.count > 1 {
+            let longest = items.map { measurer.width($0, size: size, medium: medium) }.max() ?? 0
+            if longest > 92 { widths.append(ceil(longest) + 1) }
+        }
+        return widths + [92, 76, 60, 46, 36]
     }
 
     static func boxFitsStrictlyInMask(
@@ -293,7 +326,7 @@ extension SetsLayout {
     ) -> (block: PlacedBlock, tagBlock: PlacedBlock?) {
         let size = smallFontSize
         let lh = lineHeight12
-        let lines = wrapText(text, maxWidth: maxWidth, size: size, medium: false, measurer: &measurer)
+        let lines = contentLines(text, maxWidth: maxWidth, size: size, medium: false, measurer: &measurer)
         let w = lines.map { measurer.width($0, size: size, medium: false) }.max() ?? 0
         let h = Double(max(1, lines.count)) * lh
         let tagW = tag.isEmpty ? 0 : measurer.width(tag, size: smallFontSize, medium: false)

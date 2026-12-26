@@ -163,7 +163,164 @@ import Testing
         ("long-smallest-region", longSmallestRegion),
         ("universe-named", universeNamed),
         ("composite-three-sets", compositeThreeSets),
+        ("words", words),
+        ("tag-steps", tagSteps),
+        ("survey", survey),
+        ("xor", xor),
+        ("nested-only", nestedOnly),
+        ("overlap-overflow", overlapOverflow),
+        ("tag-only-composite", tagOnlyComposite),
     ]
+
+    static let words = """
+        sets
+        a: Processes
+        b: Threads
+        a only: own address space, own file table, slow to create
+        b only: shared address space, own stack, fast to create
+        a & b: scheduled by the kernel, own registers
+        """
+
+    static let tagSteps = """
+        sets
+        a: Rain
+        b: Wind
+        a only: 0.1
+        b only: 0.3
+        a & b: 0.2
+        step "One"
+        step "Two"
+          tag a: P(Rain) = 0.3
+        step "Three"
+          tag a: P(Rain) = 0.3, from both parts
+          hide a & b
+        step "Four"
+          show a & b
+          hide b
+        """
+
+    static let survey = """
+        sets
+        universe: 120 students
+        c: Coffee
+        t: Tea
+        j: Juice
+        c & t & j: 5
+        c & t only: 12
+        t & j only: 8
+        c & j only: 9
+        c only: 31
+        t only: 24
+        j only: 17
+        outside: 14
+        step "Coffee and tea": Everyone who drinks both.
+          mark c & t: accent
+          tag c & t: 17 people
+        step "Correct": A recount.
+          set c only: 30
+          set outside: 15
+          mark c & t: none
+          mark c only: warn
+        """
+
+    static let xor = """
+        sets
+        universe: Ω
+        a: A
+        b: B
+        step "Either": A or B happens.
+          mark a | b: accent
+        step "Exactly one": Take away the overlap.
+          mark a only: accent
+          mark b only: accent
+          mark a & b: none
+        step "Neither": Nothing happens.
+          mark a | b: none
+          mark outside: warn
+          tag outside: 1 - P(A or B)
+        """
+
+    static let nestedOnly = """
+        sets
+        universe: Numbers
+        n: Natural
+        z: Integer
+        q: Rational
+        n in z
+        z in q
+        n & z: 1, 2, 3
+        z only: -1, -2
+        q only: 1/2, 0.75
+        outside: √2, π
+        """
+
+    static let overlapOverflow = """
+        sets
+        a: Left
+        b: Right
+        a & b: a long note that will not fit inside the small overlap, so it goes above or below the circles
+        """
+
+    static let tagOnlyComposite = """
+        sets
+        a: Rain
+        b: Wind
+        c: Snow
+        a & b: 0.2
+        step "One"
+          tag a & c: 0.1 of days
+        step "Two"
+          a & c: 0.1
+        """
+
+    /// Reproducible `sets` sources: tags, `mark`, `hide`, `show` and `focus` in steps. Valid sources use only
+    /// regions that exist for their set count, each with contents at most once. Broken sources add random verbs
+    /// and unknown names, so the messages get exercised.
+    static func generatedSources(count: Int, valid: Bool) -> [String] {
+        var rng: UInt64 = valid ? 0xC0FF_EE42_0001 : 0xBAD5_EED0_0002
+        func next(_ n: Int) -> Int {
+            rng = rng &* 6364136223846793005 &+ 1442695040888963407
+            return Int((rng >> 33) % UInt64(n))
+        }
+        let letters = ["a", "b", "c"]
+        let names = ["Alpha", "Beta", "Gamma"]
+        let contents = ["x", "2", "P(A) = 0.3", "a long phrase, with commas, and more", "1, 2, 3", "K3,3"]
+        var out: [String] = []
+        for _ in 0..<count {
+            let setCount = 2 + next(2)
+            let regions: [String] = setCount == 2
+                ? ["a", "b", "a & b", "a | b", "a only", "b only", "outside", "outside a"]
+                : ["a", "b", "c", "a & b", "a | c", "a only", "a & b only", "a & b & c", "outside", "outside b & c", "b only"]
+            var lines = ["sets"]
+            for i in 0..<setCount { lines.append("\(letters[i]): \(names[i])") }
+            if next(3) == 0 { lines.append("universe: Ω") }
+            // A bare set name with a colon declares a set, so contents go to regions that are not bare sets.
+            let contentRegions = regions.filter { !letters.contains($0) }
+            for region in contentRegions where next(3) == 0 {
+                lines.append("\(region): \(contents[next(contents.count)])")
+            }
+            if next(3) == 0 { lines.append("tag \(regions[next(regions.count)]): before") }
+            for s in 0..<next(4) {
+                lines.append("step \"S\(s)\": caption \(s)")
+                for _ in 0..<next(4) {
+                    let region = regions[next(regions.count)]
+                    switch next(valid ? 6 : 9) {
+                    case 0: lines.append("  tag \(region): tag \(next(9))")
+                    case 1: lines.append("  mark \(region): \(["accent", "warn", "none"][next(3)])")
+                    case 2: lines.append("  hide \(region)")
+                    case 3: lines.append("  show \(region)")
+                    case 4: lines.append("  focus \(region)")
+                    case 5: lines.append("  \(contentRegions[next(contentRegions.count)]): \(contents[next(contents.count)])")
+                    case 6: lines.append("  set \(region): new \(next(9))")
+                    case 7: lines.append("  tag \(regions[next(regions.count)] + " x"): stray")
+                    default: lines.append("  mark \(letters[next(3)]): accent")
+                    }
+                }
+            }
+            out.append(lines.joined(separator: "\n"))
+        }
+        return out
+    }
 
     // MARK: Basic & Registry Tests
 
@@ -234,7 +391,10 @@ import Testing
         let textMarks = scene.steps[0].marks.filter { $0.on && !$0.text.isEmpty }
         let compositeText = textMarks.first { $0.text.contains("P(A∩B) = 0.20") }
         #expect(compositeText != nil)
-        #expect(compositeText!.text.contains("a & b:"), "composite contents must name their region")
+        #expect(compositeText!.text.contains("A & B:"), "composite contents must name their region with set names")
+        if let box = extractBox(from: scene) {
+            #expect(compositeText!.y > box.y + box.h, "composite note must sit below the universe box, not inside it")
+        }
 
         // Verify composite text lies strictly outside all three circle frames.
         let circles = extractCircles(from: scene)
@@ -511,7 +671,7 @@ import Testing
         ("sets\nonly: A\nb: B", 2, "reserved word"),
         ("sets\na: A\nb: B\nmark c: accent", 4, "unknown set `c`"),
         ("sets\na: A\nb: B\na apart b\na & b: 2", 5, "empty because `a` and `b` are apart"),
-        ("sets\na: A\nb: B\na in b\na only: 2", 5, "empty because `a` is inside `b`"),
+        ("sets\na: A\nb: B\na apart b\na & b only: 2", 5, "empty because `a` and `b` are apart"),
         ("sets\na: A\nb: B\na apart b\na in b", 5, "would have to be empty"),
         ("sets\na: A\nb: B\na in b\nb in a", 5, "each be inside the other"),
         ("sets\na: A\nb: B\na & b: 2\na & b: 3", 5, "already has contents"),
@@ -585,6 +745,214 @@ import Testing
     }
 
     // MARK: SVG Parsing Helpers for Real Geometry Tests
+
+    // MARK: Leaders, tags, `only`, words, names and notes
+
+    /// Text boxes of every visible, non-empty text mark at one step, sized the way the other checks size them.
+    private func visibleTextBoxes(_ scene: FlowScene, step: Int) -> [(x0: Double, y0: Double, x1: Double, y1: Double)] {
+        scene.marks.enumerated().compactMap { idx, mark in
+            let st = scene.steps[step].marks[idx]
+            guard st.on, !st.text.isEmpty else { return nil }
+            let isTitle = mark.role == .title
+            let w = FlowText.width(st.text, size: isTitle ? 14 : 12, medium: isTitle)
+            let h = isTitle ? 14.0 : 12.0
+            let x0: Double
+            switch mark.anchor {
+            case "middle": x0 = st.x - w / 2
+            case "end": x0 = st.x - w
+            default: x0 = st.x
+            }
+            return (x0, st.y - h / 2, x0 + w, st.y + h / 2)
+        }
+    }
+
+    /// A leader and its dot show only while their own text shows: each visible leader starts next to visible text,
+    /// and each visible dot sits at the end of a visible leader.
+    @Test func leadersAndDotsShowOnlyWithTheirOwnText() throws {
+        let sources = Self.allExamples.map(\.1) + Self.generatedSources(count: 120, valid: true)
+        var checked = 0
+        for source in sources where FlowForms.validate(source).isEmpty {
+            checked += 1
+            let scene = try FlowScene(source: source)
+            for step in scene.steps.indices {
+                let boxes = visibleTextBoxes(scene, step: step)
+                var leaderEnds: [FlowPoint] = []
+                var dots: [FlowPoint] = []
+                for (idx, mark) in scene.marks.enumerated() {
+                    let st = scene.steps[step].marks[idx]
+                    guard st.on else { continue }
+                    if mark.role == .leader, !st.d.isEmpty {
+                        let pts = parsePolyline(st.d)
+                        if let start = pts.first, let end = pts.last {
+                            leaderEnds.append(end)
+                            // A leader starts 3 pt outside its text box; 6 pt of slack covers that and nothing more.
+                            let next = boxes.contains { b in
+                                start.x >= b.x0 - 6 && start.x <= b.x1 + 6 && start.y >= b.y0 - 6 && start.y <= b.y1 + 6
+                            }
+                            #expect(next, "step \(step): a leader starts with no visible text in:\n\(source)")
+                        }
+                    }
+                    if mark.role == .dot, let c = parseCircle(st.d) {
+                        dots.append(FlowPoint(x: c.cx, y: c.cy))
+                    }
+                }
+                #expect(dots.count == leaderEnds.count, "step \(step): \(dots.count) dots for \(leaderEnds.count) leaders")
+                for dot in dots {
+                    #expect(leaderEnds.contains { abs($0.x - dot.x) < 0.5 && abs($0.y - dot.y) < 0.5 },
+                            "step \(step): a dot has no leader at its place")
+                }
+            }
+        }
+        #expect(checked > 100, "the generated sources must mostly be valid, checked \(checked)")
+    }
+
+    /// A tag on a region with no contents works, before the first step and inside a step, for every region expression.
+    @Test func everyRegionCanBeTaggedBeforeAndInsideSteps() throws {
+        let twoSets = ["a", "b", "a & b", "a | b", "a only", "b only", "outside", "outside a", "outside a | b", "a & b only"]
+        let threeSets = ["a", "b", "c", "a & b", "a | c", "a only", "a & b only", "a & b & c", "outside", "outside b & c"]
+        let headers = ["sets\na: A\nb: B", "sets\na: A\nb: B\nc: C"]
+        for (header, regions) in zip(headers, [twoSets, threeSets]) {
+            for region in regions {
+                let before = "\(header)\ntag \(region): before"
+                let inside = "\(header)\nstep \"One\"\n  tag \(region): inside"
+                for source in [before, inside] {
+                    let issues = FlowForms.validate(source)
+                    #expect(issues.isEmpty, "`\(region)` cannot be tagged: \(issues.map(\.message))")
+                    guard issues.isEmpty else { continue }
+                    let scene = try FlowScene(source: source)
+                    let text = source.contains("before") ? "before" : "inside"
+                    #expect(textCenters(scene, step: 0, text: text).count == 1, "`\(region)`: the tag `\(text)` shows")
+                }
+            }
+        }
+    }
+
+    /// Contents declared after a tag on the same region appear at their own step, not at the tag's step.
+    @Test func contentsDeclaredAfterATagAppearAtTheirOwnStep() throws {
+        let source = """
+            sets
+            a: A
+            b: B
+            step "One"
+              tag a & b: a tag first
+            step "Two"
+              a & b: 2
+            """
+        let scene = try FlowScene(source: source)
+        #expect(textCenters(scene, step: 0, text: "2").isEmpty, "the contents wait for their own step")
+        #expect(textCenters(scene, step: 1, text: "2").count == 1, "the contents show from their step")
+        #expect(textCenters(scene, step: 0, text: "a tag first").count == 1, "the tag shows from its step")
+    }
+
+    /// No message names an internal id, for valid sources, broken ones, and every truncated or edited example.
+    @Test func messagesNeverNameInternalIds() {
+        var sources = Self.generatedSources(count: 200, valid: true) + Self.generatedSources(count: 200, valid: false) + Self.allExamples.map(\.1)
+        for (_, example) in Self.allExamples {
+            let lines = example.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            for drop in lines.indices {
+                var edited = lines
+                edited.remove(at: drop)
+                sources.append(edited.joined(separator: "\n"))
+            }
+        }
+        for source in sources {
+            for issue in FlowForms.validate(source) {
+                #expect(!issue.message.contains("fls_"), "internal id in message: \(issue.message)")
+            }
+        }
+    }
+
+    /// `X only` is inside X and outside the other sets, except those that contain X: `z only` with `z in q` is Z without N.
+    @Test func onlyWithNestedSetsLeavesOutTheSetsThatAreNotInIt() throws {
+        #expect(FlowForms.validate(Self.nestedOnly).isEmpty, "\(FlowForms.validate(Self.nestedOnly))")
+        let scene = try FlowScene(source: Self.nestedOnly)
+        let circles = extractCircles(from: scene)
+        guard circles.count == 3 else {
+            Issue.record("expected three circles, got \(circles.count)")
+            return
+        }
+        // Sets in declaration order: n, z, q.
+        if let p = textCenters(scene, step: 0, text: "-1, -2").first {
+            #expect(circles[1].contains(p) && !circles[0].contains(p), "`z only` is inside Z and outside N")
+        } else {
+            Issue.record("`z only` contents are not drawn")
+        }
+        if let p = textCenters(scene, step: 0, text: "1, 2, 3").first {
+            #expect(circles[0].contains(p) && circles[1].contains(p), "`n & z` covers N")
+        } else {
+            Issue.record("`n & z` contents are not drawn")
+        }
+    }
+
+    /// Declaring a set twice names the way to write inside it.
+    @Test func redeclaringASetSuggestsOnlyForContents() {
+        let issues = FlowForms.validate("sets\na: Trees\nb: Graphs\na: every tree")
+        #expect(issues.contains { $0.line == 4 && $0.message.contains("`a only: every tree`") }, "\(issues)")
+    }
+
+    /// Circles that hold their contents keep today's size.
+    @Test func figuresWhoseContentsFitKeepTheDrawnSize() throws {
+        let scene = try FlowScene(source: "sets\na: A\nb: B\na only: 1\nb only: 2\na & b: 3\noutside: 4")
+        #expect(extractCircles(from: scene).map(\.r) == [76, 76])
+    }
+
+    /// Words that do not fit grow every circle together, up to the figure's 708 pt width.
+    @Test func wordsGrowTheCirclesAndStayWithin708() throws {
+        let scene = try FlowScene(source: Self.words)
+        let circles = extractCircles(from: scene)
+        #expect(circles.count == 2)
+        #expect(circles.allSatisfy { $0.r > 76 }, "the circles grow to hold the words")
+        #expect(circles.count == 2 && circles[0].r == circles[1].r, "one size for every circle")
+        #expect(scene.w <= 708, "the figure is \(scene.w) pt wide")
+    }
+
+    /// Overlap contents that still do not fit sit centered above or below the circles, never beside them.
+    @Test func overlapContentsThatOverflowSitAboveOrBelowTheCircles() throws {
+        let scene = try FlowScene(source: Self.overlapOverflow)
+        let circles = extractCircles(from: scene)
+        guard circles.count == 2 else {
+            Issue.record("expected two circles")
+            return
+        }
+        let mid = (circles[0].cx + circles[1].cx) / 2
+        let top = min(circles[0].cy - circles[0].r, circles[1].cy - circles[1].r)
+        let bottom = max(circles[0].cy + circles[0].r, circles[1].cy + circles[1].r)
+        let lines = scene.marks.enumerated().compactMap { idx, _ -> FlowPoint? in
+            let st = scene.steps[0].marks[idx]
+            guard st.on, !st.text.isEmpty, st.text != "Left", st.text != "Right" else { return nil }
+            return FlowPoint(x: st.x, y: st.y)
+        }
+        #expect(!lines.isEmpty, "the overlap contents are drawn")
+        let above = lines.allSatisfy { $0.y < top }
+        let below = lines.allSatisfy { $0.y > bottom }
+        #expect(above || below, "the contents sit wholly above or wholly below the circles")
+        for p in lines {
+            #expect(abs(p.x - mid) < 8, "the contents are centered on the overlap, at x \(p.x) against \(mid)")
+        }
+    }
+
+    /// The names of sets above their circles stand on one line, and a tag hangs under its own name without moving it.
+    @Test func setNamesShareOneBaselineWithOrWithoutTags() throws {
+        let scene = try FlowScene(source: Self.tagSteps)
+        for step in scene.steps.indices {
+            let rain = textCenters(scene, step: step, text: "Rain")
+            let wind = textCenters(scene, step: step, text: "Wind")
+            if let r = rain.first, let w = wind.first {
+                #expect(abs(r.y - w.y) < 0.01, "step \(step): Rain and Wind names are on different lines")
+            }
+        }
+        let rainNoTag = textCenters(scene, step: 0, text: "Rain").first
+        let rainWithTag = textCenters(scene, step: 1, text: "Rain").first
+        #expect(rainNoTag != nil && rainNoTag == rainWithTag, "the name does not move when its tag appears")
+    }
+
+    /// A composite note names its region with set names and sits under the universe box, not inside it.
+    @Test func compositeNoteNamesTheSetsAndSitsBelowTheBox() throws {
+        let scene = try FlowScene(source: Self.compositeThreeSets)
+        let texts = scene.marks.indices.map { scene.steps[0].marks[$0].text }
+        #expect(!texts.contains { $0.contains("a & b:") }, "the note does not name sets by id")
+        #expect(texts.contains { $0 == "A & B: P(A∩B) = 0.20" })
+    }
 
     private enum SVGSeg {
         case line(FlowPoint, FlowPoint)
