@@ -78,6 +78,20 @@ private struct Reader {
 
     // MARK: Lines
 
+    private static func isStepHeader(word: String, rest: String) -> Bool {
+        guard word == "step", rest.hasPrefix("\"") else { return false }
+        guard let close = rest.dropFirst().firstIndex(of: "\"") else { return false }
+        let after = rest[rest.index(after: close)...].trimmingCharacters(in: .whitespaces)
+        return after.isEmpty || after.hasPrefix(":")
+    }
+
+    private static func isBlockHeader(keyword: String, word: String, rest: String) -> Bool {
+        guard word == keyword, rest.hasSuffix("{") else { return false }
+        let body = rest.dropLast().trimmingCharacters(in: .whitespaces)
+        guard !FlowSyntax.leadingWord(body).isEmpty else { return false }
+        return FlowSyntax.splitFirst(body, on: ":") == nil
+    }
+
     mutating func read(_ raw: String, line: Int) {
         let s = FlowSyntax.stripComment(raw).trimmingCharacters(in: .whitespaces)
         if s.isEmpty { return }
@@ -97,7 +111,10 @@ private struct Reader {
         let rest = s.dropFirst(word.count).trimmingCharacters(in: .whitespaces)
         let isTableHeader = word == "table" && rest.hasSuffix("{") && !FlowSyntax.leadingWord(String(rest.dropLast())).isEmpty
         if let table = openTable {
-            if word == "step" || word == "group" || isTableHeader {
+            let closesWithHeader = Self.isStepHeader(word: word, rest: rest)
+                || Self.isBlockHeader(keyword: "group", word: word, rest: rest)
+                || Self.isBlockHeader(keyword: "table", word: word, rest: rest)
+            if closesWithHeader {
                 fail(line, "close table `\(diagram.nodes[table].id)` with `}` before `\(word)`")
                 openTable = nil
             } else {
@@ -310,27 +327,21 @@ private struct Reader {
     }
 
     private func edge(from x: String, to y: String, label: String? = nil) -> (index: Int, against: Bool)? {
-        func find(_ predicate: (FlowEdge) -> Bool) -> Int? {
-            if let label {
-                if let exact = diagram.edges.firstIndex(where: { predicate($0) && $0.label == label }) { return exact }
+        func first(where predicate: (FlowEdge) -> Bool) -> Int? {
+            if let label, let exact = diagram.edges.firstIndex(where: { predicate($0) && $0.label == label }) {
+                return exact
             }
-            return nil
+            return diagram.edges.firstIndex(where: predicate)
         }
-        if label != nil {
-            if let i = find({ $0.points(from: x, to: y) }) { return (i, diagram.edges[i].from != x) }
-            if let i = find({ $0.kind.isSymmetric && $0.connects(x, y) }) { return (i, diagram.edges[i].from != x) }
-            if let i = find({ $0.connects(x, y) }) { return (i, diagram.edges[i].from != x) }
-        }
-        // Prefer an edge whose natural direction is x -> y.
-        if let index = diagram.edges.firstIndex(where: { $0.points(from: x, to: y) }) {
+        // Prefer an edge pointing x -> y, then a symmetric one, then one pointing back.
+        // Within each tier, a matching declared label beats the first edge in that tier.
+        if let index = first(where: { $0.points(from: x, to: y) }) {
             return (index, diagram.edges[index].from != x)
         }
-        // Then a symmetric (<-> or --) edge connecting x and y.
-        if let index = diagram.edges.firstIndex(where: { $0.kind.isSymmetric && $0.connects(x, y) }) {
+        if let index = first(where: { $0.kind.isSymmetric && $0.connects(x, y) }) {
             return (index, diagram.edges[index].from != x)
         }
-        // Finally, an opposite-direction edge connecting x and y.
-        if let index = diagram.edges.firstIndex(where: { $0.connects(x, y) }) {
+        if let index = first(where: { $0.connects(x, y) }) {
             return (index, diagram.edges[index].from != x)
         }
         return nil

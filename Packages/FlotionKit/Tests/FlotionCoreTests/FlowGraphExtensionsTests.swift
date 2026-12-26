@@ -302,6 +302,139 @@ import Testing
         #expect(diagram.steps[0].ops == [.send(edge: 0, against: false, label: "GET /items:42", to: "b")])
     }
 
+    @Test func sendPrefersDirectionOverLabelMatch() {
+        // Exact handshake regression: reverse arrow has matching label, forward arrow does not.
+        let handshake = FlowParser.parse("""
+            flow right
+            client: Client
+            server: Server
+            client -> server: SYN
+            server -> client: ACK
+            step "Confirm": The client confirms.
+              send client -> server: ACK
+            """)
+        #expect(handshake.issues.isEmpty, "\(handshake.issues)")
+        #expect(handshake.diagram.steps[0].ops == [
+            .send(edge: 0, against: false, label: "ACK", to: "server"),
+        ])
+
+        // Forward (declared as backward b -> a) beats symmetric and reverse even when they carry the label.
+        let forwardOverSymAndRev = FlowParser.parse("""
+            a: A
+            b: B
+            b -> a: hit {type: forward}
+            a -> b: hit {type: undirected}
+            b -> a: first {type: backward}
+            b -> a: hit {type: backward}
+            step "Pick"
+              send a -> b: hit
+            """)
+        #expect(forwardOverSymAndRev.issues.isEmpty, "\(forwardOverSymAndRev.issues)")
+        #expect(forwardOverSymAndRev.diagram.steps[0].ops == [
+            .send(edge: 3, against: true, label: "hit", to: "b"),
+        ])
+
+        // Forward without matching label still beats symmetric with matching label.
+        let forwardWithoutLabelBeatsSym = FlowParser.parse("""
+            a: A
+            b: B
+            a -> b: other
+            a -> b: hit {type: bidirectional}
+            step "Pick"
+              send a -> b: hit
+            """)
+        #expect(forwardWithoutLabelBeatsSym.issues.isEmpty, "\(forwardWithoutLabelBeatsSym.issues)")
+        #expect(forwardWithoutLabelBeatsSym.diagram.steps[0].ops == [
+            .send(edge: 0, against: false, label: "hit", to: "b"),
+        ])
+
+        // Symmetric without matching label still beats reverse with matching label.
+        let symWithoutLabelBeatsRev = FlowParser.parse("""
+            a: A
+            b: B
+            b -> a: hit
+            a -> b: link {type: undirected}
+            step "Pick"
+              send a -> b: hit
+            """)
+        #expect(symWithoutLabelBeatsRev.issues.isEmpty, "\(symWithoutLabelBeatsRev.issues)")
+        #expect(symWithoutLabelBeatsRev.diagram.steps[0].ops == [
+            .send(edge: 1, against: false, label: "hit", to: "b"),
+        ])
+
+        // Same label in both directions picks each direction's own arrow.
+        let sameBothWays = FlowParser.parse("""
+            a: A
+            b: B
+            a -> b: ACK
+            b -> a: ACK
+            step "Forward"
+              send a -> b: ACK
+            step "Back"
+              send b -> a: ACK
+            """)
+        #expect(sameBothWays.issues.isEmpty, "\(sameBothWays.issues)")
+        #expect(sameBothWays.diagram.steps[0].ops == [.send(edge: 0, against: false, label: "ACK", to: "b")])
+        #expect(sameBothWays.diagram.steps[1].ops == [.send(edge: 1, against: false, label: "ACK", to: "a")])
+
+        // Within symmetric or reverse tiers, a matching declared label beats the first edge in that tier.
+        let symLabelMatch = FlowParser.parse("""
+            a: A
+            b: B
+            a -> b: first {type: bidirectional}
+            a -> b: second {type: bidirectional}
+            step "Pick"
+              send b -> a: second
+            """)
+        #expect(symLabelMatch.issues.isEmpty, "\(symLabelMatch.issues)")
+        #expect(symLabelMatch.diagram.steps[0].ops == [.send(edge: 1, against: true, label: "second", to: "a")])
+
+        let revLabelMatch = FlowParser.parse("""
+            a: A
+            b: B
+            b -> a: first
+            b -> a: second
+            step "Pick"
+              send a -> b: second
+            """)
+        #expect(revLabelMatch.issues.isEmpty, "\(revLabelMatch.issues)")
+        #expect(revLabelMatch.diagram.steps[0].ops == [.send(edge: 1, against: true, label: "second", to: "b")])
+    }
+
+    @Test func showAndHideWithLabelPreferDirectionFirst() {
+        let sameBothWays = FlowParser.parse("""
+            a: A
+            b: B
+            b -> a: ping
+            a -> b: ping {type: bidirectional}
+            a -> b: ping
+            step "Hide"
+              hide a -> b: ping
+            step "Show"
+              show a -> b: ping
+            step "HideRev"
+              hide b -> a: ping
+            """)
+        #expect(sameBothWays.issues.isEmpty, "\(sameBothWays.issues)")
+        #expect(sameBothWays.diagram.steps[0].ops == [.hide([.edge(2)])])
+        #expect(sameBothWays.diagram.steps[1].ops == [.show([.edge(2)])])
+        #expect(sameBothWays.diagram.steps[2].ops == [.hide([.edge(0)])])
+
+        let symOverRev = FlowParser.parse("""
+            a: A
+            b: B
+            b -> a: link
+            a -> b: link {type: undirected}
+            step "Hide"
+              hide a -> b: link
+            step "Show"
+              show a -> b: link
+            """)
+        #expect(symOverRev.issues.isEmpty, "\(symOverRev.issues)")
+        #expect(symOverRev.diagram.steps[0].ops == [.hide([.edge(1)])])
+        #expect(symOverRev.diagram.steps[1].ops == [.show([.edge(1)])])
+    }
+
     // MARK: start and end shapes
 
     @Test func startAndEndShapesHaveOptionalLabelsAndStayUnreservedAsNodeIDs() throws {
@@ -396,6 +529,90 @@ import Testing
         #expect(issues.isEmpty, "\(issues)")
         #expect(d.nodes.map(\.id) == ["table", "api"])
         #expect(d.nodes[0].shape == .box)
+    }
+
+    @Test func tableAllowsReservedWordsAsColumnNamesAndMarksThem() {
+        let source = """
+            flow right
+            table jobs "jobs" {
+              id: int PK
+              group: text
+              step: int
+              table: text
+              flow: text
+              show: bool
+              send: text
+              group
+              step
+              table
+              flow
+              show
+              send
+            }
+            step "Mark"
+              mark jobs.group: accent
+              mark jobs.step: good
+              mark jobs.table: warn
+              mark jobs.flow: bad
+              mark jobs.show: muted
+              mark jobs.send: accent
+            """
+        let (d, issues) = FlowParser.parse(source)
+        #expect(issues.isEmpty, "\(issues)")
+        #expect(d.nodes[0].rows == [
+            FlowTableRow(name: "id", type: "int PK"),
+            FlowTableRow(name: "group", type: "text"),
+            FlowTableRow(name: "step", type: "int"),
+            FlowTableRow(name: "table", type: "text"),
+            FlowTableRow(name: "flow", type: "text"),
+            FlowTableRow(name: "show", type: "bool"),
+            FlowTableRow(name: "send", type: "text"),
+            FlowTableRow(name: "group", type: ""),
+            FlowTableRow(name: "step", type: ""),
+            FlowTableRow(name: "table", type: ""),
+            FlowTableRow(name: "flow", type: ""),
+            FlowTableRow(name: "show", type: ""),
+            FlowTableRow(name: "send", type: ""),
+        ])
+        #expect(d.states()[0].nodes[0].rowTones == [
+            1: .accent, 2: .good, 3: .warn, 4: .bad, 5: .muted, 6: .accent,
+        ])
+
+        // Rows starting with group/step/table and containing a colon before `{` stay rows.
+        let colonRows = FlowParser.parse("""
+            table weird "Weird" {
+              group: map {a: b}
+              group key: map {
+              table data: json {
+              step "a" + "b": text
+            }
+            """)
+        #expect(colonRows.issues.isEmpty, "\(colonRows.issues)")
+        #expect(colonRows.diagram.nodes[0].rows.count == 4)
+
+        // Truly unclosed table containing reserved column names gives a single clear error.
+        let unclosed = FlowParser.parse("""
+            flow right
+            table jobs "jobs" {
+              id: int PK
+              group: text
+              step: int
+            """).issues
+        #expect(unclosed.count == 1, "\(unclosed)")
+        #expect(unclosed.first?.line == 2 && unclosed.first?.message.contains("never closed") == true, "\(unclosed)")
+
+        // Real headers after an unclosed table still report the missing brace before that header.
+        let beforeStep = FlowParser.parse("table jobs \"jobs\" {\n  id: int\nstep \"Next\": caption").issues
+        #expect(beforeStep.count == 1 && beforeStep[0].line == 3 && beforeStep[0].message.contains("before `step`"), "\(beforeStep)")
+
+        let beforeStepNoCaption = FlowParser.parse("table jobs \"jobs\" {\n  id: int\nstep \"Next\"").issues
+        #expect(beforeStepNoCaption.count == 1 && beforeStepNoCaption[0].line == 3 && beforeStepNoCaption[0].message.contains("before `step`"), "\(beforeStepNoCaption)")
+
+        let beforeGroup = FlowParser.parse("table jobs \"jobs\" {\n  id: int\ngroup g \"G\" {\n  a: A\n}").issues
+        #expect(beforeGroup.count == 1 && beforeGroup[0].line == 3 && beforeGroup[0].message.contains("before `group`"), "\(beforeGroup)")
+
+        let beforeTable = FlowParser.parse("table jobs \"jobs\" {\n  id: int\ntable other \"Other\" {\n  x: int\n}").issues
+        #expect(beforeTable.count == 1 && beforeTable[0].line == 3 && beforeTable[0].message.contains("before `table`"), "\(beforeTable)")
     }
 
     @Test func rejectsEmptyTableUnclosedTableAndMoreThanTwentyFourRows() {
