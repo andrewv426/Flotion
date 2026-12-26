@@ -30,7 +30,20 @@ import Testing
         ])
         #expect(FlowSyntax.formatNumber(8.0) == "8")
         #expect(FlowSyntax.formatNumber(8.25) == "8.25")
-        #expect(FlowSyntax.formatNumber(-0.001) == "0")
+        #expect(FlowSyntax.formatNumber(8.20) == "8.2")
+        #expect(FlowSyntax.formatNumber(123.456) == "123.46")
+        #expect(FlowSyntax.formatNumber(0.01) == "0.01")
+        #expect(FlowSyntax.formatNumber(0.004) == "0.004")
+        #expect(FlowSyntax.formatNumber(0.004567) == "0.00457")
+        #expect(FlowSyntax.formatNumber(-0.001) == "-0.001")
+        #expect(FlowSyntax.formatNumber(0.0001234) == "0.000123")
+        #expect(FlowSyntax.formatNumber(1e-6) == "0.000001")
+        #expect(FlowSyntax.formatNumber(1.234e-6) == "0.00000123")
+        #expect(FlowSyntax.formatNumber(5e-7) == "5e-7")
+        #expect(FlowSyntax.formatNumber(-1.234e-7) == "-1.23e-7")
+        #expect(FlowSyntax.formatNumber(1e-12) == "1e-12")
+        #expect(FlowSyntax.formatNumber(1e-16) == "0")
+        #expect(FlowSyntax.formatNumber(-0.0) == "0")
     }
 
     @Test func splitsFirstOutsideQuotesParensAndBraces() {
@@ -44,8 +57,23 @@ import Testing
     @Test func closestMatchSuggestsNearOptionsOnly() {
         #expect(FlowSyntax.closest("plot pei", in: ["plot pie", "flow right", "flow down"]) == "plot pie")
         #expect(FlowSyntax.closest("zzzzz", in: ["plot pie", "flow right"]) == nil)
+        #expect(FlowSyntax.closest(String(repeating: "a", count: 65), in: ["plot pie", "flow right"]) == nil)
         #expect(FlowSyntax.didYouMean("plot pie") == ", did you mean `plot pie`?")
         #expect(FlowSyntax.didYouMean(nil) == "")
+    }
+
+    @Test func veryLongLineValidatesQuickly() {
+        let huge = String(repeating: "a", count: 400_000)
+        let clock = ContinuousClock()
+        let elapsed = clock.measure {
+            let pieIssues = FlowForms.validate("plot pie\na = 1\nb = 2\nmark \(huge): accent")
+            #expect(pieIssues.contains { $0.line == 4 && $0.message.contains("unknown item") })
+            let headerIssues = FlowForms.validate("plot \(huge)")
+            #expect(headerIssues.contains { $0.line == 1 && $0.message.contains("unknown form") })
+            let flowIssues = FlowForms.validate("flow right\na: A\na -> \(huge)")
+            #expect(flowIssues.contains { $0.line == 3 && $0.message.contains("unknown node") })
+        }
+        #expect(elapsed < .seconds(2), "validation took \(elapsed)")
     }
 }
 
@@ -70,6 +98,32 @@ import Testing
         } else {
             Issue.record("expected unknown form error for bare plot")
         }
+    }
+
+    @Test func directionErrorIncludesRegisteredFlowSubforms() {
+        let unchanged = FlowParser.directionIssue(for: "mnd", line: 1, flowFormNames: [])
+        #expect(unchanged.message == "direction must be `right` or `down`")
+        let aliasOnly = FlowParser.directionIssue(for: "LR", line: 1, flowFormNames: [])
+        #expect(aliasOnly.message == "direction must be `right` or `down`, did you mean `flow right`?")
+
+        let registered = ["flow mind", "flow sankey"]
+        let mindGuess = FlowParser.directionIssue(for: "mnd", line: 1, flowFormNames: registered)
+        #expect(mindGuess.message.contains("unknown form `flow mnd`"))
+        #expect(mindGuess.message.contains("`flow mind`") && mindGuess.message.contains("`flow sankey`"))
+        #expect(mindGuess.message.contains("did you mean `flow mind`?"))
+
+        let sankeyGuess = FlowParser.directionIssue(for: "sanky", line: 1, flowFormNames: registered)
+        #expect(sankeyGuess.message.contains("did you mean `flow sankey`?"))
+
+        let lrGuess = FlowParser.directionIssue(for: "LR", line: 1, flowFormNames: registered)
+        #expect(lrGuess.message.contains("did you mean `flow right`?"))
+
+        let noGuess = FlowParser.directionIssue(for: "zzz", line: 1, flowFormNames: registered)
+        #expect(noGuess.message.contains("unknown form `flow zzz`"))
+        #expect(!noGuess.message.contains("did you mean"))
+
+        let missing = FlowParser.directionIssue(for: "", line: 1, flowFormNames: registered)
+        #expect(missing.message.contains("missing `flow` direction or form"))
     }
 }
 
@@ -156,6 +210,27 @@ import Testing
         #expect(doc.issues.map(\.line) == [2, 3])
         #expect(doc.issues[0].message.contains("only works inside a step"))
         #expect(doc.issues[1].message.contains("only works in `flow` and `sequence`"))
+    }
+
+    @Test func treatsEqualsAsPlainTextInLabelsWhenNumbersDisabled() {
+        let body = FlowBody(form: "text-only", lines: FlowSyntax.lines("""
+            a: Initial
+            note: x = 3
+            step "Update"
+              set a: state = 2
+            """))
+        let doc = FlowItems.parse(body, allowNumbers: false)
+        #expect(doc.issues.isEmpty, "\(doc.issues)")
+        #expect(doc.items[1].id == "note" && doc.items[1].label == "x = 3" && doc.items[1].numbers.isEmpty)
+        #expect(doc.states()[0].items[0].label == "state = 2")
+
+        let rejected = FlowItems.parse(FlowBody(form: "text-only", lines: FlowSyntax.lines("""
+            a: Ok
+            b = 3
+            step "Update"
+              set a = 2
+            """)), allowNumbers: false)
+        #expect(rejected.issues.map(\.line) == [2, 4])
     }
 }
 
@@ -291,6 +366,158 @@ import Testing
             let right = anchor == "start" ? m.x + w : m.x
             #expect(left >= scene.x && right <= scene.x + scene.w, "\(m.text) leaves viewBox horizontally")
             #expect(m.y - 10 >= scene.y && m.y + 10 <= scene.y + scene.h, "\(m.text) leaves viewBox vertically")
+        }
+    }
+
+    @Test func leadersNeverCrossInsideCircleOnCrowdedPies() throws {
+        let cases: [(name: String, source: String)] = [
+            ("six-oclock-right", """
+                plot pie
+                unit MB
+                core: Core runtime library = 420
+                s1: Tiny cache entry alpha = 3
+                s2: Tiny cache entry beta = 2
+                s3: Tiny cache entry gamma = 4
+                s4: Tiny cache entry delta = 2
+                s5: Tiny cache entry epsilon = 3
+                media: Photos and videos = 260
+                logs: Diagnostic log files = 35
+                index: Search index storage = 48
+                prefs: User preferences = 5
+                tmp: Temporary scratch files = 6
+                other: Miscellaneous assets = 80
+                """),
+            ("twelve-oclock-right", """
+                plot pie
+                s1: Tiny 1 = 1
+                s2: Tiny 2 = 1
+                s3: Tiny 3 = 1
+                s4: Tiny 4 = 1
+                s5: Tiny 5 = 1
+                s6: Tiny 6 = 1
+                s7: Tiny 7 = 1
+                s8: Tiny 8 = 1
+                s9: Tiny 9 = 1
+                bigR: Big right = 180
+                bigL: Big left = 180
+                """),
+            ("twelve-oclock-left", """
+                plot pie
+                bigR: Big right = 180
+                bigL: Big left = 170
+                s1: Tiny 1 = 1
+                s2: Tiny 2 = 1
+                s3: Tiny 3 = 1
+                s4: Tiny 4 = 1
+                s5: Tiny 5 = 1
+                s6: Tiny 6 = 1
+                s7: Tiny 7 = 1
+                s8: Tiny 8 = 1
+                s9: Tiny 9 = 1
+                """),
+            ("six-oclock-left", """
+                plot pie
+                bigR: Big right = 180
+                s1: Tiny 1 = 1
+                s2: Tiny 2 = 1
+                s3: Tiny 3 = 1
+                s4: Tiny 4 = 1
+                s5: Tiny 5 = 1
+                s6: Tiny 6 = 1
+                s7: Tiny 7 = 1
+                s8: Tiny 8 = 1
+                s9: Tiny 9 = 1
+                bigL: Big left = 170
+                """),
+            ("three-oclock-cluster", """
+                plot pie
+                topR: Top right = 85
+                s1: Mid 1 = 1
+                s2: Mid 2 = 1
+                s3: Mid 3 = 1
+                s4: Mid 4 = 1
+                s5: Mid 5 = 1
+                s6: Mid 6 = 1
+                s7: Mid 7 = 1
+                s8: Mid 8 = 1
+                botR: Bot right = 85
+                left: Left = 180
+                """),
+            ("nine-oclock-cluster", """
+                plot pie
+                right: Right = 180
+                botL: Bot left = 85
+                s1: Mid 1 = 1
+                s2: Mid 2 = 1
+                s3: Mid 3 = 1
+                s4: Mid 4 = 1
+                s5: Mid 5 = 1
+                s6: Mid 6 = 1
+                s7: Mid 7 = 1
+                s8: Mid 8 = 1
+                topL: Top left = 85
+                """),
+            ("top-and-bottom-right", """
+                plot pie
+                t1: Top 1 = 1
+                t2: Top 2 = 1
+                t3: Top 3 = 1
+                t4: Top 4 = 1
+                t5: Top 5 = 1
+                mid: Middle = 170
+                b1: Bot 1 = 1
+                b2: Bot 2 = 1
+                b3: Bot 3 = 1
+                b4: Bot 4 = 1
+                b5: Bot 5 = 1
+                left: Left = 180
+                """),
+        ]
+
+        func parsePoints(_ d: String) -> [(Double, Double)] {
+            d.split(whereSeparator: { $0 == "M" || $0 == "L" }).compactMap { part in
+                let nums = part.split(separator: ",").compactMap { Double($0) }
+                return nums.count == 2 ? (nums[0], nums[1]) : nil
+            }
+        }
+
+        let radius = 72.0
+        for (name, source) in cases {
+            let scene = try FlowScene(source: source)
+            let leaderIndices = scene.marks.enumerated().filter { $0.element.role == .leader }.map(\.offset)
+            let labelIndices = scene.marks.enumerated().filter { $0.element.role == .title }.map { ($0.offset, $0.element.anchor) }
+            let stepMarks = scene.steps[0].marks
+
+            var checkedLeaders = 0
+            for idx in leaderIndices where stepMarks[idx].on {
+                checkedLeaders += 1
+                let pts = parsePoints(stepMarks[idx].d)
+                #expect(pts.count >= 2, "\(name): leader \(idx) had unreadable path \(stepMarks[idx].d)")
+                for seg in 0..<(pts.count - 1) {
+                    let a = pts[seg], b = pts[seg + 1]
+                    for sample in 1...40 {
+                        let t = Double(sample) / 40.0
+                        let x = a.0 + (b.0 - a.0) * t
+                        let y = a.1 + (b.1 - a.1) * t
+                        let dist = (x * x + y * y).squareRoot()
+                        // Allow 0.1 for FlowScene.n rounding at the rim start point.
+                        #expect(dist >= radius - 0.1, "\(name): leader \(idx) segment \(seg) entered circle (dist \(dist) at \(x),\(y))")
+                    }
+                    #expect(a.0 >= scene.x && a.0 <= scene.x + scene.w && a.1 >= scene.y && a.1 <= scene.y + scene.h, "\(name): leader point leaves viewBox")
+                }
+            }
+            #expect(checkedLeaders > 0, "\(name): expected at least one leader")
+
+            var rightYs: [Double] = [], leftYs: [Double] = []
+            for (idx, anchor) in labelIndices {
+                let m = stepMarks[idx]
+                if anchor == "start" { rightYs.append(m.y) } else { leftYs.append(m.y) }
+            }
+            for side in [rightYs.sorted(), leftYs.sorted()] {
+                for (a, b) in zip(side, side.dropFirst()) {
+                    #expect(b - a >= 18, "\(name): labels overlap vertically (\(a), \(b))")
+                }
+            }
         }
     }
 
