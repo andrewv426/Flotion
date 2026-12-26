@@ -23,15 +23,24 @@ enum FlowMetrics {
 
 /// Measures text in the system font, the same face the web view draws with.
 public enum FlowText {
-    public static func width(_ text: String, size: Double, medium: Bool) -> Double {
+    /// The width `text` is drawn at, with no slack.
+    public static func advance(_ text: String, size: Double, medium: Bool) -> Double {
         var font = CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica Neue" as CFString, size, nil)
         if medium {
             let traits = [kCTFontTraitsAttribute: [kCTFontWeightTrait: 0.23]] as CFDictionary
             font = CTFontCreateWithFontDescriptor(CTFontDescriptorCreateCopyWithAttributes(CTFontCopyFontDescriptor(font), traits), size, nil)
         }
         let string = NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
-        // A little slack: the web view may shape the same text a fraction wider.
-        return ceil(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil) * 1.03)
+        return CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil)
+    }
+
+    /// `advance` plus a little slack, for boxes that must hold the text: the web view may shape it a fraction wider.
+    public static func width(_ text: String, size: Double, medium: Bool) -> Double {
+        slacked(advance(text, size: size, medium: medium))
+    }
+
+    public static func slacked(_ advance: Double) -> Double {
+        ceil(advance * 1.03)
     }
 }
 
