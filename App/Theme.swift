@@ -117,7 +117,7 @@ enum Theme {
 
     /// Where a block's text sits inside the content column.
     static func textInset(for block: Block) -> CGFloat {
-        let hasMarker = block.type == .bullet || block.type == .numbered || block.type == .todo
+        let hasMarker = block.type == .bullet || block.type == .numbered || block.type == .todo || block.type == .toggle
         let quoteOrCode: CGFloat = block.type == .quote ? 18 : block.type == .code ? 16 : 0
         return CGFloat(block.depth) * indentStep + (hasMarker ? markerWidth : 0) + quoteOrCode
     }

@@ -13,6 +13,8 @@ public enum EditorChange: Equatable, Sendable {
     case structure
     /// These rows changed content or appearance but the list shape is the same.
     case rows([Int])
+    /// The toggles at these rows opened or closed, so other rows show or stop showing. Not an edit.
+    case folding([Int])
 }
 
 /// The editing model for one page: an ordered list of blocks plus the commands that change it.
@@ -28,6 +30,8 @@ public final class EditorState {
 
     private var dirty = Set<String>()
     private var deleted = Set<String>()
+    /// Toggles opened or closed since the last save. Kept apart from edits: folding is not one.
+    private var folded = Set<String>()
     private var undoStack: [Snapshot] = []
     private var redoStack: [Snapshot] = []
     private var lastTypingCheckpoint: (blockID: String, at: Date)?
@@ -67,15 +71,69 @@ public final class EditorState {
         return n
     }
 
-    public var hasPendingChanges: Bool { !dirty.isEmpty || !deleted.isEmpty }
+    public var hasPendingChanges: Bool { !dirty.isEmpty || !deleted.isEmpty || !folded.isEmpty }
 
     /// Hands over everything changed since the last call, for one save transaction.
-    public func takePendingChanges() -> (upserts: [Block], deletes: [String]) {
-        let upserts = blocks.filter { dirty.contains($0.id) }
+    /// `isEdit` is false when toggles were only opened or closed.
+    public func takePendingChanges() -> (upserts: [Block], deletes: [String], isEdit: Bool) {
+        let upserts = blocks.filter { dirty.contains($0.id) || folded.contains($0.id) }
         let deletes = Array(deleted)
+        let isEdit = !dirty.isEmpty || !deleted.isEmpty
         dirty.removeAll()
         deleted.removeAll()
-        return (upserts, deletes)
+        folded.removeAll()
+        return (upserts, deletes, isEdit)
+    }
+
+    // MARK: Toggles
+
+    /// Opens or closes a toggle. Closing it around the caret moves the caret to its title.
+    public func toggleFolded(_ id: String) {
+        guard let i = index(of: id), blocks[i].type == .toggle else { return }
+        setFolded(i, blocks[i].props.collapsed != true)
+        if blocks[i].props.collapsed == true, let f = focus, let at = index(of: f.blockID), blocks.contents(at: i).contains(at) {
+            focus = Focus(blockID: id, offset: blocks[i].runs.utf16Count)
+        }
+        onChange?(.folding([i]))
+    }
+
+    /// The toggle a menu command acts on: the block itself, or the toggle around it.
+    public func toggleForCommand(at id: String) -> String? {
+        guard let i = index(of: id) else { return nil }
+        return blocks[i].type == .toggle ? id : blocks.enclosingToggle(of: i).map { blocks[$0].id }
+    }
+
+    private func setFolded(_ i: Int, _ closed: Bool) {
+        blocks[i].props.collapsed = closed ? true : nil
+        folded.insert(blocks[i].id)
+        onDirty?()
+    }
+
+    /// Reports a change, first opening any closed toggle that would hide the caret.
+    private func changed(_ change: EditorChange) {
+        var opened: [Int] = []
+        if let focus, var i = index(of: focus.blockID) {
+            while let toggle = blocks.enclosingToggle(of: i) {
+                if blocks[toggle].props.collapsed == true {
+                    setFolded(toggle, false)
+                    opened.append(toggle)
+                }
+                i = toggle
+            }
+        }
+        if !opened.isEmpty, change != .structure { onChange?(.folding(opened)) }
+        onChange?(change)
+    }
+
+    /// The nearest block above `i` that shows. Hidden ones belong to a closed toggle.
+    private func visibleIndex(before i: Int) -> Int {
+        var target = i - 1
+        var j = target
+        while let toggle = blocks.enclosingToggle(of: j) {
+            if blocks[toggle].props.collapsed == true { target = toggle }
+            j = toggle
+        }
+        return target
     }
 
     // MARK: Text edits
@@ -90,7 +148,7 @@ public final class EditorState {
         touch(i)
         focus = Focus(blockID: id, offset: caret)
         if applyMarkdownShortcut(at: i) {
-            onChange?(.rows([i]))
+            changed(.rows([i]))
             return true
         }
         return false
@@ -99,7 +157,7 @@ public final class EditorState {
     private static let shortcuts: [(prefix: String, type: BlockType)] = [
         ("### ", .heading3), ("## ", .heading2), ("# ", .heading1),
         ("- ", .bullet), ("* ", .bullet), ("+ ", .bullet), ("1. ", .numbered),
-        ("[] ", .todo), ("[ ] ", .todo), ("> ", .quote), ("```", .code),
+        ("[] ", .todo), ("[ ] ", .todo), (">> ", .toggle), ("> ", .quote), ("```", .code),
     ]
 
     private func applyMarkdownShortcut(at i: Int) -> Bool {
@@ -112,7 +170,7 @@ public final class EditorState {
             blocks.insert(next, at: i + 1)
             touch(i); touch(i + 1)
             focus = Focus(blockID: next.id, offset: 0)
-            onChange?(.structure)
+            changed(.structure)
             return false
         }
         guard let match = Self.shortcuts.first(where: { text.hasPrefix($0.prefix) }) else { return false }
@@ -138,11 +196,15 @@ public final class EditorState {
             if block.depth > 0 { blocks[i].depth -= 1 } else { blocks[i].type = .paragraph; blocks[i].props = BlockProps() }
             touch(i)
             focus = Focus(blockID: id, offset: 0)
-            onChange?(.rows([i]))
+            changed(.rows([i]))
             return
         }
         if block.type == .code {
             // Return inside code inserts a newline; the text view handles it.
+            return
+        }
+        if block.type == .toggle {
+            splitToggle(at: i, offset: offset)
             return
         }
         let (head, tail) = block.runs.splitUTF16(at: offset)
@@ -158,34 +220,80 @@ public final class EditorState {
         blocks.insert(next, at: i + 1)
         touch(i); touch(i + 1)
         focus = Focus(blockID: next.id, offset: 0)
-        onChange?(.structure)
+        changed(.structure)
+    }
+
+    /// Return in a toggle's title. Open, the text after the caret starts a line inside it; closed, it
+    /// starts another toggle below everything inside. At the start of a title, an empty line goes above.
+    private func splitToggle(at i: Int, offset: Int) {
+        let toggle = blocks[i]
+        let inside = blocks.contents(at: i)
+        if toggle.runs.isEmpty, inside.isEmpty {
+            if toggle.depth > 0 { blocks[i].depth -= 1 } else { blocks[i].type = .paragraph; blocks[i].props = BlockProps() }
+            touch(i)
+            focus = Focus(blockID: toggle.id, offset: 0)
+            changed(.rows([i]))
+            return
+        }
+        let (head, tail) = toggle.runs.splitUTF16(at: offset)
+        var next = Block(pageID: pageID, type: .paragraph, depth: toggle.depth, runs: tail)
+        var at = i + 1
+        if head.isEmpty, !tail.isEmpty {
+            next.runs = []
+            at = i
+        } else {
+            blocks[i].runs = head
+            touch(i)
+            if toggle.props.collapsed == true {
+                next.type = .toggle
+                at = inside.upperBound
+            } else {
+                next.depth += 1
+            }
+        }
+        next.position = position(after: at - 1)
+        blocks.insert(next, at: at)
+        touch(at)
+        focus = Focus(blockID: at == i ? toggle.id : next.id, offset: 0)
+        changed(.structure)
     }
 
     /// Backspace at the start of a block.
     public func deleteBackwardAtStart(_ id: String) {
         guard let i = index(of: id) else { return }
-        checkpoint()
         let block = blocks[i]
+        if block.type == .toggle, block.runs.isEmpty, !blocks.contents(at: i).isEmpty {
+            // With its title gone, a toggle goes, and what it holds goes with it.
+            let above = i > 0 ? blocks[visibleIndex(before: i)] : nil
+            delete(id, focusing: above.flatMap { $0.type.hasText ? Focus(blockID: $0.id, offset: $0.runs.utf16Count) : nil })
+            return
+        }
+        checkpoint()
         if block.type != .paragraph {
             blocks[i].type = .paragraph
             blocks[i].props = BlockProps()
             touch(i)
             focus = Focus(blockID: id, offset: 0)
-            onChange?(.rows([i]))
+            changed(.rows([i]))
             return
         }
-        if block.depth > 0 {
+        // A line in the middle of a toggle joins the one above, since moving it out would leave the lines after it behind.
+        let staysInside = blocks.enclosingToggle(of: i).map {
+            blocks[$0].depth == block.depth - 1 && i + 1 < blocks.contents(at: $0).upperBound
+        } ?? false
+        if block.depth > 0, !staysInside {
             blocks[i].depth -= 1
             touch(i)
-            onChange?(.rows([i]))
+            changed(.rows([i]))
             return
         }
         guard i > 0 else { return }
-        let previous = blocks[i - 1]
+        let above = visibleIndex(before: i)
+        let previous = blocks[above]
         if previous.type.hasText {
             let junction = previous.runs.utf16Count
-            blocks[i - 1].runs = (previous.runs + block.runs).normalized()
-            touch(i - 1)
+            blocks[above].runs = (previous.runs + block.runs).normalized()
+            touch(above)
             remove(at: i)
             focus = Focus(blockID: previous.id, offset: junction)
         } else if block.runs.isEmpty {
@@ -193,28 +301,64 @@ public final class EditorState {
             focus = Focus(blockID: previous.id, offset: 0)
         } else {
             // Backspace into a divider or diagram removes that block, keeping the text.
-            remove(at: i - 1)
+            remove(at: above)
             focus = Focus(blockID: id, offset: 0)
         }
-        onChange?(.structure)
+        changed(.structure)
     }
 
     public func indent(_ id: String) {
         guard let i = index(of: id), i > 0 else { return }
         let limit = blocks[i - 1].depth + 1
-        guard blocks[i].depth < limit, blocks[i].depth < 6 else { return }
+        let moving = carried(with: i)
+        guard blocks[i].depth < limit, blocks[moving].allSatisfy({ $0.depth < 6 }) else { return }
         checkpoint()
-        blocks[i].depth += 1
-        touch(i)
-        onChange?(.rows([i]))
+        for j in moving {
+            blocks[j].depth += 1
+            touch(j)
+        }
+        changed(.rows(Array(moving)))
     }
 
     public func outdent(_ id: String) {
         guard let i = index(of: id), blocks[i].depth > 0 else { return }
         checkpoint()
-        blocks[i].depth -= 1
-        touch(i)
-        onChange?(.rows([i]))
+        let depth = blocks[i].depth - 1
+        // Out of a toggle, the block goes below everything that stays inside. A toggle likewise goes below
+        // the lines that would otherwise end up in it.
+        let leaves = blocks.enclosingToggle(of: i).map { blocks[$0].depth == depth } ?? false
+        let moving = leaves ? i..<blocks.contents(at: i).upperBound : carried(with: i)
+        for j in moving {
+            blocks[j].depth -= 1
+            touch(j)
+        }
+        var end = moving.upperBound
+        while end < blocks.count, blocks[end].depth > depth { end += 1 }
+        guard leaves || blocks[i].type == .toggle, end > moving.upperBound else { return changed(.rows(Array(moving))) }
+        relocate(moving, to: end)
+        changed(.structure)
+    }
+
+    /// The block at `i` with what moves along with it: everything inside, for a toggle.
+    private func carried(with i: Int) -> Range<Int> {
+        i..<(blocks[i].type == .toggle ? blocks.contents(at: i).upperBound : i + 1)
+    }
+
+    /// Moves a run of blocks to `destination`, an index in the list before they are taken out of it.
+    /// Returns where they are now.
+    @discardableResult
+    private func relocate(_ range: Range<Int>, to destination: Int) -> Range<Int> {
+        let moving = Array(blocks[range])
+        blocks.removeSubrange(range)
+        let start = destination > range.lowerBound ? destination - range.count : destination
+        for (k, block) in moving.enumerated() {
+            let at = start + k
+            let place = position(after: at - 1, before: at)
+            blocks.insert(block, at: at)
+            blocks[at].position = place
+            touch(at)
+        }
+        return start..<start + range.count
     }
 
     public func setType(_ type: BlockType, for id: String) {
@@ -229,10 +373,10 @@ public final class EditorState {
             blocks.insert(next, at: i + 1)
             touch(i + 1)
             focus = Focus(blockID: next.id, offset: 0)
-            onChange?(.structure)
+            changed(.structure)
         } else {
             focus = Focus(blockID: id, offset: min(focus?.offset ?? 0, blocks[i].runs.utf16Count))
-            onChange?(.rows([i]))
+            changed(.rows([i]))
         }
     }
 
@@ -241,21 +385,22 @@ public final class EditorState {
         checkpoint()
         blocks[i].props.checked = !(blocks[i].props.checked ?? false)
         touch(i)
-        onChange?(.rows([i]))
+        changed(.rows([i]))
     }
 
     /// Inserts a new block after `id` (or at the top when nil) and focuses it.
     @discardableResult
     public func insertBlock(_ draft: Block, after id: String?) -> String {
         checkpoint()
-        let i = id.flatMap(index(of:)) ?? -1
+        // After a toggle means after everything inside it.
+        let i = id.flatMap(index(of:)).map { carried(with: $0).upperBound - 1 } ?? -1
         var block = draft
         block.pageID = pageID
         block.position = position(after: i)
         blocks.insert(block, at: i + 1)
         touch(i + 1)
         if block.type.hasText { focus = Focus(blockID: block.id, offset: 0) }
-        onChange?(.structure)
+        changed(.structure)
         return block.id
     }
 
@@ -265,24 +410,27 @@ public final class EditorState {
     public func focusEnd() -> String {
         if let last = blocks.last, last.type == .paragraph, last.runs.isEmpty {
             focus = Focus(blockID: last.id, offset: 0)
-            onChange?(.rows([blocks.count - 1]))
+            changed(.rows([blocks.count - 1]))
             return last.id
         }
         return insertBlock(Block(type: .paragraph), after: blocks.last?.id)
     }
 
-    public func delete(_ id: String) {
+    /// Deletes a block and, for a toggle, everything inside it.
+    public func delete(_ id: String) { delete(id, focusing: nil) }
+
+    private func delete(_ id: String, focusing next: Focus?) {
         guard let i = index(of: id) else { return }
         checkpoint()
-        remove(at: i)
+        for j in carried(with: i).reversed() { remove(at: j) }
         if blocks.isEmpty {
             let first = Block(pageID: pageID, type: .paragraph, position: 1024)
             blocks = [first]
             touch(0)
         }
-        let target = blocks[min(i, blocks.count - 1)]
-        focus = Focus(blockID: target.id, offset: 0)
-        onChange?(.structure)
+        let target = blocks[i < blocks.count ? i : visibleIndex(before: i)]
+        focus = next ?? Focus(blockID: target.id, offset: 0)
+        changed(.structure)
     }
 
     /// Replaces a UTF-16 range of one block's text with new content (an accepted AI edit).
@@ -299,18 +447,21 @@ public final class EditorState {
             if wholeBlock, first.type != .paragraph, first.type.hasText { blocks[i].type = first.type; blocks[i].props = first.props }
             touch(i)
             focus = Focus(blockID: id, offset: (head + first.runs).utf16Count)
-            onChange?(.rows([i]))
+            changed(.rows([i]))
             return
         }
         blocks[i].runs = (head + first.runs).normalized()
-        if wholeBlock, first.type.hasText { blocks[i].type = first.type; blocks[i].props = first.props }
+        // Plain text for a toggle's title leaves it a toggle, or what it holds would be left over.
+        if wholeBlock, first.type.hasText, blocks[i].type != .toggle || first.type != .paragraph { blocks[i].type = first.type; blocks[i].props = first.props }
         touch(i)
+        // In a toggle's title, the following blocks go inside it.
+        let depth = blocks[i].depth + (blocks[i].type == .toggle ? 1 : 0)
         var at = i
         for draft in drafts.dropFirst() {
             var block = draft
             block.id = newID()
             block.pageID = pageID
-            block.depth += blocks[i].depth
+            block.depth += depth
             block.position = position(after: at)
             blocks.insert(block, at: at + 1)
             at += 1
@@ -320,13 +471,13 @@ public final class EditorState {
             if blocks[at].type.hasText {
                 blocks[at].runs = (blocks[at].runs + tail).normalized()
             } else {
-                blocks.insert(Block(pageID: pageID, type: .paragraph, depth: blocks[i].depth, position: position(after: at), runs: tail), at: at + 1)
+                blocks.insert(Block(pageID: pageID, type: .paragraph, depth: depth, position: position(after: at), runs: tail), at: at + 1)
                 at += 1
             }
             touch(at)
         }
         focus = blocks[at].type.hasText ? Focus(blockID: blocks[at].id, offset: blocks[at].runs.utf16Count - tail.utf16Count) : nil
-        onChange?(.structure)
+        changed(.structure)
     }
 
     /// Inserts several blocks after `id` as one undo step (AI "insert below").
@@ -334,6 +485,7 @@ public final class EditorState {
         guard var at = index(of: id), !drafts.isEmpty else { return }
         checkpoint()
         let depth = blocks[at].depth
+        at = carried(with: at).upperBound - 1
         for draft in drafts {
             var block = draft
             block.id = newID()
@@ -345,29 +497,38 @@ public final class EditorState {
             touch(at)
         }
         focus = blocks[at].type.hasText ? Focus(blockID: blocks[at].id, offset: blocks[at].runs.utf16Count) : nil
-        onChange?(.structure)
+        changed(.structure)
     }
 
     /// Drag reorder: move the block at `source` so it lands at `destination` (an index in the list before removal).
+    /// A toggle takes everything inside it along, and a block dropped between two lines of a toggle goes into it.
     public func move(from source: Int, to destination: Int) {
-        guard blocks.indices.contains(source), destination != source, destination != source + 1 else { return }
+        guard blocks.indices.contains(source) else { return }
+        let moving = carried(with: source)
+        // Just below a closed toggle means below what it hides.
+        var destination = min(destination, blocks.count)
+        let hidden = blocks.hiddenIndexes
+        while hidden.contains(destination) { destination += 1 }
+        guard !(moving.lowerBound...moving.upperBound).contains(destination) else { return }
         checkpoint()
-        let block = blocks.remove(at: source)
-        let target = destination > source ? destination - 1 : destination
-        blocks.insert(block, at: min(target, blocks.count))
-        let i = min(target, blocks.count - 1)
-        blocks[i].position = position(after: i - 1, before: i + 1)
-        blocks[i].depth = min(blocks[i].depth, i > 0 ? blocks[i - 1].depth + 1 : 0)
-        touch(i)
-        onChange?(.structure)
+        let inside = destination < blocks.count ? blocks.enclosingToggle(of: destination).map { blocks[$0].depth + 1 } : nil
+        let now = relocate(moving, to: destination)
+        let i = now.lowerBound
+        var depth = max(min(blocks[i].depth, i > 0 ? blocks[i - 1].depth + 1 : 0), inside ?? 0)
+        // A toggle must not take in the lines it lands above.
+        if blocks[i].type == .toggle, now.upperBound < blocks.count { depth = max(depth, blocks[now.upperBound].depth) }
+        let shift = depth - blocks[i].depth
+        for j in now where shift != 0 { blocks[j].depth += shift }
+        changed(.structure)
     }
 
     /// The next block in a direction that can take the requested kind of focus.
     public func neighbour(of id: String, direction: Int, where canFocus: (BlockType) -> Bool = { $0.hasText }) -> String? {
         guard var i = index(of: id) else { return nil }
+        let hidden = blocks.hiddenIndexes
         i += direction
         while blocks.indices.contains(i) {
-            if canFocus(blocks[i].type) { return blocks[i].id }
+            if canFocus(blocks[i].type), !hidden.contains(i) { return blocks[i].id }
             i += direction
         }
         return nil
@@ -382,10 +543,14 @@ public final class EditorState {
     public func redo() { restore(from: &redoStack, saving: &undoStack) }
 
     private func restore(from: inout [Snapshot], saving: inout [Snapshot]) {
-        guard let snapshot = from.popLast() else { return }
+        guard var snapshot = from.popLast() else { return }
         saving.append(Snapshot(blocks: blocks, focus: focus))
         let before = Dictionary(uniqueKeysWithValues: blocks.map { ($0.id, $0) })
         let after = Set(snapshot.blocks.map(\.id))
+        // Opening and closing a toggle is not an edit, so undoing one leaves toggles as they are now.
+        for i in snapshot.blocks.indices where snapshot.blocks[i].type == .toggle {
+            if let now = before[snapshot.blocks[i].id], now.type == .toggle { snapshot.blocks[i].props.collapsed = now.props.collapsed }
+        }
         for block in snapshot.blocks where before[block.id] != block {
             dirty.insert(block.id)
             deleted.remove(block.id)
@@ -397,7 +562,7 @@ public final class EditorState {
         blocks = snapshot.blocks
         focus = snapshot.focus
         lastTypingCheckpoint = nil
-        onChange?(.structure)
+        changed(.structure)
         onDirty?()
     }
 
@@ -434,6 +599,10 @@ public final class EditorState {
             if dirty.contains(block.id), let mine = local[block.id] {
                 if mine.runs != block.runs || mine.type != block.type { conflicts.append(block.id) }
                 merged.append(mine)
+            } else if folded.contains(block.id), let mine = local[block.id] {
+                var block = block
+                block.props.collapsed = mine.props.collapsed
+                merged.append(block)
             } else {
                 merged.append(block)
             }
@@ -448,7 +617,7 @@ public final class EditorState {
         if let f = focus, index(of: f.blockID) == nil { focus = nil }
         undoStack.removeAll()
         redoStack.removeAll()
-        onChange?(.structure)
+        changed(.structure)
         return conflicts
     }
 
@@ -463,6 +632,7 @@ public final class EditorState {
     private func remove(at i: Int) {
         let id = blocks.remove(at: i).id
         dirty.remove(id)
+        folded.remove(id)
         deleted.insert(id)
         onDirty?()
     }

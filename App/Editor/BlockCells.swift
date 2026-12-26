@@ -90,6 +90,11 @@ final class BlockTextView: NSTextView {
     @objc func toggleCode(_ sender: Any?) { toggle(.code) }
     @objc func toggleStrike(_ sender: Any?) { toggle(.strike) }
 
+    /// Opens or closes the toggle the caret is in.
+    @objc func toggleFolding(_ sender: Any?) {
+        if !isTitle { controller?.foldToggle(around: blockID) }
+    }
+
     private func toggle(_ mark: Marks) {
         guard !isTitle, let storage = textStorage else { return }
         let range = selectedRange()
@@ -127,12 +132,13 @@ class FlippedCell: NSTableCellView {
     override var isFlipped: Bool { true }
 }
 
-/// A row with editable text and an optional marker (bullet, number, checkbox, quote bar).
+/// A row with editable text and an optional marker (bullet, number, checkbox, toggle arrow, quote bar).
 final class TextBlockCell: FlippedCell {
     let blockTextView = BlockTextView.make()
     private let number = NSTextField(labelWithString: "")
     private let bullet = NSView()
     let checkbox = TodoCheckbox()
+    let arrow = ToggleArrow()
     private let bar = NSView()
     let backdrop = NSView()
     private var block = Block()
@@ -151,9 +157,12 @@ final class TextBlockCell: FlippedCell {
         addSubview(bullet)
         addSubview(number)
         addSubview(checkbox)
+        addSubview(arrow)
         addSubview(blockTextView)
         checkbox.target = self
         checkbox.action = #selector(toggleCheckbox)
+        arrow.target = self
+        arrow.action = #selector(toggleFolded)
         applyLayerColors()
     }
 
@@ -191,6 +200,8 @@ final class TextBlockCell: FlippedCell {
         self.number.stringValue = "\(number)."
         checkbox.isHidden = block.type != .todo
         checkbox.state = block.props.checked == true ? .on : .off
+        arrow.isHidden = block.type != .toggle
+        arrow.isOpen = block.props.collapsed != true
         bar.isHidden = block.type != .quote
         backdrop.isHidden = block.type != .code
         needsLayout = true
@@ -210,6 +221,7 @@ final class TextBlockCell: FlippedCell {
         bullet.frame = NSRect(x: markerX + 6, y: (lineMid - 2.5).rounded(), width: 5, height: 5)
         number.frame = NSRect(x: markerX - 12, y: lineMid - 9, width: Theme.markerWidth + 4, height: 20)
         checkbox.frame = NSRect(x: markerX - 1.5, y: (lineMid - 9).rounded(), width: 18, height: 18)
+        arrow.frame = NSRect(x: markerX - 3, y: (lineMid - 11).rounded(), width: 22, height: 22)
         bar.frame = NSRect(x: markerX, y: style.top - 2, width: 2, height: textHeight + 4)
         backdrop.frame = NSRect(x: markerX, y: 4, width: column.width - CGFloat(block.depth) * Theme.indentStep, height: bounds.height - 8)
     }
@@ -217,6 +229,73 @@ final class TextBlockCell: FlippedCell {
     @objc private func toggleCheckbox() {
         blockTextView.controller?.toggleChecked(block.id)
     }
+
+    @objc private func toggleFolded() {
+        blockTextView.controller?.toggleFolded(block.id)
+    }
+}
+
+/// The arrow beside a toggle's title: right when closed, down when open. A real button, so Space and
+/// VoiceOver work it.
+final class ToggleArrow: NSButton {
+    var isOpen = true {
+        didSet {
+            setAccessibilityLabel(isOpen ? "Close toggle" : "Open toggle")
+            setAccessibilityExpanded(isOpen)
+            if isOpen != oldValue { needsDisplay = true }
+        }
+    }
+    private var hovering = false
+    private var hoverArea: NSTrackingArea?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setButtonType(.momentaryChange)
+        title = ""
+        isBordered = false
+        setAccessibilityLabel("Close toggle")
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var isFlipped: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if hovering {
+            Theme.wash.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5).fill()
+        }
+        let middle = NSPoint(x: bounds.midX, y: bounds.midY)
+        let points = isOpen ? [(-4.5, -2.5), (4.5, -2.5), (0.0, 4.0)] : [(-2.5, -4.5), (4.0, 0.0), (-2.5, 4.5)]
+        let shape = NSBezierPath()
+        for (i, p) in points.enumerated() {
+            let point = NSPoint(x: middle.x + p.0, y: middle.y + p.1)
+            if i == 0 { shape.move(to: point) } else { shape.line(to: point) }
+        }
+        shape.close()
+        shape.lineWidth = 1.5
+        shape.lineJoinStyle = .round
+        (hovering ? Theme.ink : Theme.secondary).set()
+        shape.fill()
+        shape.stroke()
+    }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5).fill()
+    }
+
+    override var focusRingMaskBounds: NSRect { bounds }
 }
 
 /// A to-do's box. Still a real checkbox (state, Space to toggle, accessibility), drawn in the page's style:
@@ -288,6 +367,7 @@ private extension BlockType {
         case .heading3: "Heading 3"
         case .bullet, .numbered: "List item"
         case .todo: "To-do"
+        case .toggle: "Toggle"
         case .quote: "Quote"
         default: ""
         }

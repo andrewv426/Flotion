@@ -65,7 +65,7 @@ The app and `flotion-mcp` share one SQLite file in WAL mode. After a write, `flo
 | `FlotionCore` | GRDB, swift-markdown | Schema and migrations, page and block stores, full-text search, Markdown codec, change log and undo, diagram validation and HTML template |
 | `FlotionMCP` | Core, MCP Swift SDK | The 12 tools, their schemas, and a blocking stdio transport |
 | `flotion-mcp` | FlotionMCP | The executable: three lines |
-| `FlotionEditor` | Core | `EditorState`: split, merge, indent, reorder, Markdown shortcuts, undo, merging remote changes |
+| `FlotionEditor` | Core | `EditorState`: split, merge, indent, reorder, toggles, Markdown shortcuts, undo, merging remote changes |
 | `FlotionAI` | Core | Provider adapters, response parsing, chat session and prompts |
 | `App/` | Core, Editor, AI | Views only |
 
@@ -74,7 +74,7 @@ The app and `flotion-mcp` share one SQLite file in WAL mode. After a write, `flo
 | Table | Purpose |
 |---|---|
 | `pages` | Tree of pages; `archived_at` is the Trash |
-| `blocks` | Flat ordered list per page with a `depth` column. Plain text lives in `plain`; `text` holds JSON runs only when a block has formatting |
+| `blocks` | Flat ordered list per page with a `depth` column. Plain text lives in `plain`; `text` holds JSON runs only when a block has formatting. A toggle holds the blocks after it that are indented deeper; nothing else records that. Whether it is closed is in `props` |
 | `diagrams` | Diagram source: Flow text, or for the older formats a full HTML document or a JSON array of steps |
 | `change_log` | Every write made by an AI or MCP client, with before and after, grouped into turns so a turn can be undone |
 | `blocks_fts`, `pages_fts` | FTS5 indexes kept in sync by triggers |

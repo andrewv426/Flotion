@@ -210,18 +210,18 @@ final class AppModel {
     /// Writes everything pending for the open page. Safe to call at any time.
     func flush() async {
         guard let workspace, let editor, editor.hasPendingChanges else { return }
-        let (upserts, deletes) = editor.takePendingChanges()
+        let (upserts, deletes, isEdit) = editor.takePendingChanges()
         let pageID = editor.pageID
         let state = signposter.beginInterval("save")
-        _ = try? await Task.detached { try workspace.saveEditorChanges(pageID: pageID, upserts: upserts, deletes: deletes) }.value
+        _ = try? await Task.detached { try workspace.saveEditorChanges(pageID: pageID, upserts: upserts, deletes: deletes, isEdit: isEdit) }.value
         signposter.endInterval("save", state)
     }
 
     /// Synchronous flush for app termination, when there is no time to await.
     func flushNow() {
         guard let workspace, let editor, editor.hasPendingChanges else { return }
-        let (upserts, deletes) = editor.takePendingChanges()
-        try? workspace.saveEditorChanges(pageID: editor.pageID, upserts: upserts, deletes: deletes)
+        let (upserts, deletes, isEdit) = editor.takePendingChanges()
+        try? workspace.saveEditorChanges(pageID: editor.pageID, upserts: upserts, deletes: deletes, isEdit: isEdit)
     }
 
     // MARK: Changes made by another process (MCP clients, the in-app AI)

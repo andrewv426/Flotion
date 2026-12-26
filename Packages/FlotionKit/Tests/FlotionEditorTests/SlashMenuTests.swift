@@ -90,7 +90,7 @@ import FlotionEditor
             #expect(e.blocks[0].type == type, "typing \(shortcut.debugDescription) should make a \(type.rawValue)")
             #expect(e.blocks[0].plainText.isEmpty, "the shortcut itself is removed")
         }
-        #expect(SlashMenu.blockCommands.filter { $0.shortcut != nil }.count == 9, "every block type except plain text has a hint")
+        #expect(SlashMenu.blockCommands.filter { $0.shortcut != nil }.count == 10, "every block type except plain text has a hint")
     }
 
     @Test func highlightWrapsAndResetsWhenTheQueryChanges() {

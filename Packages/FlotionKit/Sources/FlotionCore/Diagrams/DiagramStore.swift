@@ -67,7 +67,8 @@ public extension Workspace {
             guard try Self.fetchPage(db, pageID) != nil else { throw FlotionError.notFound("page \(pageID)") }
             try Self.writeDiagram(db, diagram)
             let draft = Block(type: .diagram, props: BlockProps(diagramID: diagram.id))
-            let block = try Self.insert(db, pageID: pageID, drafts: [draft], at: position, context: context)[0]
+            let place = try Self.keepingToggles(db, pageID: pageID, drafts: [draft], at: position)
+            let block = try Self.insert(db, pageID: pageID, drafts: place.drafts, at: place.position, context: context)[0]
             try Self.touchPage(db, pageID)
             return block
         }

@@ -268,6 +268,7 @@ private struct SlashMenuRow: View {
         case .bullet: "list.bullet"
         case .numbered: "list.number"
         case .todo: "checkmark.square"
+        case .toggle: "chevron.right"
         case .quote: "text.quote"
         case .code: "chevron.left.forwardslash.chevron.right"
         case .divider: "minus"

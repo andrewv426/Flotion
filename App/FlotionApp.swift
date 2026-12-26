@@ -169,6 +169,9 @@ struct FlotionApp: App {
                     .keyboardShortcut("e")
                 Button("Strikethrough") { NSApp.sendAction(#selector(BlockTextView.toggleStrike(_:)), to: nil, from: nil) }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
+                Divider()
+                Button("Open or Close Toggle") { NSApp.sendAction(#selector(BlockTextView.toggleFolding(_:)), to: nil, from: nil) }
+                    .keyboardShortcut(.return)
             }
         }
 

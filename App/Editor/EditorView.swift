@@ -297,10 +297,69 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         }
     }
 
+    // MARK: Rows and blocks
+
+    /// The blocks that have a row, by their place in the page: all but those inside a closed toggle.
+    /// Rows are the title, these in order, then the end space. Only `reloadRows` and `updateRows`, which
+    /// tell the table, change it.
+    ///
+    /// The table's own `hideRows` is not used: it makes cells for hidden rows as if they were on screen
+    /// and keeps them, hundreds for a long toggle.
+    private var shownBlocks: [Int] = []
+
+    private func blockIndex(ofRow row: Int) -> Int? {
+        shownBlocks.indices.contains(row - 1) ? shownBlocks[row - 1] : nil
+    }
+
+    /// Nil for a block inside a closed toggle.
+    private func row(ofBlock i: Int) -> Int? {
+        var low = 0, high = shownBlocks.count
+        while low < high {
+            let middle = (low + high) / 2
+            if shownBlocks[middle] < i { low = middle + 1 } else { high = middle }
+        }
+        return low < shownBlocks.count && shownBlocks[low] == i ? low + 1 : nil
+    }
+
+    /// The block's cell, if its row is loaded.
+    private func loadedCell(ofBlock i: Int) -> NSView? {
+        row(ofBlock: i).flatMap { table.view(atColumn: 0, row: $0, makeIfNecessary: false) }
+    }
+
+    private func blocksToShow() -> [Int] {
+        guard let blocks = state?.blocks else { return [] }
+        let hidden = blocks.hiddenIndexes
+        return hidden.isEmpty ? Array(blocks.indices) : blocks.indices.filter { !hidden.contains($0) }
+    }
+
+    private func reloadRows() {
+        shownBlocks = blocksToShow()
+        table.reloadData()
+    }
+
+    /// Adds and removes the rows of blocks that a toggle now shows or hides. Every other row keeps its
+    /// cell, and with it the caret or a playing figure.
+    private func updateRows() {
+        let now = blocksToShow()
+        guard now != shownBlocks else { return }
+        flushHeights()
+        let before = IndexSet(shownBlocks), after = IndexSet(now)
+        let removed = IndexSet(before.subtracting(after).compactMap(row(ofBlock:)))
+        let waiting = pendingRows.compactMap(blockIndex(ofRow:))
+        shownBlocks = now
+        pendingRows = IndexSet(waiting.compactMap(row(ofBlock:)))
+        // One group: on its own, each row resizes the table and tells every view in it.
+        table.beginUpdates()
+        table.removeRows(at: removed, withAnimation: [])
+        table.insertRows(at: IndexSet(after.subtracting(before).compactMap(row(ofBlock:))), withAnimation: [])
+        table.endUpdates()
+        refreshNearRows()
+    }
+
     // MARK: Space after the last block
 
     /// The row after the last block: empty space that can be scrolled into view and clicked to type.
-    var endRow: Int { (state?.blocks.count ?? 0) + 1 }
+    var endRow: Int { shownBlocks.count + 1 }
     private var lastEndSpace: CGFloat = 0
 
     /// Half the visible height, so the last line can sit mid-window while typing, as in Notion.
@@ -342,7 +401,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         busyUntil = CACurrentMediaTime() + 0.05
         state.onChange = { [weak self] change in self?.apply(change) }
         collectCellsForReuse()
-        table.reloadData()
+        reloadRows()
         table.scrollRowToVisible(0)
         if title.isEmpty, state.blocks.count == 1, state.blocks[0].runs.isEmpty {
             focusTitle()
@@ -395,7 +454,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     private func apply(_ change: EditorChange) {
         guard let state else { return }
-        noteEdited()
+        if case .folding = change {} else { noteEdited() }
         figureNumbers = nil
         switch change {
         case .structure:
@@ -405,20 +464,31 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
             // Row numbers change, and the table asks again for every height it needs.
             pendingRows.removeAll()
             keepDiagramCells()
-            table.reloadData()
+            reloadRows()
+        case .folding(let indexes):
+            // Read first: removing the row that has the keyboard takes it away.
+            let typing = table.window?.firstResponder as? BlockTextView
+            for i in indexes {
+                if let cell = loadedCell(ofBlock: i) { configure(cell, for: state.blocks[i], index: i) }
+            }
+            clearSelection()
+            closeSlashMenu()
+            updateRows()
+            if let id = selectedDiagramID, let i = state.index(of: id), row(ofBlock: i) == nil { clearDiagramSelection() }
+            // Only a caret that was inside has moved; otherwise the page and the keyboard stay where they are.
+            if let typing, !typing.isTitle, state.focus?.blockID != typing.blockID { applyFocus() }
+            return
         case .rows(let indexes):
             if let id = selectedDiagramID, !isDiagramBlock(id) { clearDiagramSelection() }
+            updateRows()
             for i in indexes where state.blocks.indices.contains(i) {
-                let row = i + 1
                 heights[state.blocks[i].id] = nil
-                if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) {
-                    configure(cell, for: state.blocks[i], index: i)
-                }
-                staleRows.insert(row)
+                if let cell = loadedCell(ofBlock: i) { configure(cell, for: state.blocks[i], index: i) }
+                if let row = row(ofBlock: i) { staleRows.insert(row) }
                 // Numbers of the list items below may have changed too.
                 var j = i + 1
                 while j < state.blocks.count, state.blocks[j].type == .numbered {
-                    if let cell = table.view(atColumn: 0, row: j + 1, makeIfNecessary: false) { configure(cell, for: state.blocks[j], index: j) }
+                    if let cell = loadedCell(ofBlock: j) { configure(cell, for: state.blocks[j], index: j) }
                     j += 1
                 }
             }
@@ -428,8 +498,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
 
     private func applyFocus() {
-        guard let state, let focus = state.focus, let i = state.index(of: focus.blockID) else { return }
-        let row = i + 1
+        guard let state, let focus = state.focus, let row = state.index(of: focus.blockID).flatMap(row(ofBlock:)) else { return }
         table.scrollRowToVisible(row)
         guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? TextBlockCell else { return }
         let tv = cell.blockTextView
@@ -447,6 +516,19 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     func toggleChecked(_ id: String) { state?.toggleChecked(id) }
 
+    func toggleFolded(_ id: String) {
+        // Clicking into a line does not tell the state, which needs to know if the caret is about to be hidden.
+        if let tv = table.window?.firstResponder as? BlockTextView, tv.controller === self, !tv.isTitle {
+            state?.focus = Focus(blockID: tv.blockID, offset: tv.selectedRange().location)
+        }
+        state?.toggleFolded(id)
+    }
+
+    /// The menu command: the toggle at the caret, or the one around it.
+    func foldToggle(around id: String) {
+        if let toggle = state?.toggleForCommand(at: id) { toggleFolded(toggle) }
+    }
+
     // MARK: Diagram selection
 
     private func isDiagramBlock(_ id: String) -> Bool {
@@ -460,7 +542,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         selectedDiagramID = id
         for blockID in [previous, id].compactMap({ $0 }) {
             guard let i = state?.index(of: blockID),
-                  let cell = table.view(atColumn: 0, row: i + 1, makeIfNecessary: false) as? DiagramBlockCell else { continue }
+                  let cell = loadedCell(ofBlock: i) as? DiagramBlockCell else { continue }
             cell.isBlockSelected = blockID == id
         }
     }
@@ -559,7 +641,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     private func focusBlock(_ id: String, direction: Int) {
         guard let state, let i = state.index(of: id) else { return }
         if state.blocks[i].type == .diagram {
-            if selectDiagram(id) { table.scrollRowToVisible(i + 1) }
+            if selectDiagram(id), let row = row(ofBlock: i) { table.scrollRowToVisible(row) }
         } else {
             state.focus = Focus(blockID: id, offset: direction < 0 ? state.blocks[i].runs.utf16Count : 0)
             applyFocus()
@@ -571,8 +653,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         guard let state else { return }
         for (i, block) in state.blocks.enumerated() where block.type == .diagram {
             heights[block.id] = nil
-            staleRows.insert(i + 1)
-            if let cell = table.view(atColumn: 0, row: i + 1, makeIfNecessary: false) { configure(cell, for: block, index: i) }
+            if let row = row(ofBlock: i) { staleRows.insert(row) }
+            if let cell = loadedCell(ofBlock: i) { configure(cell, for: block, index: i) }
         }
         flushHeights()
     }
@@ -663,8 +745,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
             let below = pendingRows.integerGreaterThanOrEqualTo(centre), above = pendingRows.integerLessThan(centre)
             guard let row = [below, above].compactMap({ $0 }).min(by: { abs($0 - centre) < abs($1 - centre) }) else { break }
             pendingRows.remove(row)
-            guard state.blocks.indices.contains(row - 1) else { continue }
-            let block = state.blocks[row - 1]
+            guard let i = blockIndex(ofRow: row) else { continue }
+            let block = state.blocks[i]
             guard heights[block.id] == nil else { continue }
             if abs(measuredHeight(block) - estimatedHeight(block)) > 0.5 { changed.insert(row) }
         }
@@ -778,8 +860,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         return true
     }
 
-    /// The title, the blocks, then the space after the last block.
-    func numberOfRows(in tableView: NSTableView) -> Int { state.map { $0.blocks.count + 2 } ?? 0 }
+    /// The title, the blocks that have a row, then the space after the last block.
+    func numberOfRows(in tableView: NSTableView) -> Int { state == nil ? 0 : shownBlocks.count + 2 }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         guard let state else { return 24 }
@@ -788,7 +870,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
             lastEndSpace = endSpaceHeight
             return lastEndSpace
         }
-        let block = state.blocks[row - 1]
+        guard let i = blockIndex(ofRow: row) else { return 24 }
+        let block = state.blocks[i]
         if let known = heights[block.id] { return known }
         // Measured here, the height is right before the row is ever laid out, so there is nothing to
         // correct once it shows.
@@ -810,12 +893,13 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
             cell.controller = self
             return cell
         }
-        let block = state.blocks[row - 1]
+        guard let i = blockIndex(ofRow: row) else { return nil }
+        let block = state.blocks[i]
         settleHeight(block, row: row)
         let cell: NSView = block.type.hasText ? dequeue("text") as TextBlockCell
             : block.type == .diagram ? diagramCells.removeValue(forKey: block.id) ?? dequeue("diagram") as DiagramBlockCell
             : dequeue("static") as StaticBlockCell
-        configure(cell, for: block, index: row - 1)
+        configure(cell, for: block, index: i)
         return cell
     }
 
@@ -894,9 +978,9 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     // Drag a row by the margin beside it to reorder.
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
-        guard row > 0, row < endRow else { return nil }
+        guard let source = blockIndex(ofRow: row) else { return nil }
         let item = NSPasteboardItem()
-        item.setString(String(row), forType: Self.dragType)
+        item.setString(String(source), forType: Self.dragType)
         return item
     }
 
@@ -909,8 +993,13 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
                    dropOperation: NSTableView.DropOperation) -> Bool {
         guard let source = info.draggingPasteboard.string(forType: Self.dragType).flatMap(Int.init) else { return false }
-        state?.move(from: source - 1, to: row - 1)
+        drop(block: source, aboveRow: row)
         return true
+    }
+
+    func drop(block source: Int, aboveRow row: Int) {
+        guard let state else { return }
+        state.move(from: source, to: blockIndex(ofRow: row) ?? state.blocks.count)
     }
 
     // MARK: Text view delegate
@@ -941,7 +1030,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
             let exact = exactHeight(state.blocks[j])
             if heights[tv.blockID] != exact {
                 heights[tv.blockID] = exact
-                staleRows.insert(j + 1)
+                if let row = row(ofBlock: j) { staleRows.insert(row) }
                 flushHeights()
             }
         }
@@ -1087,7 +1176,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         case .turnInto(let type):
             if type == .divider, !state.blocks[i].runs.isEmpty {
                 // A line with text keeps it; the divider goes below.
-                state.insertBlock(Block(type: .divider), after: id)
+                state.insertBlock(Block(type: .divider, depth: state.blocks[i].depth), after: id)
                 state.focus = Focus(blockID: id, offset: typed.lowerBound)
                 applyFocus()
             } else if type == state.blocks[i].type {
