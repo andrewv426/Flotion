@@ -53,6 +53,8 @@ private enum FlowMind {
     static let subLineHeight = 15.0
     static let tagHeight = 15.0
     static let textPad = 6.0
+    /// Between a label and the line that touches it, at both ends. Measured from the text's own width.
+    static let lineGap = 8.0
     static let rootGap = 32.0
     static let levelGap = 28.0
     static let siblingGap = 12.0
@@ -313,7 +315,7 @@ private enum FlowMind {
         var leftBranches: [String]
         var boxes: [String: NodeBox]
         var wrappedLabels: [[String: [String]]]
-        var middleWidths: [[String: Double]]
+        var middleAdvances: [[String: Double]]
     }
 
     private struct MarkSlots {
@@ -416,8 +418,9 @@ private enum FlowMind {
         var maxLineCount: [String: Int] = [:]
         var hasTagMap: [String: Bool] = [:]
         var wrappedLabels: [[String: [String]]] = Array(repeating: [:], count: states.count)
-        var middleWidths: [[String: Double]] = Array(repeating: [:], count: states.count)
+        var middleAdvances: [[String: Double]] = Array(repeating: [:], count: states.count)
         var textWidths: [String: Double] = [:]
+        var advanceWidths: [String: Double] = [:]
 
         for id in order {
             guard let itemIdx = itemIndexByID[id] else { continue }
@@ -425,7 +428,7 @@ private enum FlowMind {
             let isMain = depth <= 1
             let size = isMain ? mainSize : subSize
             var bestLines = 1
-            var maxW = 0.0
+            var maxAdvance = 0.0
             var tagged = false
             for (sIdx, st) in states.enumerated() {
                 let item = st.items[itemIdx]
@@ -434,18 +437,19 @@ private enum FlowMind {
                 bestLines = max(bestLines, lines.count)
                 var widths: [Double] = []
                 for l in lines {
-                    widths.append(FlowText.width(l, size: size, medium: isMain))
+                    widths.append(FlowText.advance(l, size: size, medium: isMain))
                 }
-                maxW = max(maxW, widths.max() ?? 0)
-                middleWidths[sIdx][id] = widths.isEmpty ? 0 : widths[(widths.count - 1) / 2]
+                maxAdvance = max(maxAdvance, widths.max() ?? 0)
+                middleAdvances[sIdx][id] = widths.isEmpty ? 0 : widths[(widths.count - 1) / 2]
                 if !item.tag.isEmpty {
                     tagged = true
-                    maxW = max(maxW, FlowText.width(item.tag, size: subSize, medium: false))
+                    maxAdvance = max(maxAdvance, FlowText.advance(item.tag, size: subSize, medium: false))
                 }
             }
             maxLineCount[id] = bestLines
             hasTagMap[id] = tagged
-            textWidths[id] = maxW
+            textWidths[id] = FlowText.slacked(maxAdvance)
+            advanceWidths[id] = maxAdvance
         }
 
         var boxes: [String: NodeBox] = [:]
@@ -457,7 +461,8 @@ private enum FlowMind {
             let lh = isMain ? mainLineHeight : subLineHeight
             let tw = textWidths[id] ?? 0
             let th = Double(lc) * lh + (tagged ? tagHeight : 0)
-            let pillW = depth == 0 ? max(72, tw + 28) : 0
+            // The root's lines leave the pill's outline, so the pill keeps `lineGap` beside its widest line.
+            let pillW = depth == 0 ? max(72, (advanceWidths[id] ?? 0) + 2 * lineGap) : 0
             let pillH = depth == 0 ? max(32, th + 14) : 0
             boxes[id] = NodeBox(
                 id: id,
@@ -475,7 +480,7 @@ private enum FlowMind {
         }
         return MeasuredTree(
             order: order, rightBranches: rightBranches, leftBranches: leftBranches, boxes: boxes,
-            wrappedLabels: wrappedLabels, middleWidths: middleWidths
+            wrappedLabels: wrappedLabels, middleAdvances: middleAdvances
         )
     }
 
@@ -620,10 +625,11 @@ private enum FlowMind {
             for id in measured.order.dropFirst() {
                 guard let child = measured.boxes[id], let pid = parentOf[id], let parent = measured.boxes[pid] else { continue }
                 let s = Double(child.side)
-                let middle: Double = measured.middleWidths[stepIdx][pid] ?? 0
-                let x1 = parent.depth == 0 ? s * rootPillW / 2 : parent.anchorX + s * (2 * textPad + middle)
+                let middle: Double = measured.middleAdvances[stepIdx][pid] ?? 0
+                let x1 = parent.depth == 0 ? s * rootPillW / 2 : parent.anchorX + s * (textPad + middle + lineGap)
                 let y1 = parent.y
-                let x2 = child.anchorX
+                // The child's text starts `textPad` past its anchor, so the line ends `lineGap` short of it.
+                let x2 = child.anchorX + s * (textPad - lineGap)
                 let y2 = child.y
                 let mx = (x1 + x2) / 2
                 branchPaths[id] = "M\(FlowScene.n(x1)),\(FlowScene.n(y1))C\(FlowScene.n(mx)),\(FlowScene.n(y1)) \(FlowScene.n(mx)),\(FlowScene.n(y2)) \(FlowScene.n(x2)),\(FlowScene.n(y2))"

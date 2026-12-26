@@ -209,8 +209,9 @@ import Testing
     }
 
     @Test func branchesLeaveTheirLabelAtTheSameGapInEveryStep() throws {
-        // A branch starts beside the label line at its height, 6 pt from that line's real edge.
-        // The wrapped three-line label and the step that changes a label's width are the cases that drift.
+        // A branch starts 8 pt from the real end of its parent's middle line, and ends 8 pt before
+        // its child's text, in every step. The wrapped three-line label and the step that changes
+        // a label's width are the cases that drift.
         let wrapped = """
             flow mind
             core: Modern Operating System Design Principles
@@ -224,6 +225,7 @@ import Testing
               set sched: Queue
             """
         let cited = [("long-labels", Self.longLabels), ("steps", Self.stepped), ("wrapped", wrapped)]
+        let gap = 8.0
         for (name, source) in Self.examples + cited {
             let scene = try FlowScene(source: source)
             for stepIdx in scene.steps.indices {
@@ -231,25 +233,27 @@ import Testing
                 let texts = textMarks(in: scene, step: stepIdx).filter { $0.x != 0 }
                 for i in scene.marks.indices where scene.marks[i].role == .line && ms[i].on {
                     let nums = parsePathNumbers(ms[i].d)
-                    guard nums.count >= 2 else { continue }
-                    let x1 = nums[0], y1 = nums[1]
-                    // The parent's label line is the one nearest the branch's height. One line height is the
-                    // reach: a label shorter in this step sits at the top of its block.
+                    guard nums.count >= 8 else { continue }
+                    let x1 = nums[0], y1 = nums[1], x2 = nums[6], y2 = nums[7]
+                    // The parent's label line nearest the branch's height. One line height is the reach.
                     let lineReach = 18.0
-                    let parentLines: [TextBox]
-                    let gaps: [Double]
-                    if x1 > 0 {
-                        parentLines = texts.filter { abs($0.y - y1) <= lineReach && $0.left >= 0 && $0.right <= x1 + 0.5 }
-                        gaps = parentLines.map { x1 - $0.right }
-                    } else if x1 < 0 {
-                        parentLines = texts.filter { abs($0.y - y1) <= lineReach && $0.right <= 0 && $0.left >= x1 - 0.5 }
-                        gaps = parentLines.map { $0.left - x1 }
-                    } else {
-                        continue
+                    // Only labels beside the branch end count, so a far label at the same height does not.
+                    let beside = 40.0
+                    let parentSide = texts.filter { x1 > 0 && $0.realRight <= x1 + 0.5 && x1 - $0.realRight < beside }
+                    let nearestParent = parentSide.filter { abs($0.y - y1) <= lineReach }
+                        .min { abs($0.y - y1) < abs($1.y - y1) }
+                    if let parent = nearestParent {
+                        #expect(abs((x1 - parent.realRight) - gap) <= 1,
+                                "\(name) step \(stepIdx): branch at y=\(y1) leaves `\(parent.text)` \(x1 - parent.realRight) pt away")
                     }
-                    guard let nearest = parentLines.map({ abs($0.y - y1) }).min() else { continue }
-                    let nearestGaps = zip(parentLines, gaps).filter { abs(abs($0.0.y - y1) - nearest) < 0.5 }.map(\.1)
-                    #expect(nearestGaps.contains { abs($0 - 6) <= 1 }, "\(name) step \(stepIdx): branch at y=\(y1) leaves \(nearestGaps) pt from its label")
+                    let childSide = texts.filter { x2 > 0 ? ($0.realLeft >= x2 - 0.5 && $0.realLeft - x2 < beside) : ($0.realRight <= x2 + 0.5 && x2 - $0.realRight < beside) }
+                    let nearestChild = childSide.filter { abs($0.y - y2) <= lineReach }
+                        .min { abs($0.y - y2) < abs($1.y - y2) }
+                    if let child = nearestChild {
+                        let end = x2 > 0 ? child.realLeft - x2 : x2 - child.realRight
+                        #expect(abs(end - gap) <= 1,
+                                "\(name) step \(stepIdx): branch to `\(child.text)` ends \(end) pt away")
+                    }
                 }
             }
         }
