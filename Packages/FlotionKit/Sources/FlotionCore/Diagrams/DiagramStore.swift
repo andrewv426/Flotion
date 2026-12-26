@@ -17,7 +17,7 @@ public enum DiagramValidator {
         }
         switch format {
         case .flow:
-            let issues = FlowParser.parse(source).issues
+            let issues = FlowForms.validate(source)
             guard issues.isEmpty else { throw FlotionError.invalid(FlowIssue.report(issues)) }
         case .html:
             try checkSelfContained(source)

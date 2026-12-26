@@ -34,6 +34,7 @@ let package = Package(
         .testTarget(
             name: "FlotionCoreTests",
             dependencies: ["FlotionCore"],
+            exclude: ["Fixtures"],
             swiftSettings: strict
         ),
         .target(

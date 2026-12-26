@@ -381,6 +381,94 @@ enum SelfTest {
               "Space on a station is left to the button, and elsewhere toggles play, got \(String(describing: result?["space"]))")
     }
 
+    /// Verifies mark layers draw, morph/change across steps, survive rapid seeks, obey reduced motion,
+    /// and never interpret untrusted text as markup.
+    private static func checkFlowMarks(web: WKWebView, check: (Bool, String) -> Void) async {
+        let source = """
+            plot pie
+            unit h
+            sleep: Sleep = 8
+            study: Study = 4
+            other: "<img src=x onerror=alert(1)>" = 12
+            step "Baseline": A regular day.
+            step "Shift": Study doubles.
+              set sleep = 6
+              set study = 8
+              set other = 10
+              mark study: accent
+              tag study: doubled
+            step "Hide": Hide other.
+              hide other
+            """
+        guard let scene = try? FlowScene(source: source) else {
+            check(false, "the marks fixture parses")
+            return
+        }
+        let originalFrame = web.frame
+        web.setFrameSize(NSSize(width: 720, height: scene.displayHeight(forWidth: 720)))
+        defer { web.frame = originalFrame }
+        for reduced in [false, true] {
+            let setup = "window.flowReduced = \(reduced); window.matchMedia = () => ({ matches: \(reduced) });\n" + flowClock
+            let html = DiagramTemplate.flowDocument(scene).replacingOccurrences(of: "<script>", with: "<script>" + setup)
+            web.loadHTMLString(html, baseURL: nil)
+            for _ in 0..<100 {
+                if (try? await web.evaluateJavaScript("window.flowReduced === \(reduced) && !!window.flotion && document.querySelectorAll('.m-area').length === 3") as? Bool) == true { break }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            let result = try? await web.evaluateJavaScript("""
+                (() => {
+                  const areas = [...document.querySelectorAll('.m-area')];
+                  const titles = [...document.querySelectorAll('.m-title')];
+                  const notes = [...document.querySelectorAll('.m-note')];
+                  const safeText = !document.querySelector('img') &&
+                    titles[2].querySelector('text').textContent.includes('<img src=x');
+                  const d0 = areas[1].querySelector('path').getAttribute('d');
+                  const drawn = areas.length === 3 && titles.length === 3 && !!d0;
+
+                  // Advance to step 1 and check morph / reduced motion.
+                  window.flotion.go(1);
+                  const d1Immediate = areas[1].querySelector('path').getAttribute('d');
+                  const changedImmediately = d1Immediate !== d0;
+                  for (let i = 0; i < 30; i++) window.flowClock.step();
+                  const d1 = areas[1].querySelector('path').getAttribute('d');
+                  const step1OK = d1 !== d0 &&
+                    areas[1].dataset.tone === 'accent' &&
+                    titles[1].querySelector('text').textContent === 'Study 8 h' &&
+                    notes[1].querySelector('text').textContent === 'doubled';
+
+                  // Rapid seek back and forth should detach prior ghosts immediately and settle on step 2.
+                  window.flotion.go(2);
+                  window.flowClock.step();
+                  window.flotion.go(0);
+                  const priorGhosts = [...document.querySelectorAll('.m-ghost')];
+                  window.flowClock.step();
+                  window.flotion.go(2);
+                  const priorCleared = priorGhosts.every(g => !g.isConnected);
+                  for (let i = 0; i < 30; i++) window.flowClock.step();
+                  document.getAnimations().forEach(a => a.finish());
+                  const runningGhosts = [...document.querySelectorAll('.m-ghost')]
+                    .filter(g => g.getAnimations().some(a => a.playState === 'running')).length;
+                  const rapidOK = priorCleared && runningGhosts === 0 &&
+                    areas[2].classList.contains('off') &&
+                    !areas[0].classList.contains('off') &&
+                    !areas[1].classList.contains('off');
+                  return { drawn, safeText, changedImmediately, step1OK, rapidOK, priorCleared, runningGhosts };
+                })()
+                """) as? [String: Any]
+            let suffix = reduced ? " (with Reduce Motion)" : ""
+            check(result?["drawn"] as? Bool == true && result?["safeText"] as? Bool == true,
+                  "marks draw and treat untrusted labels as plain text" + suffix)
+            check(result?["step1OK"] as? Bool == true,
+                  "marks update path, tone, text and tag between steps" + suffix)
+            check(result?["rapidOK"] as? Bool == true,
+                  "marks survive a rapid seek without lingering ghost paths" + suffix + ", got \(String(describing: result))")
+            if reduced {
+                check(result?["changedImmediately"] as? Bool == true,
+                      "marks jump straight to the target path under Reduce Motion")
+            }
+        }
+    }
+
     /// A figure without steps has no step text, so VoiceOver reads the nodes on show.
     private static func checkFlowStillLabel(web: WKWebView, check: (Bool, String) -> Void) async {
         guard let scene = try? FlowScene(source: "a: Client\nb: API\nc: Redis\na -> b -> c") else {
@@ -758,6 +846,7 @@ enum SelfTest {
                 await checkFlowTypedJourneys(web: web, check: check)
                 await checkFlowStations(web: web, check: check)
                 await checkFlowStillLabel(web: web, check: check)
+                await checkFlowMarks(web: web, check: check)
                 if let scene = try? FlowScene(source: source) {
                     web.loadHTMLString(DiagramTemplate.flowDocument(scene), baseURL: nil)
                     await pause(300)

@@ -62,6 +62,47 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var forward: Bool
         /// Index of the receiving node, which pulses when the message lands.
         public var to: Int
+
+        public init(edge: Int, forward: Bool, to: Int) {
+            self.edge = edge; self.forward = forward; self.to = to
+        }
+    }
+    /// Simple primitives drawn behind (`back`) or in front of (`front`) graph elements.
+    /// Forms such as `plot pie`, `plot`, `lanes`, `cells`, `sets` and `sequence` build these.
+    public struct Mark: Codable, Sendable, Equatable {
+        public enum Role: String, Codable, Sendable, Equatable, CaseIterable {
+            case axis, grid, tick, area, band, line, dot, frame, title, value, note, leader
+        }
+        public enum Layer: String, Codable, Sendable, Equatable {
+            case back, front
+        }
+
+        public var role: Role
+        public var layer: Layer
+        public var x: Double
+        public var y: Double
+        public var anchor: String
+
+        public init(role: Role, layer: Layer = .front, x: Double = 0, y: Double = 0, anchor: String = "start") {
+            self.role = role; self.layer = layer; self.x = x; self.y = y; self.anchor = anchor
+        }
+    }
+    public struct MarkState: Codable, Sendable, Equatable {
+        public var on: Bool
+        public var dim: Bool
+        public var d: String
+        public var text: String
+        public var x: Double
+        public var y: Double
+        /// Role tone (`accent`, `good`, `warn`, `bad`, `muted`) or internal neutral level (`n1`, `n2`, `n3`).
+        public var tone: String?
+        public var active: Bool
+
+        public init(on: Bool = true, dim: Bool = false, d: String = "", text: String = "",
+                    x: Double = 0, y: Double = 0, tone: String? = nil, active: Bool = true) {
+            self.on = on; self.dim = dim; self.d = d; self.text = text
+            self.x = x; self.y = y; self.tone = tone; self.active = active
+        }
     }
     public struct Step: Codable, Sendable, Equatable {
         public var title: String
@@ -70,6 +111,37 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var edges: [EdgeState]
         public var groups: [GroupState]
         public var sends: [Send]
+        public var marks: [MarkState]
+
+        private enum CodingKeys: String, CodingKey { case title, caption, nodes, edges, groups, sends, marks }
+
+        public init(title: String, caption: String, nodes: [NodeState] = [], edges: [EdgeState] = [],
+                    groups: [GroupState] = [], sends: [Send] = [], marks: [MarkState] = []) {
+            self.title = title; self.caption = caption; self.nodes = nodes; self.edges = edges
+            self.groups = groups; self.sends = sends; self.marks = marks
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            title = try c.decode(String.self, forKey: .title)
+            caption = try c.decode(String.self, forKey: .caption)
+            nodes = try c.decode([NodeState].self, forKey: .nodes)
+            edges = try c.decode([EdgeState].self, forKey: .edges)
+            groups = try c.decode([GroupState].self, forKey: .groups)
+            sends = try c.decode([Send].self, forKey: .sends)
+            marks = try c.decodeIfPresent([MarkState].self, forKey: .marks) ?? []
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(title, forKey: .title)
+            try c.encode(caption, forKey: .caption)
+            try c.encode(nodes, forKey: .nodes)
+            try c.encode(edges, forKey: .edges)
+            try c.encode(groups, forKey: .groups)
+            try c.encode(sends, forKey: .sends)
+            if !marks.isEmpty { try c.encode(marks, forKey: .marks) }
+        }
     }
 
     /// The drawing's bounds in points; also its SVG view box.
@@ -85,10 +157,48 @@ public struct FlowScene: Codable, Sendable, Equatable {
     public var nodes: [Node]
     public var edges: [Edge]
     public var groups: [Group]
+    public var marks: [Mark]
     public var steps: [Step]
-    private let heights = HeightCache()
+    private var heights = HeightCache()
 
-    private enum CodingKeys: String, CodingKey { case x, y, w, h, stepped, titleWidth, nodes, edges, groups, steps }
+    private enum CodingKeys: String, CodingKey { case x, y, w, h, stepped, titleWidth, nodes, edges, groups, marks, steps }
+
+    public init(x: Double, y: Double, w: Double, h: Double, stepped: Bool, titleWidth: Double,
+                nodes: [Node] = [], edges: [Edge] = [], groups: [Group] = [], marks: [Mark] = [], steps: [Step]) {
+        self.x = x; self.y = y; self.w = w; self.h = h
+        self.stepped = stepped; self.titleWidth = titleWidth
+        self.nodes = nodes; self.edges = edges; self.groups = groups; self.marks = marks; self.steps = steps
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        x = try c.decode(Double.self, forKey: .x)
+        y = try c.decode(Double.self, forKey: .y)
+        w = try c.decode(Double.self, forKey: .w)
+        h = try c.decode(Double.self, forKey: .h)
+        stepped = try c.decode(Bool.self, forKey: .stepped)
+        titleWidth = try c.decode(Double.self, forKey: .titleWidth)
+        nodes = try c.decode([Node].self, forKey: .nodes)
+        edges = try c.decode([Edge].self, forKey: .edges)
+        groups = try c.decode([Group].self, forKey: .groups)
+        marks = try c.decodeIfPresent([Mark].self, forKey: .marks) ?? []
+        steps = try c.decode([Step].self, forKey: .steps)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(x, forKey: .x)
+        try c.encode(y, forKey: .y)
+        try c.encode(w, forKey: .w)
+        try c.encode(h, forKey: .h)
+        try c.encode(stepped, forKey: .stepped)
+        try c.encode(titleWidth, forKey: .titleWidth)
+        try c.encode(nodes, forKey: .nodes)
+        try c.encode(edges, forKey: .edges)
+        try c.encode(groups, forKey: .groups)
+        if !marks.isEmpty { try c.encode(marks, forKey: .marks) }
+        try c.encode(steps, forKey: .steps)
+    }
 
     /// The step line under the drawing with the space around it, and the caption under that: as many lines
     /// of `captionLine` points as the longest caption needs, next to the step controls, which take `controlsWidth`.
@@ -122,11 +232,12 @@ public struct FlowScene: Codable, Sendable, Equatable {
         return Double(max(1, lines)) * Self.captionLine + 4
     }
 
-    /// Parses and lays out Flow source. Throws `FlotionError.invalid` listing every problem by line.
+    /// Parses and lays out Flow source (ordinary `flow` or any registered form).
+    /// Throws `FlotionError.invalid` listing every problem by line.
     public init(source: String) throws {
-        let (diagram, issues) = FlowParser.parse(source)
-        guard issues.isEmpty else { throw FlotionError.invalid(FlowIssue.report(issues)) }
-        self.init(diagram: diagram)
+        let (scene, _, issues) = FlowForms.parse(source)
+        guard issues.isEmpty, let scene else { throw FlotionError.invalid(FlowIssue.report(issues)) }
+        self = scene
     }
 
     public init(diagram: FlowDiagram, layout: FlowLayout? = nil) {
@@ -150,6 +261,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
         groups = zip(diagram.groups, layout.groups).map { group, box in
             Group(x: box?.x ?? 0, y: box?.y ?? 0, w: box?.w ?? 0, h: box?.h ?? 0, title: group.title)
         }
+        marks = []
         let index = Dictionary(uniqueKeysWithValues: diagram.nodes.enumerated().map { ($1.id, $0) })
         steps = diagram.states().enumerated().map { i, state in
             Step(title: i < diagram.steps.count ? diagram.steps[i].title : "",
@@ -176,7 +288,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
     // MARK: Paths
 
     /// A coordinate to one decimal place, without a trailing `.0`.
-    static func n(_ value: Double) -> String {
+    public static func n(_ value: Double) -> String {
         let r = (value * 10).rounded() / 10
         if r == 0 { return "0" }
         return r == r.rounded() ? String(Int(r)) : String(r)

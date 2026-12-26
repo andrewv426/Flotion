@@ -20,6 +20,9 @@ public enum DiagramTemplate {
           --fl-line: #8C877B; --fl-node-border: #8C877B; --fl-node: #FCFBF8; --fl-group: #F7F5F0; --fl-raised: #FFFFFF;
           --fl-accent-wash: rgba(47,69,197,0.09); --fl-on-accent: #FFFFFF;
           --fl-good: #2C6A48; --fl-warn: #8F5B00; --fl-bad: #A8322D;
+          --fl-n1: rgba(28,27,24,0.22); --fl-n2: rgba(28,27,24,0.12); --fl-n3: rgba(28,27,24,0.05);
+          --fl-area-accent: rgba(47,69,197,0.18); --fl-area-good: rgba(44,106,72,0.18);
+          --fl-area-warn: rgba(143,91,0,0.18); --fl-area-bad: rgba(168,50,45,0.18); --fl-area-muted: rgba(28,27,24,0.07);
           --fl-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
           --fl-serif: ui-serif, "New York", Georgia, serif;
         }
@@ -28,7 +31,10 @@ public enum DiagramTemplate {
                   --fl-border: #312F2A; --fl-rule: #312F2A; --fl-soft: rgba(233,230,223,0.07); --fl-wash: rgba(233,230,223,0.07);
                   --fl-line: #777268; --fl-node-border: #777268; --fl-node: #181715; --fl-group: #1D1C19; --fl-raised: #23211E;
                   --fl-accent-wash: rgba(157,170,255,0.13); --fl-on-accent: #15141F;
-                  --fl-good: #82C29D; --fl-warn: #DDAA4C; --fl-bad: #E88F86; }
+                  --fl-good: #82C29D; --fl-warn: #DDAA4C; --fl-bad: #E88F86;
+                  --fl-n1: rgba(233,230,223,0.28); --fl-n2: rgba(233,230,223,0.16); --fl-n3: rgba(233,230,223,0.07);
+                  --fl-area-accent: rgba(157,170,255,0.25); --fl-area-good: rgba(130,194,157,0.24);
+                  --fl-area-warn: rgba(221,170,76,0.24); --fl-area-bad: rgba(232,143,134,0.24); --fl-area-muted: rgba(233,230,223,0.08); }
         }
         html, body { margin: 0; height: 100%; background: transparent; color: var(--fl-text);
                      font-family: var(--fl-font); font-size: 14px; -webkit-font-smoothing: antialiased; }
@@ -231,6 +237,38 @@ public enum DiagramTemplate {
         .token { fill: var(--fl-accent); stroke: var(--fl-bg); stroke-width: 1.5; }
         .message-trail { fill: none; stroke: var(--fl-accent); stroke-linecap: round; pointer-events: none; }
 
+        .mark { transition: opacity .26s var(--motion-ease); }
+        .mark.dim { opacity: .28; }
+        .mark.off { opacity: 0; }
+        .mark path, .mark text { transition: fill .24s ease, stroke .24s ease; }
+        .mark[data-tone="accent"] { --tone: var(--fl-accent); --area: var(--fl-area-accent); }
+        .mark[data-tone="good"] { --tone: var(--fl-good); --area: var(--fl-area-good); }
+        .mark[data-tone="warn"] { --tone: var(--fl-warn); --area: var(--fl-area-warn); }
+        .mark[data-tone="bad"] { --tone: var(--fl-bad); --area: var(--fl-area-bad); }
+        .mark[data-tone="muted"] { --tone: var(--fl-muted); --area: var(--fl-area-muted); }
+        .mark[data-tone="n1"] { --area: var(--fl-n1); }
+        .mark[data-tone="n2"] { --area: var(--fl-n2); }
+        .mark[data-tone="n3"] { --area: var(--fl-n3); }
+        .m-axis path { fill: none; stroke: var(--fl-line); stroke-width: 1.25; stroke-linecap: round; }
+        .m-grid path { fill: none; stroke: var(--fl-rule); stroke-width: 1; }
+        .m-tick path { fill: none; stroke: var(--fl-line); stroke-width: 1; }
+        .m-tick text { fill: var(--fl-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .m-area path { fill: var(--area, var(--fl-n2)); stroke: var(--fl-bg); stroke-width: 1.1; stroke-linejoin: round; }
+        .m-area.active[data-tone]:not([data-tone="n1"]):not([data-tone="n2"]):not([data-tone="n3"]):not([data-tone="muted"]) path {
+          stroke: var(--fl-bg);
+        }
+        .m-band path { fill: var(--area, var(--fl-n2)); stroke: none; }
+        .m-line path { fill: none; stroke: var(--tone, var(--fl-line)); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+        .m-line.active:not([data-tone]) path { stroke: var(--fl-text); }
+        .m-dot path { fill: var(--tone, var(--fl-text)); stroke: var(--fl-bg); stroke-width: 1.25; }
+        .m-frame path { fill: none; stroke: var(--tone, var(--fl-line)); stroke-width: 1.25; stroke-linejoin: round; }
+        .m-leader path { fill: none; stroke: var(--tone, var(--fl-line)); stroke-width: 1; stroke-linecap: round; stroke-linejoin: round; }
+        .m-title text { fill: var(--tone, var(--fl-muted)); font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; }
+        .m-title.active:not([data-tone]) text { fill: var(--fl-text); }
+        .m-value text { fill: var(--tone, var(--fl-muted)); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .m-note text { fill: var(--tone, var(--fl-muted)); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .m-ghost { pointer-events: none; }
+
         .strip { flex: 1; min-height: 0; display: flex; flex-direction: column; }
         .static .strip { display: none; }
         .stations { flex: none; position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
@@ -268,7 +306,7 @@ public enum DiagramTemplate {
         .controls button[disabled] { opacity: .35; cursor: default; background: none; color: var(--fl-muted); }
         .controls svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
         .controls .play svg { fill: currentColor; stroke: none; }
-        @media (prefers-reduced-motion: reduce) { .fill, .controls button { transition: none; } }
+        @media (prefers-reduced-motion: reduce) { .mark, .mark *, .group, .node, .edge, .elabel, .fill, .controls button { transition: none !important; } }
         """#
 
     /// Draws a persistent scene and animates its changes as the player moves between steps.
@@ -313,7 +351,16 @@ public enum DiagramTemplate {
           if (!S.stepped) fig.classList.add('static');
           const layer = () => stage.appendChild(el('g', {}));
           // A live arrow is drawn again in its own layer, so it paints over resting arrows it crosses.
-          const gGroups = layer(), gEdges = layer(), gLift = layer(), gLabels = layer(), gNodes = layer(), gTokens = layer();
+          const gBack = layer(), gGroups = layer(), gEdges = layer(), gLift = layer(), gLabels = layer(), gNodes = layer(), gFront = layer(), gTokens = layer();
+          const isReduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+
+          const marks = (S.marks || []).map(d => {
+            const host = d.layer === 'front' ? gFront : gBack;
+            const e = host.appendChild(el('g', { class: 'mark m-' + d.role }));
+            const path = e.appendChild(el('path', { d: '' }));
+            const text = e.appendChild(el('text', { x: d.x, y: d.y, dy: '.35em', 'text-anchor': d.anchor || 'start' }));
+            return { e, path, text, x: d.x, y: d.y, d: '', ghost: null, ghostAnim: null, fadeAnim: null };
+          });
 
           const groups = S.groups.map(g => {
             const e = gGroups.appendChild(el('g', { class: 'group' }));
@@ -366,8 +413,135 @@ public enum DiagramTemplate {
           fitTitles();
 
           let index = 0, activeTokens = null, timer = null, captionMotion, transitionDuration = 0;
+          let markTween = null;
           const textMotions = new WeakMap();
           const pulses = new WeakMap();
+
+          const PATH_TOK = /[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g;
+          function parsePath(d) {
+            if (!d) return null;
+            const tokens = d.match(PATH_TOK);
+            if (!tokens) return null;
+            const cmds = [], nums = [], fixed = [], slots = [];
+            let cmd = '', arg = 0;
+            for (const tok of tokens) {
+              if (/[A-Za-z]/.test(tok)) {
+                cmd = tok; arg = 0;
+                cmds.push(cmd);
+                slots.push(tok);
+              } else {
+                const v = Number(tok);
+                if (!Number.isFinite(v)) return null;
+                const isArcFlag = (cmd === 'A' || cmd === 'a') && (arg === 2 || arg === 3 || arg === 4);
+                if (isArcFlag) {
+                  cmds.push('F');
+                  fixed.push(v);
+                  slots.push(tok);
+                } else {
+                  cmds.push('#');
+                  slots.push(nums.length);
+                  nums.push(v);
+                }
+                arg = (cmd === 'A' || cmd === 'a') ? (arg + 1) % 7 : arg + 1;
+              }
+            }
+            return { key: cmds.join(''), nums, fixed, slots };
+          }
+          function buildPath(spec, nums) {
+            let out = '';
+            for (let i = 0; i < spec.slots.length; i++) {
+              const s = spec.slots[i];
+              if (typeof s === 'number') {
+                const r = Math.round(nums[s] * 100) / 100;
+                out += (i > 0 ? ' ' : '') + (r === 0 ? '0' : r);
+              } else {
+                out += (i > 0 && !/[A-Za-z]/.test(s) ? ' ' : '') + s;
+              }
+            }
+            return out;
+          }
+          function stopMarkGhost(m) {
+            m.fadeAnim?.cancel(); m.fadeAnim = null;
+            m.ghostAnim?.cancel(); m.ghostAnim = null;
+            m.ghost?.remove(); m.ghost = null;
+            m.path.style.opacity = '';
+          }
+          function updateMarks(states, animate, direction) {
+            markTween = null;
+            const morphs = [];
+            const canAnim = animate && !isReduced() && !stage.classList.contains('no-anim');
+            states.forEach((s, k) => {
+              const m = marks[k];
+              if (!m) return;
+              stopMarkGhost(m);
+              m.e.classList.toggle('off', !s.on);
+              m.e.classList.toggle('dim', s.dim);
+              m.e.classList.toggle('active', s.active);
+              if (s.tone) m.e.dataset.tone = s.tone; else delete m.e.dataset.tone;
+              updateText(m.text, s.text, canAnim, direction * 4);
+              const targetX = s.x ?? m.x, targetY = s.y ?? m.y;
+              const targetD = s.d || '';
+              if (!canAnim) {
+                m.d = targetD; m.x = targetX; m.y = targetY;
+                m.path.setAttribute('d', targetD);
+                m.text.setAttribute('x', targetX);
+                m.text.setAttribute('y', targetY);
+                return;
+              }
+              const posMoved = targetX !== m.x || targetY !== m.y;
+              let pathJob = null;
+              if (targetD !== m.d) {
+                const fromP = parsePath(m.d), toP = parsePath(targetD);
+                if (fromP && toP && fromP.key === toP.key && fromP.fixed.every((v, j) => v === toP.fixed[j]) && fromP.nums.length === toP.nums.length) {
+                  pathJob = { fromP, toP };
+                } else {
+                  if (m.d) {
+                    const ghost = m.ghost = el('path', { class: 'm-ghost', d: m.d });
+                    m.path.before(ghost);
+                    m.ghostAnim = ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: M.text, easing: M.ease, fill: 'forwards' });
+                    m.ghostAnim.onfinish = () => { ghost.remove(); if (m.ghost === ghost) { m.ghost = null; m.ghostAnim = null; } };
+                  }
+                  m.d = targetD;
+                  m.path.setAttribute('d', targetD);
+                  if (targetD) {
+                    m.fadeAnim = m.path.animate([{ opacity: 0 }, { opacity: 1 }], { duration: M.text, easing: M.ease });
+                  }
+                }
+              }
+              if (pathJob || posMoved) {
+                morphs.push({ m, pathJob, fromX: m.x, fromY: m.y, toX: targetX, toY: targetY, targetD });
+              }
+            });
+            if (morphs.length) {
+              const job = {};
+              markTween = job;
+              const startAt = performance.now(), ease = bezier(.2, .7, .2, 1);
+              const tick = now => {
+                if (markTween !== job) return;
+                const raw = Math.min(1, Math.max(0, (now - startAt) / M.text));
+                const u = ease(raw);
+                for (const item of morphs) {
+                  if (item.pathJob) {
+                    const { fromP, toP } = item.pathJob;
+                    const vals = fromP.nums.map((a, j) => a + (toP.nums[j] - a) * u);
+                    const d = raw >= 1 ? item.targetD : buildPath(toP, vals);
+                    item.m.d = d;
+                    item.m.path.setAttribute('d', d);
+                  }
+                  if (item.fromX !== item.toX || item.fromY !== item.toY) {
+                    const x = item.fromX + (item.toX - item.fromX) * u;
+                    const y = item.fromY + (item.toY - item.fromY) * u;
+                    item.m.x = x; item.m.y = y;
+                    item.m.text.setAttribute('x', x);
+                    item.m.text.setAttribute('y', y);
+                  }
+                }
+                if (raw < 1) requestAnimationFrame(tick);
+                else markTween = null;
+              };
+              requestAnimationFrame(tick);
+            }
+          }
 
           function updateText(e, text, animate, offset) {
             if (e.textContent === text) return;
@@ -453,10 +627,12 @@ public enum DiagramTemplate {
             const step = S.steps[index];
             transitionDuration = animate ? M.text : 0;
             updateCaption(step, animate, direction);
-            // Without step text, VoiceOver reads the nodes on show.
+            // Without step text, VoiceOver reads the nodes (or marks) on show.
             const shown = step.nodes.filter(s => s.on && s.label).map(s => s.label);
+            const shownMarks = shown.length ? [] : (step.marks || []).filter(s => s.on && s.text).map(s => s.text);
+            const spoken = shown.length ? shown : shownMarks;
             stage.setAttribute('aria-label', [step.title, step.caption].filter(Boolean).join('. ') ||
-                               (shown.length ? 'Figure: ' + shown.join(', ') : 'Figure'));
+                               (spoken.length ? 'Figure: ' + spoken.join(', ') : 'Figure'));
             if (activeTokens) {
               // Invalidating the group also cancels pending arrivals, so a rapid seek cannot
               // apply an old step's labels or status to the new picture.
@@ -499,6 +675,7 @@ public enum DiagramTemplate {
               setLive(e, s.live && !carriers.has(k));
               updateText(e.label, s.label, animate, direction * 4);
             });
+            if (marks.length) updateMarks(step.marks || [], animate, direction);
             dots.forEach((dot, k) => {
               dot.classList.toggle('past', k < index);
               dot.classList.toggle('now', k === index);

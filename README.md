@@ -79,7 +79,7 @@ step "Respond": The API returns the feed to the browser.
 - `group` draws a thin border around related nodes. `step "Title": caption` adds a station to the figure's step line and starts that step’s list of changes. Keep step titles to one to three words and write each caption as one or two full sentences.
 - `send` always uses `->` to animate a message along any declared edge in either direction (temporarily pointing the arrowhead that way), and `focus` dims the surrounding nodes for that step. Multiple `send` lines in one step travel concurrently (at most one per edge); put sequential hops in separate steps. `show` and `hide` take `a -> b` (an edge pointing that way, else a symmetric one, else one pointing back) or `a -> b {type: ...}` for one specific edge. Changes made with `tag`, `mark`, `set`, `hide`, and `show` carry forward.
 
-To try an example, open the assistant with ⌘J and ask it to insert a diagram in the current page using the pasted Flow source. From an MCP client, call `create_diagram` with `page_id`, `title`, and the Flow text as `source`.
+To try an example, open the assistant with ⌘J and ask it to insert a diagram in the current page using the pasted Flow source. From an MCP client, call `create_diagram` with `page_id`, `title`, and the Flow text as `source`. See [docs/flow.md](docs/flow.md) for the full language reference and available forms such as `plot pie`.
 
 ## Requirements
 
