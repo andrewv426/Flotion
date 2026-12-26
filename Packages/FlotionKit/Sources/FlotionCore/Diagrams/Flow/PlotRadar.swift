@@ -41,7 +41,7 @@ private enum PlotRadar {
     static let maxAxes = 10
     static let maxSeries = 4
     static let maxRings = 6
-    static let radius = 84.0
+    static let radius = 92.0
     static let labelGap = 14.0
     static let margin = 16.0
     static let neutralShades = ["n1", "n2", "n3"]
@@ -160,17 +160,18 @@ private enum PlotRadar {
             staticStates.append(.init(on: true, d: "M0,0L\(FlowScene.n(outer.x)),\(FlowScene.n(outer.y))", active: false))
         }
 
-        // Ring scale numbers slightly right of top spoke.
-        for rv in rings {
-            let p = point(axis: 0, value: rv)
-            let label = FlowSyntax.formatNumber(rv)
-            let lx = p.x + 5, ly = p.y
-            marks.append(.init(role: .tick, layer: .front, x: lx, y: ly, anchor: "start"))
-            staticStates.append(.init(on: true, text: label, x: lx, y: ly, active: false))
-            maxX = max(maxX, lx + FlowText.width(label, size: 12, medium: false))
+        // Ring scale numbers will be placed AFTER series shapes so they draw cleanly in front.
+        // Choose the bisector angle between spokes with the fewest crossings across all steps.
+        let ringCos = cos(.pi / Double(count))
+        func ringPoint(bisector k: Int, value: Double) -> (x: Double, y: Double) {
+            let frac = (value - low) / (high - low)
+            let r = max(0, frac) * radius * ringCos
+            let angle = 2 * .pi * (Double(k) + 0.5) / Double(count)
+            return (r * sin(angle), -r * cos(angle))
         }
 
-        // Axis names outside the outer ring.
+        // Precompute axis label rects so ring label placement avoids them.
+        var axisLabelRects: [PlotAxes.Rect] = []
         for (i, name) in axes.enumerated() {
             let angle = 2 * .pi * Double(i) / Double(count)
             let sx = sin(angle), cy = -cos(angle)
@@ -187,32 +188,158 @@ private enum PlotRadar {
             let w = FlowText.width(name, size: 12, medium: false)
             let left = anchor == "start" ? lx : (anchor == "end" ? lx - w : lx - w / 2)
             let right = anchor == "end" ? lx : (anchor == "start" ? lx + w : lx + w / 2)
+            axisLabelRects.append(.init(x: left, y: ly - 7, w: w, h: 14))
             minX = min(minX, left)
             maxX = max(maxX, right)
             minY = min(minY, ly - 9)
             maxY = max(maxY, ly + 9)
         }
 
+        // Precompute all series segments and dot circles across every step to pick the cleanest bisector.
+        var allSeriesSegs: [(Double, Double, Double, Double)] = []
+        var allSeriesDots: [(Double, Double)] = []
+        for state in states {
+            for item in state.items where item.visible && item.numbers.count == count {
+                let pts = (0..<count).map { point(axis: $0, value: item.numbers[$0]) }
+                allSeriesDots.append(contentsOf: pts)
+                for i in 0..<count {
+                    let a = pts[i], b = pts[(i + 1) % count]
+                    allSeriesSegs.append((a.x, a.y, b.x, b.y))
+                }
+            }
+        }
+        // Thin ring labels if adjacent rings sit closer than 13 pt along the bisector (e.g. 3-axis radar),
+        // always keeping the outer ring labeled. All grid polygon rings still draw.
+        let ringStepPx = rings.count >= 2
+            ? ((rings[1] - rings[0]) / (high - low)) * radius * ringCos
+            : radius * ringCos
+        let strideStep = ringStepPx < 12.5 ? max(2, Int(ceil(12.5 / max(1.0, ringStepPx)))) : 1
+        var labeledRings: [Double] = []
+        for idx in stride(from: rings.count - 1, through: 0, by: -strideStep) {
+            labeledRings.insert(rings[idx], at: 0)
+        }
+
+        // For each labeled ring, pick a position along a polygon edge (never at a spoke where a dot can be)
+        // that avoids series strokes, dots, axis labels, and earlier ring numbers.
+        func edgePoint(side k: Int, t: Double, value: Double) -> (x: Double, y: Double) {
+            let a = point(axis: k, value: value)
+            let b = point(axis: (k + 1) % count, value: value)
+            return (a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+        }
+        func ringSpotPenalty(_ p: (x: Double, y: Double), label: String, placed: [PlotAxes.Rect]) -> Double {
+            let lw = FlowText.width(label, size: 12, medium: false)
+            let r = PlotAxes.Rect(x: p.x - lw / 2, y: p.y - 6, w: lw, h: 12)
+            var pen = 0.0
+            for pr in placed where pr.intersects(r, pad: 1.5) { pen += 800 }
+            for s in allSeriesSegs {
+                if PlotAxes.segmentIntersectsRect(x0: s.0, y0: s.1, x1: s.2, y1: s.3, rect: r, pad: 0.5) {
+                    pen += 120
+                }
+            }
+            for d in allSeriesDots {
+                let cx = max(r.left, min(r.right, d.0))
+                let cy = max(r.top, min(r.bottom, d.1))
+                if ((d.0 - cx) * (d.0 - cx) + (d.1 - cy) * (d.1 - cy)).squareRoot() < 3.5 {
+                    pen += 500
+                }
+            }
+            for ar in axisLabelRects where ar.intersects(r, pad: 2) {
+                pen += 500
+            }
+            return pen
+        }
+
+        var bestBisector = 0
+        var bestBisectorScore = Double.greatestFiniteMagnitude
+        for k in 0..<count {
+            var score = Double(k) * 0.01 // gentle preference for upper-right bisector on ties
+            var simPlaced: [PlotAxes.Rect] = []
+            for rv in labeledRings {
+                let p = ringPoint(bisector: k, value: rv)
+                let label = FlowSyntax.formatNumber(rv)
+                score += ringSpotPenalty(p, label: label, placed: simPlaced)
+                let lw = FlowText.width(label, size: 12, medium: false)
+                simPlaced.append(.init(x: p.x - lw / 2, y: p.y - 6, w: lw, h: 12))
+            }
+            if score < bestBisectorScore {
+                bestBisectorScore = score
+                bestBisector = k
+            }
+        }
+
         // Series slots: fill (.band, .back), outline (.line, .front), vertices (.dot, .front),
+        // ring numbers (.tick, .front — drawn AFTER shapes so they stay readable in front),
         // direct label stack (.title, .front), tag (.note, .front), tiny swatch (.line, .front).
         for _ in 0..<nSeries { marks.append(.init(role: .band, layer: .back)) }
         for _ in 0..<nSeries { marks.append(.init(role: .line, layer: .front)) }
         for _ in 0..<nSeries { marks.append(.init(role: .dot, layer: .front)) }
 
-        let keyX = maxX + 20
-        var keyY = minY + 8
-        for s in 0..<nSeries {
-            marks.append(.init(role: .line, layer: .front))
-            marks.append(.init(role: .title, layer: .front, x: keyX + 16, y: keyY, anchor: "start"))
-            marks.append(.init(role: .note, layer: .front, x: keyX + 16, y: keyY + 14, anchor: "start"))
-            let item = doc.items[s]
-            let hasTag = item.tags.contains { !$0.isEmpty }
-            let widest = max(item.labels.map { FlowText.width($0, size: 14, medium: true) }.max() ?? 0,
-                             item.tags.map { FlowText.width($0, size: 12, medium: false) }.max() ?? 0)
-            maxX = max(maxX, keyX + 16 + widest)
-            keyY += hasTag ? 34 : 22
+        var ringStates: [FlowScene.MarkState] = []
+        var placedRingRects: [PlotAxes.Rect] = []
+        for rv in labeledRings {
+            let label = FlowSyntax.formatNumber(rv)
+            let lw = FlowText.width(label, size: 12, medium: false)
+            var bestP = ringPoint(bisector: bestBisector, value: rv)
+            var bestPen = ringSpotPenalty(bestP, label: label, placed: placedRingRects)
+            if bestPen > 0 {
+                // Slide along the polygon edge (keeping away from spoke vertices) or try another side.
+                let sides = [bestBisector] + (0..<count).filter { $0 != bestBisector }
+                outer: for side in sides {
+                    for t in [0.5, 0.35, 0.65, 0.25, 0.75] {
+                        let cand = edgePoint(side: side, t: t, value: rv)
+                        let pen = ringSpotPenalty(cand, label: label, placed: placedRingRects) + (side == bestBisector ? 0 : 12.0) + abs(t - 0.5) * 8.0
+                        if pen < bestPen {
+                            bestPen = pen
+                            bestP = cand
+                            if pen == 0 { break outer }
+                        }
+                    }
+                }
+            }
+            placedRingRects.append(.init(x: bestP.x - lw / 2, y: bestP.y - 6, w: lw, h: 12))
+            marks.append(.init(role: .tick, layer: .front, x: bestP.x, y: bestP.y, anchor: "middle"))
+            ringStates.append(.init(on: true, text: label, x: bestP.x, y: bestP.y, active: false))
+            minX = min(minX, bestP.x - lw / 2)
+            maxX = max(maxX, bestP.x + lw / 2)
+            minY = min(minY, bestP.y - 7)
+            maxY = max(maxY, bestP.y + 7)
         }
-        maxY = max(maxY, keyY)
+
+        let singleSeries = (nSeries == 1)
+        let singleItem = singleSeries ? doc.items[0] : nil
+        let singleLabelW = singleItem.map { $0.labels.map { FlowText.width($0, size: 14, medium: true) }.max() ?? 0 } ?? 0
+        let singleHasTag = singleItem?.tags.contains { !$0.isEmpty } ?? false
+        let singleTagW = singleItem.map { $0.tags.map { FlowText.width($0, size: 12, medium: false) }.max() ?? 0 } ?? 0
+
+        let keyX: Double
+        let keyStartY: Double
+        if singleSeries {
+            // Keep a single series name centered right above the chart instead of far to the right.
+            keyX = -(16 + singleLabelW) / 2
+            keyStartY = minY - (singleHasTag ? 30 : 18)
+            minX = min(minX, keyX, -singleTagW / 2)
+            maxX = max(maxX, keyX + 16 + singleLabelW, singleTagW / 2)
+            minY = min(minY, keyStartY - 8)
+            marks.append(.init(role: .line, layer: .front))
+            marks.append(.init(role: .title, layer: .front, x: keyX + 16, y: keyStartY, anchor: "start"))
+            marks.append(.init(role: .note, layer: .front, x: 0, y: keyStartY + 14, anchor: "middle"))
+        } else {
+            keyX = maxX + 18
+            keyStartY = minY + 8
+            var keyY = keyStartY
+            for s in 0..<nSeries {
+                marks.append(.init(role: .line, layer: .front))
+                marks.append(.init(role: .title, layer: .front, x: keyX + 16, y: keyY, anchor: "start"))
+                marks.append(.init(role: .note, layer: .front, x: keyX + 16, y: keyY + 14, anchor: "start"))
+                let item = doc.items[s]
+                let hasTag = item.tags.contains { !$0.isEmpty }
+                let widest = max(item.labels.map { FlowText.width($0, size: 14, medium: true) }.max() ?? 0,
+                                 item.tags.map { FlowText.width($0, size: 12, medium: false) }.max() ?? 0)
+                maxX = max(maxX, keyX + 16 + widest)
+                keyY += hasTag ? 34 : 22
+            }
+            maxY = max(maxY, keyY)
+        }
 
         var stepMarks: [[FlowScene.MarkState]] = []
         for state in states {
@@ -220,7 +347,7 @@ private enum PlotRadar {
             var strokes = Array(repeating: FlowScene.MarkState(on: false), count: nSeries)
             var dots = Array(repeating: FlowScene.MarkState(on: false), count: nSeries)
             var keys: [FlowScene.MarkState] = []
-            var cursorY = minY + 8
+            var cursorY = keyStartY
 
             for s in 0..<nSeries {
                 let item = state.items[s]
@@ -240,12 +367,13 @@ private enum PlotRadar {
                 let sw = "M\(FlowScene.n(keyX)),\(FlowScene.n(cursorY))L\(FlowScene.n(keyX + 10)),\(FlowScene.n(cursorY))"
                 keys.append(.init(on: item.visible, dim: item.dim, d: sw, tone: lineTone, active: item.active && (s == 0 || lineTone != nil)))
                 keys.append(.init(on: item.visible, dim: item.dim, text: item.label, x: keyX + 16, y: cursorY, tone: lineTone, active: item.active))
-                keys.append(.init(on: item.visible && !item.tag.isEmpty, dim: item.dim, text: item.tag, x: keyX + 16, y: cursorY + 14, tone: lineTone, active: item.active))
+                let tagX = singleSeries ? 0 : keyX + 16
+                keys.append(.init(on: item.visible && !item.tag.isEmpty, dim: item.dim, text: item.tag, x: tagX, y: cursorY + 14, tone: lineTone, active: item.active))
                 let hasTag = doc.items[s].tags.contains { !$0.isEmpty }
                 cursorY += hasTag ? 34 : 22
             }
 
-            stepMarks.append(staticStates + fills + strokes + dots + keys)
+            stepMarks.append(staticStates + fills + strokes + dots + ringStates + keys)
         }
 
         let bx = (minX - margin).rounded(.down)

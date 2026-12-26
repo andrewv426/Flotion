@@ -137,18 +137,54 @@ private enum PlotBars {
         }
         let scale = PlotAxes.scale(min: allValues.min() ?? 0, max: allValues.max() ?? 1, fixed: false, includeZero: true)
 
-        // Choose horizontal layout automatically if any category label is too wide for its upright slot.
+        // Choose horizontal layout automatically if category labels or value labels won't fit upright.
         let maxCatW = categoryNames.map { FlowText.width($0, size: 12, medium: false) }.max() ?? 0
-        let estPlotW = max(240.0, min(420.0, Double(nGroups) * (grouped ? max(64.0, Double(nSeries) * 32.0 + 20.0) : 52.0)))
-        let slotW = estPlotW / Double(max(1, nGroups))
-        let horizontal = maxCatW > slotW - 10
+        var maxValW = Array(repeating: Array(repeating: 0.0, count: nSeries), count: nGroups)
+        for state in states {
+            for g in 0..<nGroups {
+                for s in 0..<nSeries {
+                    let item = grouped ? state.items[s] : state.items[g]
+                    guard item.visible else { continue }
+                    let val = grouped ? (g < item.numbers.count ? item.numbers[g] : 0) : (item.numbers.first ?? 0)
+                    let vw = FlowText.width(FlowSyntax.formatNumber(val) + unitSuffix, size: 12, medium: false)
+                    if vw > maxValW[g][s] { maxValW[g][s] = vw }
+                }
+            }
+        }
+        let minLabelGap = 6.0
+        var neededBarPitch = grouped ? 28.0 : 38.0
+        var neededGroupGap = grouped ? 16.0 : 12.0
+        for g in 0..<nGroups {
+            if grouped {
+                for s in 0..<(nSeries - 1) {
+                    let pitch = (maxValW[g][s] + maxValW[g][s + 1]) / 2 + minLabelGap
+                    if pitch > neededBarPitch { neededBarPitch = pitch }
+                }
+            }
+            if g + 1 < nGroups {
+                let leftW = grouped ? maxValW[g][nSeries - 1] : maxValW[g][0]
+                let rightW = maxValW[g + 1][0]
+                let edgeGap = (leftW + rightW) / 2 + minLabelGap
+                if edgeGap > neededGroupGap { neededGroupGap = edgeGap }
+            }
+        }
+        let barGap = grouped ? 4.0 : 0.0
+        let barW = grouped ? max(24.0, neededBarPitch - barGap) : max(26.0, min(48.0, neededBarPitch - 8.0))
+        let groupInnerW = grouped ? (barW * Double(nSeries) + barGap * Double(max(0, nSeries - 1))) : barW
+        let minGroupSlotForValues = grouped
+            ? max(groupInnerW + 14.0, (barW * Double(nSeries - 1) + barGap * Double(max(0, nSeries - 1))) + neededGroupGap)
+            : max(barW + 12.0, neededGroupGap)
+        let minGroupSlot = max(minGroupSlotForValues, maxCatW + 14.0)
+        let estPlotW = max(240.0, Double(nGroups) * minGroupSlot)
+        let horizontal = maxCatW > (minGroupSlot - 10.0) || estPlotW > 560.0
 
         if horizontal {
             return layoutHorizontal(doc: doc, states: states, axes: axes, categories: categoryNames,
                                     scale: scale, unitSuffix: unitSuffix, grouped: grouped)
         } else {
             return layoutVertical(doc: doc, states: states, axes: axes, categories: categoryNames,
-                                  scale: scale, unitSuffix: unitSuffix, grouped: grouped, plotW: estPlotW)
+                                  scale: scale, unitSuffix: unitSuffix, grouped: grouped,
+                                  plotW: estPlotW, barW: barW, barGap: barGap)
         }
     }
 
@@ -160,7 +196,9 @@ private enum PlotBars {
         scale: PlotAxes.Scale,
         unitSuffix: String,
         grouped: Bool,
-        plotW: Double
+        plotW: Double,
+        barW: Double,
+        barGap: Double
     ) -> FlowScene {
         let nGroups = categories.count
         let nSeries = grouped ? doc.items.count : 1
@@ -177,9 +215,6 @@ private enum PlotBars {
         }
         let zeroY = mapY(0)
         let groupSlot = plotRect.w / Double(max(1, nGroups))
-        let innerW = groupSlot * (grouped ? 0.78 : 0.62)
-        let barGap = grouped ? 3.0 : 0.0
-        let barW = max(8.0, (innerW - barGap * Double(max(0, nSeries - 1))) / Double(max(1, nSeries)))
 
         var marks: [FlowScene.Mark] = []
         var staticStates: [FlowScene.MarkState] = []
@@ -243,7 +278,7 @@ private enum PlotBars {
         let barStart = marks.count
         for _ in 0..<barCount { marks.append(.init(role: .area, layer: .back)) }
         let valStart = marks.count
-        for _ in 0..<barCount { marks.append(.init(role: .value, layer: .front, anchor: "middle")) }
+        for _ in 0..<barCount { marks.append(.init(role: .value, layer: .front, anchor: "middle", halo: true)) }
         let catStart = marks.count
         for _ in 0..<nGroups { marks.append(.init(role: .title, layer: .front, anchor: "middle")) }
         let tagStart = marks.count
@@ -300,7 +335,7 @@ private enum PlotBars {
                         barStates[slot] = .init(on: item.visible, dim: item.dim, d: PlotAxes.rectPath(x: x, y: top, w: barW, h: h), tone: shade, active: item.active)
                         if item.visible {
                             let vText = FlowSyntax.formatNumber(val) + unitSuffix
-                            let vy = val >= 0 ? top - 8 : (top + h) + 12
+                            let vy = val >= 0 ? top - 10 : (top + h) + 13
                             valStates[slot] = .init(on: true, dim: item.dim, text: vText, x: x + barW / 2, y: vy, tone: item.tone?.rawValue, active: item.active)
                             minY = min(minY, vy - 8)
                             maxY = max(maxY, vy + 8)
@@ -328,7 +363,7 @@ private enum PlotBars {
 
                     if item.visible {
                         let vText = FlowSyntax.formatNumber(val) + unitSuffix
-                        let vy = val >= 0 ? top - 8 : (top + h) + 12
+                        let vy = val >= 0 ? top - 10 : (top + h) + 13
                         valStates[g] = .init(on: true, dim: item.dim, text: vText, x: catX, y: vy, tone: item.tone?.rawValue, active: item.active)
                         minY = min(minY, vy - 8)
                         maxY = max(maxY, vy + 8)
@@ -448,7 +483,7 @@ private enum PlotBars {
 
         let barCount = nGroups * nSeries
         for _ in 0..<barCount { marks.append(.init(role: .area, layer: .back)) }
-        for _ in 0..<barCount { marks.append(.init(role: .value, layer: .front, anchor: "start")) }
+        for _ in 0..<barCount { marks.append(.init(role: .value, layer: .front, anchor: "start", halo: true)) }
         for _ in 0..<nGroups { marks.append(.init(role: .title, layer: .front, anchor: "end")) }
         for _ in 0..<doc.items.count { marks.append(.init(role: .note, layer: .front, anchor: "end")) }
 

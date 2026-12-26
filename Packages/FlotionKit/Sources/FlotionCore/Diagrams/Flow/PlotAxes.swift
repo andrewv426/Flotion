@@ -360,6 +360,71 @@ enum PlotAxes {
         x >= rect.left - 1e-6 && x <= rect.right + 1e-6 && y >= rect.top - 1e-6 && y <= rect.bottom + 1e-6
     }
 
+    static func segmentIntersectsRect(
+        x0: Double, y0: Double, x1: Double, y1: Double,
+        rect: Rect, pad: Double = 0
+    ) -> Bool {
+        let left = rect.x - pad, right = rect.x + rect.w + pad
+        let top = rect.y - pad, bottom = rect.y + rect.h + pad
+        if max(x0, x1) < left || min(x0, x1) > right || max(y0, y1) < top || min(y0, y1) > bottom {
+            return false
+        }
+        return clipSegment(x0: x0, y0: y0, x1: x1, y1: y1, to: Rect(x: left, y: top, w: right - left, h: bottom - top)) != nil
+    }
+
+    static func segmentDistanceToPoint(
+        x0: Double, y0: Double, x1: Double, y1: Double,
+        px: Double, py: Double
+    ) -> Double {
+        let dx = x1 - x0, dy = y1 - y0
+        let lenSq = dx * dx + dy * dy
+        if lenSq <= 1e-12 {
+            return ((px - x0) * (px - x0) + (py - y0) * (py - y0)).squareRoot()
+        }
+        let t = max(0, min(1, ((px - x0) * dx + (py - y0) * dy) / lenSq))
+        let cx = x0 + t * dx, cy = y0 + t * dy
+        return ((px - cx) * (px - cx) + (py - cy) * (py - cy)).squareRoot()
+    }
+
+    static func segmentIntersectsSegment(
+        ax: Double, ay: Double, bx: Double, by: Double,
+        cx: Double, cy: Double, dx: Double, dy: Double,
+        clearance: Double = 0
+    ) -> Bool {
+        if max(ax, bx) < min(cx, dx) - clearance || max(cx, dx) < min(ax, bx) - clearance
+            || max(ay, by) < min(cy, dy) - clearance || max(cy, dy) < min(ay, by) - clearance {
+            return false
+        }
+        func cross(_ ox: Double, _ oy: Double, _ px: Double, _ py: Double, _ qx: Double, _ qy: Double) -> Double {
+            (px - ox) * (qy - oy) - (py - oy) * (qx - ox)
+        }
+        func onSegment(_ ox: Double, _ oy: Double, _ px: Double, _ py: Double, _ qx: Double, _ qy: Double) -> Bool {
+            qx >= min(ox, px) - 1e-9 && qx <= max(ox, px) + 1e-9
+                && qy >= min(oy, py) - 1e-9 && qy <= max(oy, py) + 1e-9
+        }
+        let d1 = cross(ax, ay, bx, by, cx, cy)
+        let d2 = cross(ax, ay, bx, by, dx, dy)
+        let d3 = cross(cx, cy, dx, dy, ax, ay)
+        let d4 = cross(cx, cy, dx, dy, bx, by)
+        if ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0)) {
+            return true
+        }
+        if abs(d1) < 1e-9 && onSegment(ax, ay, bx, by, cx, cy) { return true }
+        if abs(d2) < 1e-9 && onSegment(ax, ay, bx, by, dx, dy) { return true }
+        if abs(d3) < 1e-9 && onSegment(cx, cy, dx, dy, ax, ay) { return true }
+        if abs(d4) < 1e-9 && onSegment(cx, cy, dx, dy, bx, by) { return true }
+        if clearance > 0 {
+            let minD = min(
+                segmentDistanceToPoint(x0: ax, y0: ay, x1: bx, y1: by, px: cx, py: cy),
+                segmentDistanceToPoint(x0: ax, y0: ay, x1: bx, y1: by, px: dx, py: dy),
+                segmentDistanceToPoint(x0: cx, y0: cy, x1: dx, y1: dy, px: ax, py: ay),
+                segmentDistanceToPoint(x0: cx, y0: cy, x1: dx, y1: dy, px: bx, py: by)
+            )
+            return minD < clearance
+        }
+        return false
+    }
+
     /// Resolves vertical label collisions for a set of preferred positions (`idealY`), keeping centers within `[minY, maxY]`.
     static func spreadVertical(_ items: inout [(index: Int, idealY: Double, height: Double, y: Double)],
                                minY: Double, maxY: Double, gap: Double = 3) {

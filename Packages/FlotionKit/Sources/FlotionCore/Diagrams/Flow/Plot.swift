@@ -108,6 +108,23 @@ private enum Plot2D {
         var payloads: [Payload]
     }
 
+    struct AreaCandidate {
+        let seriesIdx: Int
+        let text: String
+        let tag: String
+        let dim: Bool
+        let tone: String?
+        let active: Bool
+        let height: Double
+        let width: Double
+        let upperPts: [(x: Double, y: Double)]
+        let lowerPts: [(x: Double, y: Double)]
+        let clampedLo: Double
+        let clampedHi: Double
+        let anchorX: Double
+        let anchorY: Double
+    }
+
     static func build(_ body: FlowBody) -> (scene: FlowScene?, issues: [FlowIssue]) {
         var model = parse(body)
         guard model.doc.issues.isEmpty else { return (nil, model.doc.issues) }
@@ -626,6 +643,7 @@ private enum Plot2D {
         // Allocate dynamic mark slots for every series.
         let primaryStart = marks.count
         var areaSlot: [Int: Int] = [:]
+        var areaLeaderSlot: [Int: Int] = [:]
         var primarySlot: [Int: Int] = [:]
         var stairClosedSlot: [Int: Int] = [:]
         var stairOpenSlot: [Int: Int] = [:]
@@ -637,16 +655,23 @@ private enum Plot2D {
             areaSlot[i] = marks.count
             marks.append(.init(role: .band, layer: .back))
         }
+        // Closed stair dots sit behind the line so each horizontal segment visibly joins its dot.
+        for (i, item) in doc.items.enumerated() where model.kinds[item.id] == .stairs {
+            stairClosedSlot[i] = marks.count
+            marks.append(.init(role: .dot, layer: .front))
+        }
         for (i, item) in doc.items.enumerated() where model.kinds[item.id] != .area {
             let kind = model.kinds[item.id]!
             primarySlot[i] = marks.count
             marks.append(.init(role: kind == .points ? .dot : .line, layer: .front))
         }
         for (i, item) in doc.items.enumerated() where model.kinds[item.id] == .stairs {
-            stairClosedSlot[i] = marks.count
-            marks.append(.init(role: .dot, layer: .front))
             stairOpenSlot[i] = marks.count
             marks.append(.init(role: .frame, layer: .front))
+        }
+        for (i, item) in doc.items.enumerated() where model.kinds[item.id] == .area {
+            areaLeaderSlot[i] = marks.count
+            marks.append(.init(role: .leader, layer: .front))
         }
         for (i, _) in doc.items.enumerated() {
             labelSlot[i] = marks.count
@@ -657,6 +682,14 @@ private enum Plot2D {
             marks.append(.init(role: .note, layer: .front, anchor: "start"))
         }
         let dynamicCount = marks.count - primaryStart
+
+        // Record horizontal gridline segments once for obstacle-aware area label placement.
+        var gridSegs: [(x0: Double, y0: Double, x1: Double, y1: Double)] = []
+        for tv in yScale.ticks {
+            let py = mapY(tv)
+            guard py >= plotRect.top - 0.5 && py <= plotRect.bottom + 0.5, abs(py - plotRect.bottom) >= 0.5 else { continue }
+            gridSegs.append((plotRect.left, py, plotRect.right, py))
+        }
 
         // Pick a primary untoned series index for crisp ink contrast.
         let firstStrokeIdx = doc.items.firstIndex {
@@ -684,12 +717,14 @@ private enum Plot2D {
                 let active: Bool
                 let height: Double
                 let width: Double
-                let preferredCenter: Bool
             }
 
             var rightLabels: [CandidateLabel] = []
-            var inlineLabels: [CandidateLabel] = []
+            var ruleLabels: [CandidateLabel] = []
+            var areaLabels: [AreaCandidate] = []
             var placedRects = reservedRects
+            var obstacleSegs: [(x0: Double, y0: Double, x1: Double, y1: Double)] = []
+            var obstacleDots: [(x: Double, y: Double, r: Double)] = []
 
             let stateByID = Dictionary(uniqueKeysWithValues: zip(doc.items.map(\.id), itemStates))
 
@@ -720,8 +755,7 @@ private enum Plot2D {
                 for poly in runs {
                     d += PlotAxes.polygonPath(poly)
                 }
-                // Place label at the tallest vertical gap between upper and lower edges so it clears both curves.
-                var centroidX = 0.0, centroidY = 0.0, bestGap = -1.0
+                var anchorX = mapX((clampedLo + clampedHi) / 2), anchorY = plotRect.top + plotRect.h / 2, bestGap = -1.0
                 for k in upperPts.indices where k < lowerPts.count {
                     let u = upperPts[k], l = lowerPts[k]
                     guard u.y.isFinite && l.y.isFinite else { continue }
@@ -730,8 +764,8 @@ private enum Plot2D {
                     let gap = abs(pyL - pyU)
                     if gap > bestGap {
                         bestGap = gap
-                        centroidX = mapX(u.x)
-                        centroidY = (pyU + pyL) / 2
+                        anchorX = mapX(u.x)
+                        anchorY = (pyU + pyL) / 2
                     }
                 }
                 guard !d.isEmpty, let slot = areaSlot[i] else { continue }
@@ -740,11 +774,13 @@ private enum Plot2D {
                 let labelW = FlowText.width(rs.label, size: 14, medium: true)
                 let tagW = rs.tag.isEmpty ? 0 : FlowText.width(rs.tag, size: 12, medium: false)
                 let h = rs.tag.isEmpty ? 16.0 : 30.0
-                inlineLabels.append(CandidateLabel(
+                areaLabels.append(AreaCandidate(
                     seriesIdx: i, text: rs.label, tag: rs.tag,
-                    idealX: centroidX, idealY: centroidY, isRightEdge: false,
                     dim: rs.dim, tone: rs.tone?.rawValue, active: rs.active,
-                    height: h, width: max(labelW, tagW), preferredCenter: true
+                    height: h, width: max(labelW, tagW),
+                    upperPts: upperPts, lowerPts: lowerPts,
+                    clampedLo: clampedLo, clampedHi: clampedHi,
+                    anchorX: anchorX, anchorY: anchorY
                 ))
             }
 
@@ -765,6 +801,9 @@ private enum Plot2D {
                         return (x, expr.evaluate(x: x))
                     }
                     let runs = splitCurveRuns(raw, xScale: xScale, yScale: yScale, mapX: mapX, mapY: mapY, clipRect: plotRect)
+                    for run in runs {
+                        for k in 1..<run.count { obstacleSegs.append((run[k - 1].x, run[k - 1].y, run[k].x, run[k].y)) }
+                    }
                     let d = PlotAxes.polylinePath(runs)
                     guard !d.isEmpty else { continue }
                     setDyn(slot, .init(on: true, dim: rs.dim, d: d, tone: tone, active: strokeActive))
@@ -775,7 +814,7 @@ private enum Plot2D {
                         rightLabels.append(CandidateLabel(
                             seriesIdx: i, text: rs.label, tag: rs.tag,
                             idealX: anchor.x, idealY: anchor.y, isRightEdge: true,
-                            dim: rs.dim, tone: tone, active: rs.active, height: h, width: w, preferredCenter: false
+                            dim: rs.dim, tone: tone, active: rs.active, height: h, width: w
                         ))
                     }
 
@@ -784,6 +823,9 @@ private enum Plot2D {
                     case .line:
                         let mapped = pts.map { (mapX($0.x), mapY($0.y)) }
                         let runs = PlotAxes.clipPolyline(mapped, to: plotRect)
+                        for run in runs {
+                            for k in 1..<run.count { obstacleSegs.append((run[k - 1].x, run[k - 1].y, run[k].x, run[k].y)) }
+                        }
                         let d = PlotAxes.polylinePath(runs)
                         guard !d.isEmpty else { continue }
                         setDyn(slot, .init(on: true, dim: rs.dim, d: d, tone: tone, active: strokeActive))
@@ -794,7 +836,7 @@ private enum Plot2D {
                             rightLabels.append(CandidateLabel(
                                 seriesIdx: i, text: rs.label, tag: rs.tag,
                                 idealX: anchor.x, idealY: anchor.y, isRightEdge: true,
-                                dim: rs.dim, tone: tone, active: rs.active, height: h, width: w, preferredCenter: false
+                                dim: rs.dim, tone: tone, active: rs.active, height: h, width: w
                             ))
                         }
 
@@ -805,6 +847,7 @@ private enum Plot2D {
                             let px = mapX(p.x), py = mapY(p.y)
                             guard PlotAxes.inside(px, py, rect: plotRect) else { continue }
                             d += PlotAxes.circlePath(cx: px, cy: py, r: scatterRadius)
+                            obstacleDots.append((px, py, scatterRadius + 1))
                             if lastVisible == nil || px >= lastVisible!.x { lastVisible = (px, py) }
                         }
                         guard !d.isEmpty else { continue }
@@ -816,7 +859,7 @@ private enum Plot2D {
                             rightLabels.append(CandidateLabel(
                                 seriesIdx: i, text: rs.label, tag: rs.tag,
                                 idealX: plotRect.right + 8, idealY: lv.y, isRightEdge: true,
-                                dim: rs.dim, tone: tone, active: rs.active, height: h, width: w, preferredCenter: false
+                                dim: rs.dim, tone: tone, active: rs.active, height: h, width: w
                             ))
                         }
 
@@ -832,14 +875,22 @@ private enum Plot2D {
                                 let px = mapX(p.x), py = mapY(p.y)
                                 if PlotAxes.inside(px, py, rect: plotRect) {
                                     closedD += PlotAxes.circlePath(cx: px, cy: py, r: stairDotRadius)
+                                    obstacleDots.append((px, py, stairDotRadius + 1))
                                 }
                                 if k + 1 < sorted.count {
-                                    let nextX = mapX(sorted[k + 1].x)
-                                    let segEnd = nextX - stairDotRadius
+                                    let nextPt = sorted[k + 1]
+                                    let nextX = mapX(nextPt.x)
+                                    let hasJump = abs(nextPt.y - p.y) > 1e-12
+                                    let segEnd = hasJump ? nextX - stairDotRadius : nextX
                                     if segEnd > px + 0.5 {
-                                        lineRuns.append(contentsOf: PlotAxes.clipPolyline([(px, py), (segEnd, py)], to: plotRect))
+                                        let clipped = PlotAxes.clipPolyline([(px, py), (segEnd, py)], to: plotRect)
+                                        lineRuns.append(contentsOf: clipped)
+                                        for run in clipped {
+                                            for m in 1..<run.count { obstacleSegs.append((run[m - 1].x, run[m - 1].y, run[m].x, run[m].y)) }
+                                        }
                                     }
-                                    if PlotAxes.inside(nextX, py, rect: plotRect) {
+                                    // Draw an open dot only where the step jumps; flat continuations keep one normal closed dot.
+                                    if hasJump && PlotAxes.inside(nextX, py, rect: plotRect) {
                                         openD += PlotAxes.circlePath(cx: nextX, cy: py, r: stairDotRadius)
                                     }
                                 }
@@ -854,6 +905,9 @@ private enum Plot2D {
                                 stepPoly.append((px, py))
                             }
                             lineRuns = PlotAxes.clipPolyline(stepPoly, to: plotRect)
+                            for run in lineRuns {
+                                for m in 1..<run.count { obstacleSegs.append((run[m - 1].x, run[m - 1].y, run[m].x, run[m].y)) }
+                            }
                         }
                         let d = PlotAxes.polylinePath(lineRuns)
                         setDyn(slot, .init(on: !d.isEmpty, dim: rs.dim, d: d, tone: tone, active: strokeActive))
@@ -871,7 +925,7 @@ private enum Plot2D {
                             rightLabels.append(CandidateLabel(
                                 seriesIdx: i, text: rs.label, tag: rs.tag,
                                 idealX: plotRect.right + 8, idealY: ly, isRightEdge: true,
-                                dim: rs.dim, tone: tone, active: rs.active, height: h, width: w, preferredCenter: false
+                                dim: rs.dim, tone: tone, active: rs.active, height: h, width: w
                             ))
                         }
 
@@ -888,6 +942,7 @@ private enum Plot2D {
                         let px = mapX(value)
                         guard px >= plotRect.left - 0.5 && px <= plotRect.right + 0.5 else { continue }
                         d = PlotAxes.dashedLinePath(x1: px, y1: plotRect.top, x2: px, y2: plotRect.bottom, dash: 4, gap: 4)
+                        obstacleSegs.append((px, plotRect.top, px, plotRect.bottom))
                         lx = px
                         ly = plotRect.top - 10
                         isRight = false
@@ -895,6 +950,7 @@ private enum Plot2D {
                         let py = mapY(value)
                         guard py >= plotRect.top - 0.5 && py <= plotRect.bottom + 0.5 else { continue }
                         d = PlotAxes.dashedLinePath(x1: plotRect.left, y1: py, x2: plotRect.right, y2: py, dash: 4, gap: 4)
+                        obstacleSegs.append((plotRect.left, py, plotRect.right, py))
                         lx = plotRect.right + 8
                         ly = py
                         isRight = true
@@ -906,9 +962,9 @@ private enum Plot2D {
                     let item = CandidateLabel(
                         seriesIdx: i, text: rs.label, tag: rs.tag,
                         idealX: lx, idealY: ly, isRightEdge: isRight,
-                        dim: rs.dim, tone: tone, active: rs.active, height: h, width: w, preferredCenter: !isRight
+                        dim: rs.dim, tone: tone, active: rs.active, height: h, width: w
                     )
-                    if isRight { rightLabels.append(item) } else { inlineLabels.append(item) }
+                    if isRight { rightLabels.append(item) } else { ruleLabels.append(item) }
 
                 case .area:
                     break
@@ -934,33 +990,20 @@ private enum Plot2D {
                 maxY = max(maxY, ly + c.height - 6)
             }
 
-            // Place inline labels (areas and vertical x-rules), nudging if they hit any reserved rect.
-            for c in inlineLabels {
+            // Place vertical x-rule labels above the top axis line.
+            for c in ruleLabels {
                 let halfW = c.width / 2
-                var cx = max(plotRect.left + halfW + 4, min(plotRect.right - halfW - 4, c.idealX))
+                let cx = max(plotRect.left + halfW + 4, min(plotRect.right - halfW - 4, c.idealX))
                 var cy = c.idealY
                 var rect = PlotAxes.Rect(x: cx - halfW, y: cy - c.height / 2, w: c.width, h: c.height)
                 if placedRects.contains(where: { $0.intersects(rect, pad: 2) }) {
-                    // Try vertical nudges around idealY before falling back to the right edge.
-                    let offsets: [Double] = [-18, 18, -34, 34, -50, 50]
-                    var placed = false
-                    for dy in offsets {
-                        let ny = c.idealY + dy
-                        if ny - c.height / 2 < min(plotRect.top - 22, 6) { continue }
-                        let candidate = PlotAxes.Rect(x: cx - halfW, y: ny - c.height / 2, w: c.width, h: c.height)
+                    for dy in [-18.0, -34.0, -50.0] {
+                        let candidate = PlotAxes.Rect(x: cx - halfW, y: c.idealY + dy - c.height / 2, w: c.width, h: c.height)
                         if !placedRects.contains(where: { $0.intersects(candidate, pad: 2) }) {
-                            cy = ny
+                            cy = c.idealY + dy
                             rect = candidate
-                            placed = true
                             break
                         }
-                    }
-                    if !placed {
-                        // Place stacked cleanly above plot top or below prior right labels.
-                        let fallbackY = max(plotRect.top + 8, (placedRects.filter { $0.left >= plotRect.right }.map(\.bottom).max() ?? plotRect.top) + 12)
-                        cx = plotRect.right + 8 + halfW
-                        cy = fallbackY
-                        rect = PlotAxes.Rect(x: cx - halfW, y: cy - c.height / 2, w: c.width, h: c.height)
                     }
                 }
                 placedRects.append(rect)
@@ -974,6 +1017,34 @@ private enum Plot2D {
                 maxX = max(maxX, rect.right)
                 minY = min(minY, rect.top)
                 maxY = max(maxY, rect.bottom)
+            }
+
+            // Place area labels cleanly inside the shaded area avoiding rules, curves, gridlines, dots and edges.
+            // If no interior pocket fits cleanly, move the label outside with a thin leader line.
+            for a in areaLabels {
+                let placedChoice = placeAreaLabel(
+                    a, plotRect: plotRect, mapX: mapX, mapY: mapY,
+                    strokeSegs: obstacleSegs, gridSegs: gridSegs,
+                    dots: obstacleDots, placedRects: placedRects
+                )
+                placedRects.append(placedChoice.rect)
+                let cx = placedChoice.rect.left + a.width / 2
+                let cy = placedChoice.rect.top + a.height / 2 - (a.tag.isEmpty ? 0 : 7)
+                marks[labelSlot[a.seriesIdx]!].anchor = "middle"
+                marks[tagSlot[a.seriesIdx]!].anchor = "middle"
+                setDyn(labelSlot[a.seriesIdx]!, .init(on: true, dim: a.dim, text: a.text, x: cx, y: cy, tone: a.tone, active: a.active))
+                if !a.tag.isEmpty {
+                    setDyn(tagSlot[a.seriesIdx]!, .init(on: true, dim: a.dim, text: a.tag, x: cx, y: cy + 14, tone: a.tone, active: a.active))
+                }
+                if let end = placedChoice.leaderEnd, let lSlot = areaLeaderSlot[a.seriesIdx] {
+                    setDyn(lSlot, .init(on: true, dim: a.dim,
+                                        d: "M\(FlowScene.n(placedChoice.anchorX)),\(FlowScene.n(placedChoice.anchorY))L\(FlowScene.n(end.x)),\(FlowScene.n(end.y))",
+                                        tone: a.tone, active: a.active))
+                }
+                minX = min(minX, placedChoice.rect.left)
+                maxX = max(maxX, placedChoice.rect.right)
+                minY = min(minY, placedChoice.rect.top)
+                maxY = max(maxY, placedChoice.rect.bottom)
             }
 
             stepMarkLists.append(staticStates + dyn)
@@ -1127,5 +1198,170 @@ private enum Plot2D {
         guard let lastRun = runs.last, let endPt = lastRun.last else { return nil }
         let y = max(plotRect.top + 8, min(plotRect.bottom - 8, endPt.y))
         return (plotRect.right + 8, y)
+    }
+
+    /// Places an area label strictly inside its shaded pocket, clearing rules, curves, gridlines, dots
+    /// and edges. If no interior spot is completely clear, moves it outside with a thin leader line.
+    private static func placeAreaLabel(
+        _ a: AreaCandidate,
+        plotRect: PlotAxes.Rect,
+        mapX: (Double) -> Double,
+        mapY: (Double) -> Double,
+        strokeSegs: [(x0: Double, y0: Double, x1: Double, y1: Double)],
+        gridSegs: [(x0: Double, y0: Double, x1: Double, y1: Double)],
+        dots: [(x: Double, y: Double, r: Double)],
+        placedRects: [PlotAxes.Rect]
+    ) -> (rect: PlotAxes.Rect, anchorX: Double, anchorY: Double, leaderEnd: (x: Double, y: Double)?) {
+        let edgePad = 3.0
+        let loPx = mapX(a.clampedLo)
+        let hiPx = mapX(a.clampedHi)
+        let count = min(a.upperPts.count, a.lowerPts.count)
+
+        func verticalBounds(atPx px: Double) -> (top: Double, bottom: Double)? {
+            guard count >= 2, px >= loPx - 0.1, px <= hiPx + 0.1 else { return nil }
+            let frac = max(0, min(1, (px - loPx) / max(1e-9, hiPx - loPx)))
+            let fIdx = frac * Double(count - 1)
+            let lo = min(count - 2, max(0, Int(fIdx)))
+            let t = fIdx - Double(lo)
+            let u0 = a.upperPts[lo].y, u1 = a.upperPts[lo + 1].y
+            let l0 = a.lowerPts[lo].y, l1 = a.lowerPts[lo + 1].y
+            guard u0.isFinite && u1.isFinite && l0.isFinite && l1.isFinite else { return nil }
+            let yu = mapY(u0 + t * (u1 - u0))
+            let yl = mapY(l0 + t * (l1 - l0))
+            let top = max(plotRect.top, min(plotRect.bottom, min(yu, yl)))
+            let bottom = max(plotRect.top, min(plotRect.bottom, max(yu, yl)))
+            return (top, bottom)
+        }
+
+        func rectInsideArea(_ r: PlotAxes.Rect) -> Bool {
+            if r.left < loPx + edgePad || r.right > hiPx - edgePad { return false }
+            if r.top < plotRect.top + edgePad || r.bottom > plotRect.bottom - edgePad { return false }
+            for frac in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let px = r.left + r.w * frac
+                guard let bounds = verticalBounds(atPx: px) else { return false }
+                if r.top < bounds.top + edgePad || r.bottom > bounds.bottom - edgePad { return false }
+            }
+            return true
+        }
+
+        func rectIsClear(_ r: PlotAxes.Rect) -> Bool {
+            if placedRects.contains(where: { $0.intersects(r, pad: 2) }) { return false }
+            for s in strokeSegs {
+                if PlotAxes.segmentIntersectsRect(x0: s.x0, y0: s.y0, x1: s.x1, y1: s.y1, rect: r, pad: 2.0) { return false }
+            }
+            for g in gridSegs {
+                if PlotAxes.segmentIntersectsRect(x0: g.x0, y0: g.y0, x1: g.x1, y1: g.y1, rect: r, pad: 1.5) { return false }
+            }
+            for d in dots {
+                let cx = max(r.left, min(r.right, d.x))
+                let cy = max(r.top, min(r.bottom, d.y))
+                if ((d.x - cx) * (d.x - cx) + (d.y - cy) * (d.y - cy)).squareRoot() < d.r + 1.0 { return false }
+            }
+            return true
+        }
+
+        // 1. Search interior positions across the shaded region, preferring closest to the tallest midpoint.
+        if a.width + edgePad * 2 <= (hiPx - loPx) {
+            var best: (rect: PlotAxes.Rect, score: Double)?
+            let minCX = loPx + a.width / 2 + edgePad
+            let maxCX = hiPx - a.width / 2 - edgePad
+            let stepX = max(4.0, (maxCX - minCX) / 14.0)
+            var cx = minCX
+            while cx <= maxCX + 0.01 {
+                let clampedCX = min(maxCX, cx)
+                if let bounds = verticalBounds(atPx: clampedCX) {
+                    let minCY = bounds.top + a.height / 2 + edgePad
+                    let maxCY = bounds.bottom - a.height / 2 - edgePad
+                    if minCY <= maxCY {
+                        let stepY = max(4.0, (maxCY - minCY) / 10.0)
+                        var cy = minCY
+                        while cy <= maxCY + 0.01 {
+                            let clampedCY = min(maxCY, cy)
+                            let r = PlotAxes.Rect(x: clampedCX - a.width / 2, y: clampedCY - a.height / 2, w: a.width, h: a.height)
+                            if rectInsideArea(r) && rectIsClear(r) {
+                                let dx = clampedCX - a.anchorX
+                                let dy = clampedCY - a.anchorY
+                                let dist = (dx * dx + dy * dy).squareRoot()
+                                if best == nil || dist < best!.score {
+                                    best = (r, dist)
+                                }
+                            }
+                            if stepY <= 0 || minCY == maxCY { break }
+                            cy += stepY
+                        }
+                    }
+                }
+                if stepX <= 0 || minCX == maxCX { break }
+                cx += stepX
+            }
+            if let hit = best {
+                return (hit.rect, a.anchorX, a.anchorY, nil)
+            }
+        }
+
+        // 2. Fallback: place outside the plot area with a thin leader to a clean anchor inside the shaded region.
+        // Pick an anchor point inside the area whose top edge is closest to the top of the plot (good for upper-peak leaders).
+        var targetX = a.anchorX
+        var targetY = a.anchorY
+        var highestMid = plotRect.bottom
+        for k in 0..<count {
+            let u = a.upperPts[k], l = a.lowerPts[k]
+            guard u.y.isFinite && l.y.isFinite else { continue }
+            let pyU = max(plotRect.top, min(plotRect.bottom, mapY(u.y)))
+            let pyL = max(plotRect.top, min(plotRect.bottom, mapY(l.y)))
+            if abs(pyL - pyU) > 14 {
+                let midY = (pyU + pyL) / 2
+                if pyU < highestMid {
+                    highestMid = pyU
+                    targetX = mapX(u.x)
+                    targetY = min(plotRect.bottom - 6, max(plotRect.top + 6, pyU + min(18, abs(pyL - pyU) * 0.35)))
+                    _ = midY
+                }
+            }
+        }
+
+        func leaderClear(from ax: Double, _ ay: Double, to r: PlotAxes.Rect) -> Bool {
+            let ex = max(r.left, min(r.right, ax))
+            let ey = max(r.top, min(r.bottom, ay))
+            let len = ((ex - ax) * (ex - ax) + (ey - ay) * (ey - ay)).squareRoot()
+            let trim = min(1.5, len * 0.2)
+            let ux = len > 0.01 ? (ex - ax) / len : 0
+            let uy = len > 0.01 ? (ey - ay) / len : 0
+            let tx = ex - ux * trim, ty = ey - uy * trim
+            for pr in placedRects {
+                if PlotAxes.segmentIntersectsRect(x0: ax, y0: ay, x1: tx, y1: ty, rect: pr, pad: 1) { return false }
+            }
+            return true
+        }
+
+        // Try above the plot first (aligned with the target peak), then right edge.
+        var bestOut: (rect: PlotAxes.Rect, end: (x: Double, y: Double), score: Double)?
+        let aboveY = plotRect.top - 10 - a.height / 2
+        for xShift in [0.0, -30.0, 30.0, -60.0, 60.0, -90.0, 90.0] {
+            let cx = max(plotRect.left + a.width / 2 + 4, min(plotRect.right - a.width / 2 - 4, targetX + xShift))
+            let r = PlotAxes.Rect(x: cx - a.width / 2, y: aboveY - a.height / 2, w: a.width, h: a.height)
+            guard !placedRects.contains(where: { $0.intersects(r, pad: 3) }) else { continue }
+            guard leaderClear(from: targetX, targetY, to: r) else { continue }
+            let end = (max(r.left, min(r.right, targetX)), r.bottom)
+            let score = abs(xShift) + abs(end.1 - targetY) * 0.2
+            if bestOut == nil || score < bestOut!.score {
+                bestOut = (r, end, score)
+            }
+        }
+        if let hit = bestOut {
+            return (hit.rect, targetX, targetY, hit.end)
+        }
+
+        let rx = plotRect.right + 10
+        var ry = max(plotRect.top, min(plotRect.bottom - a.height, targetY - a.height / 2))
+        while ry <= plotRect.bottom + 80 {
+            let r = PlotAxes.Rect(x: rx, y: ry, w: a.width, h: a.height)
+            if !placedRects.contains(where: { $0.intersects(r, pad: 3) }) && leaderClear(from: targetX, targetY, to: r) {
+                return (r, targetX, targetY, (r.left, max(r.top, min(r.bottom, targetY))))
+            }
+            ry += 18
+        }
+        let fallbackR = PlotAxes.Rect(x: rx, y: plotRect.top, w: a.width, h: a.height)
+        return (fallbackR, targetX, targetY, (fallbackR.left, fallbackR.top + a.height / 2))
     }
 }

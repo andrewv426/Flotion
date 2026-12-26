@@ -41,9 +41,10 @@ public let plotQuadrantForm = FlowForm(
 
 private enum PlotQuadrant {
     static let maxPoints = 40
-    static let side = 240.0
+    static let side = 260.0
     static let dotRadius = 4.0
     static let margin = 16.0
+    static let quarterPad = 3.5
 
     static func build(_ body: FlowBody) -> (scene: FlowScene?, issues: [FlowIssue]) {
         var headerIssues: [FlowIssue] = []
@@ -197,62 +198,134 @@ private enum PlotQuadrant {
             var titles = Array(repeating: FlowScene.MarkState(on: false), count: count)
             var tags = Array(repeating: FlowScene.MarkState(on: false), count: count)
 
-            var dotRects: [PlotAxes.Rect] = []
+            var dotCoords: [(x: Double, y: Double, visible: Bool)] = []
             var placed = axisRects
-            var coords: [(x: Double, y: Double)] = []
+            var placedLeaders: [(x0: Double, y0: Double, x1: Double, y1: Double)] = []
+
             for i in 0..<count {
                 let item = state.items[i]
                 let px = mapX(item.numbers.first ?? 0.5)
                 let py = mapY(item.numbers.count >= 2 ? item.numbers[1] : 0.5)
-                coords.append((px, py))
+                dotCoords.append((px, py, item.visible))
                 if item.visible {
-                    dotRects.append(.init(x: px - dotRadius - 2, y: py - dotRadius - 2, w: (dotRadius + 2) * 2, h: (dotRadius + 2) * 2))
+                    dots[i] = .init(on: true, dim: item.dim, d: PlotAxes.circlePath(cx: px, cy: py, r: dotRadius), tone: item.tone?.rawValue, active: item.active)
                 }
             }
 
-            // Place points near edges/corners last? Place in deterministic order, trying 8 positions then outward rings.
-            for i in 0..<count {
-                let item = state.items[i]
-                guard item.visible else { continue }
-                let px = coords[i].x, py = coords[i].y
-                let tone = item.tone?.rawValue
-                dots[i] = .init(on: true, dim: item.dim, d: PlotAxes.circlePath(cx: px, cy: py, r: dotRadius), tone: tone, active: item.active)
+            let dotRects = dotCoords.map { d in
+                PlotAxes.Rect(x: d.x - dotRadius - 2, y: d.y - dotRadius - 2, w: (dotRadius + 2) * 2, h: (dotRadius + 2) * 2)
+            }
+            let itemWidths: [Double] = state.items.map { item in
+                max(FlowText.width(item.label, size: 14, medium: true),
+                    item.tag.isEmpty ? 0 : FlowText.width(item.tag, size: 12, medium: false))
+            }
+            let itemHeights: [Double] = state.items.map { $0.tag.isEmpty ? 16.0 : 30.0 }
 
-                let lw = FlowText.width(item.label, size: 14, medium: true)
-                let tw = item.tag.isEmpty ? 0 : FlowText.width(item.tag, size: 12, medium: false)
-                let widest = max(lw, tw)
-                let totalH = item.tag.isEmpty ? 16.0 : 30.0
-
-                let chosen = chooseLabelRect(
-                    dotX: px, dotY: py, width: widest, height: totalH,
-                    box: box, midLineH: lineHRect, midLineV: lineVRect,
-                    dots: dotRects, placed: placed
-                )
-                placed.append(chosen.rect)
-
-                let tx = chosen.rect.left + widest / 2
-                let ty = chosen.rect.top + 8
-                titles[i] = .init(on: true, dim: item.dim, text: item.label, x: tx, y: ty, tone: tone, active: item.active)
-                if !item.tag.isEmpty {
-                    tags[i] = .init(on: true, dim: item.dim, text: item.tag, x: tx, y: ty + 14, tone: tone, active: item.active)
+            // Try multiple deterministic orderings if a single greedy pass causes any leader crossing.
+            let visibleIndices = (0..<count).filter { state.items[$0].visible }
+            func constraintKey(_ i: Int) -> (Double, Int) {
+                let p = dotCoords[i]
+                var minNN = Double.greatestFiniteMagnitude
+                for j in visibleIndices where j != i {
+                    let q = dotCoords[j]
+                    let d = ((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y)).squareRoot()
+                    if d < minNN { minNN = d }
                 }
-                if chosen.needsLeader {
-                    let cx = max(chosen.rect.left, min(chosen.rect.right, px))
-                    let cy = max(chosen.rect.top, min(chosen.rect.bottom, py))
-                    leaders[i] = .init(on: true, dim: item.dim,
-                                       d: "M\(FlowScene.n(px)),\(FlowScene.n(py))L\(FlowScene.n(cx)),\(FlowScene.n(cy))",
-                                       tone: tone, active: item.active)
+                let qEdge = min(abs(p.x - midX), abs(p.y - midY), p.x - box.left, box.right - p.x, p.y - box.top, box.bottom - p.y)
+                return (min(minNN, qEdge * 1.4), i)
+            }
+            let radialOrder = visibleIndices.sorted { a, b in
+                let pa = dotCoords[a], pb = dotCoords[b]
+                let aa = atan2(pa.y - midY, pa.x - midX), ab = atan2(pb.y - midY, pb.x - midX)
+                return aa != ab ? aa < ab : a < b
+            }
+            let orders: [(order: [Int], allowTier2: Bool)] = [
+                (visibleIndices.sorted { let ka = constraintKey($0), kb = constraintKey($1); return ka.0 != kb.0 ? ka.0 < kb.0 : ka.1 < kb.1 }, true),
+                (radialOrder, true),
+                (radialOrder, false),
+            ]
+
+            struct PlacementResult {
+                var rects: [Int: PlotAxes.Rect]
+                var ends: [Int: (x: Double, y: Double)]
+                var crossings: Int
+            }
+            var bestAttempt: PlacementResult?
+
+            for (order, allowTier2) in orders {
+                var attemptPlaced = axisRects
+                var attemptLeaders: [(x0: Double, y0: Double, x1: Double, y1: Double)] = []
+                var attemptRects: [Int: PlotAxes.Rect] = [:]
+                var attemptEnds: [Int: (x: Double, y: Double)] = [:]
+                var crossings = 0
+
+                for i in order {
+                    let px = dotCoords[i].x, py = dotCoords[i].y
+                    let widest = itemWidths[i]
+                    let totalH = itemHeights[i]
+                    let inRight = px >= midX
+                    let inTop = py <= midY
+                    let quarter = PlotAxes.Rect(
+                        x: (inRight ? midX : box.left) + quarterPad,
+                        y: (inTop ? box.top : midY) + quarterPad,
+                        w: box.w / 2 - quarterPad * 2,
+                        h: box.h / 2 - quarterPad * 2
+                    )
+                    let chosen = chooseLabelRect(
+                        dotIdx: i, dotX: px, dotY: py, width: widest, height: totalH,
+                        box: box, quarter: quarter, inRight: inRight, inTop: inTop,
+                        allowTier2: allowTier2,
+                        dotCoords: dotCoords, dotRects: dotRects,
+                        placed: attemptPlaced, placedLeaders: attemptLeaders
+                    )
+                    if let end = chosen.leaderEnd {
+                        crossings += leaderCrossesCount(px: px, py: py, ex: end.x, ey: end.y,
+                                                        dotIdx: i, dotCoords: dotCoords,
+                                                        placed: attemptPlaced, placedLeaders: attemptLeaders)
+                        attemptLeaders.append((px, py, end.x, end.y))
+                        attemptEnds[i] = end
+                    }
+                    attemptPlaced.append(chosen.rect)
+                    attemptRects[i] = chosen.rect
                 }
-                minX = min(minX, chosen.rect.left)
-                maxX = max(maxX, chosen.rect.right)
-                minY = min(minY, chosen.rect.top)
-                maxY = max(maxY, chosen.rect.bottom)
+
+                if bestAttempt == nil || crossings < bestAttempt!.crossings {
+                    bestAttempt = PlacementResult(rects: attemptRects, ends: attemptEnds, crossings: crossings)
+                    if crossings == 0 { break }
+                }
+            }
+
+            if let final = bestAttempt {
+                for i in visibleIndices {
+                    let item = state.items[i]
+                    guard let rect = final.rects[i] else { continue }
+                    let px = dotCoords[i].x, py = dotCoords[i].y
+                    let tone = item.tone?.rawValue
+                    let widest = itemWidths[i]
+                    let tx = rect.left + widest / 2
+                    let ty = rect.top + 8
+                    titles[i] = .init(on: true, dim: item.dim, text: item.label, x: tx, y: ty, tone: tone, active: item.active)
+                    if !item.tag.isEmpty {
+                        tags[i] = .init(on: true, dim: item.dim, text: item.tag, x: tx, y: ty + 14, tone: tone, active: item.active)
+                    }
+                    if let end = final.ends[i] {
+                        placedLeaders.append((px, py, end.x, end.y))
+                        leaders[i] = .init(on: true, dim: item.dim,
+                                           d: "M\(FlowScene.n(px)),\(FlowScene.n(py))L\(FlowScene.n(end.x)),\(FlowScene.n(end.y))",
+                                           tone: tone, active: item.active)
+                    }
+                    placed.append(rect)
+                    minX = min(minX, rect.left)
+                    maxX = max(maxX, rect.right)
+                    minY = min(minY, rect.top)
+                    maxY = max(maxY, rect.bottom)
+                }
             }
 
             stepMarks.append(staticStates + leaders + dots + titles + tags)
         }
 
-        _ = leaderStart; _ = dotStart; _ = titleStart; _ = tagStart
+        _ = leaderStart; _ = dotStart; _ = titleStart; _ = tagStart; _ = lineHRect; _ = lineVRect
         let bx = (minX - margin).rounded(.down)
         let by = (minY - margin).rounded(.down)
         let bw = ((maxX + margin) - bx).rounded(.up)
@@ -269,65 +342,281 @@ private enum PlotQuadrant {
         return FlowScene(x: bx, y: by, w: bw, h: bh, stepped: !doc.steps.isEmpty, titleWidth: titleWidth, marks: marks, steps: sceneSteps)
     }
 
+    private static func leaderEndpoint(from px: Double, _ py: Double, to rect: PlotAxes.Rect) -> (x: Double, y: Double) {
+        let cx = max(rect.left, min(rect.right, px))
+        let cy = max(rect.top, min(rect.bottom, py))
+        return (cx, cy)
+    }
+
+    private static func rectHitsLeader(
+        _ rect: PlotAxes.Rect,
+        leaders: [(x0: Double, y0: Double, x1: Double, y1: Double)],
+        pad: Double = 2
+    ) -> Bool {
+        leaders.contains { PlotAxes.segmentIntersectsRect(x0: $0.x0, y0: $0.y0, x1: $0.x1, y1: $0.y1, rect: rect, pad: pad) }
+    }
+
+    private static func leaderCrossesCount(
+        px: Double, py: Double, ex: Double, ey: Double,
+        dotIdx: Int,
+        dotCoords: [(x: Double, y: Double, visible: Bool)],
+        placed: [PlotAxes.Rect],
+        placedLeaders: [(x0: Double, y0: Double, x1: Double, y1: Double)],
+        limit: Int = Int.max
+    ) -> Int {
+        let len = ((ex - px) * (ex - px) + (ey - py) * (ey - py)).squareRoot()
+        let trim = min(1.5, len * 0.2)
+        let ux = len > 0.01 ? (ex - px) / len : 0
+        let uy = len > 0.01 ? (ey - py) / len : 0
+        let tx = ex - ux * trim, ty = ey - uy * trim
+
+        var hits = 0
+        for r in placed {
+            if PlotAxes.segmentIntersectsRect(x0: px, y0: py, x1: tx, y1: ty, rect: r, pad: 1) {
+                hits += 1
+                if hits > limit { return hits }
+            }
+        }
+        let segMinX = min(px, ex) - dotRadius - 2, segMaxX = max(px, ex) + dotRadius + 2
+        let segMinY = min(py, ey) - dotRadius - 2, segMaxY = max(py, ey) + dotRadius + 2
+        for (j, d) in dotCoords.enumerated() where j != dotIdx && d.visible {
+            if d.x < segMinX || d.x > segMaxX || d.y < segMinY || d.y > segMaxY { continue }
+            let startDist = ((d.x - px) * (d.x - px) + (d.y - py) * (d.y - py)).squareRoot()
+            if startDist < dotRadius + 1.5 { continue }
+            if PlotAxes.segmentDistanceToPoint(x0: px, y0: py, x1: ex, y1: ey, px: d.x, py: d.y) < dotRadius + 1.8 {
+                hits += 1
+                if hits > limit { return hits }
+            }
+        }
+        for l in placedLeaders {
+            if PlotAxes.segmentIntersectsSegment(ax: px, ay: py, bx: ex, by: ey,
+                                                 cx: l.x0, cy: l.y0, dx: l.x1, dy: l.y1, clearance: 1.5) {
+                hits += 1
+                if hits > limit { return hits }
+            }
+        }
+        return hits
+    }
+
+    private static func rectClear(
+        _ rect: PlotAxes.Rect,
+        dotCoords: [(x: Double, y: Double, visible: Bool)],
+        dotRects: [PlotAxes.Rect],
+        placed: [PlotAxes.Rect],
+        placedLeaders: [(x0: Double, y0: Double, x1: Double, y1: Double)]
+    ) -> Bool {
+        if placed.contains(where: { $0.intersects(rect, pad: 2) }) { return false }
+        for (j, d) in dotCoords.enumerated() where d.visible {
+            if dotRects[j].intersects(rect, pad: 1) { return false }
+        }
+        if rectHitsLeader(rect, leaders: placedLeaders, pad: 2) { return false }
+        return true
+    }
+
     private static func chooseLabelRect(
+        dotIdx: Int,
         dotX: Double, dotY: Double, width: Double, height: Double,
-        box: PlotAxes.Rect, midLineH: PlotAxes.Rect, midLineV: PlotAxes.Rect,
-        dots: [PlotAxes.Rect], placed: [PlotAxes.Rect]
-    ) -> (rect: PlotAxes.Rect, needsLeader: Bool) {
-        let gap = 7.0
-        func clampedX(_ x: Double) -> Double {
-            max(box.left + 6, min(box.right - width - 6, x))
+        box: PlotAxes.Rect,
+        quarter: PlotAxes.Rect,
+        inRight: Bool, inTop: Bool,
+        allowTier2: Bool,
+        dotCoords: [(x: Double, y: Double, visible: Bool)],
+        dotRects: [PlotAxes.Rect],
+        placed: [PlotAxes.Rect],
+        placedLeaders: [(x0: Double, y0: Double, x1: Double, y1: Double)]
+    ) -> (rect: PlotAxes.Rect, leaderEnd: (x: Double, y: Double)?) {
+        func insideQuarter(_ r: PlotAxes.Rect) -> Bool {
+            r.left >= quarter.left && r.right <= quarter.right && r.top >= quarter.top && r.bottom <= quarter.bottom
         }
-        func candidates(radius: Double) -> [(PlotAxes.Rect, Bool)] {
-            [
-                // Below and above, centered then gently clamped inside the box.
-                (.init(x: dotX - width / 2, y: dotY + radius, w: width, h: height), radius > 12),
-                (.init(x: dotX - width / 2, y: dotY - radius - height, w: width, h: height), radius > 12),
-                (.init(x: clampedX(dotX - width / 2), y: dotY + radius, w: width, h: height), radius > 12),
-                (.init(x: clampedX(dotX - width / 2), y: dotY - radius - height, w: width, h: height), radius > 12),
-                // Right and left
-                (.init(x: dotX + radius, y: dotY - height / 2, w: width, h: height), radius > 12),
-                (.init(x: dotX - radius - width, y: dotY - height / 2, w: width, h: height), radius > 12),
-                // Diagonals
-                (.init(x: dotX + radius, y: dotY + radius * 0.6, w: width, h: height), radius > 12),
-                (.init(x: dotX - radius - width, y: dotY + radius * 0.6, w: width, h: height), radius > 12),
-                (.init(x: dotX + radius, y: dotY - radius * 0.6 - height, w: width, h: height), radius > 12),
-                (.init(x: dotX - radius - width, y: dotY - radius * 0.6 - height, w: width, h: height), radius > 12),
-            ]
+        func clampToQuarter(_ r: PlotAxes.Rect) -> PlotAxes.Rect {
+            let maxX = max(quarter.left, quarter.right - width)
+            let maxY = max(quarter.top, quarter.bottom - height)
+            return .init(x: max(quarter.left, min(maxX, r.x)), y: max(quarter.top, min(maxY, r.y)), w: width, h: height)
+        }
+        func distSq(_ r: PlotAxes.Rect) -> Double {
+            let end = leaderEndpoint(from: dotX, dotY, to: r)
+            let dx = end.x - dotX, dy = end.y - dotY
+            return dx * dx + dy * dy
         }
 
-        func score(_ rect: PlotAxes.Rect) -> Double {
-            var penalty = 0.0
-            for r in placed where r.intersects(rect, pad: 2) { penalty += 1000 }
-            for r in dots where r.intersects(rect, pad: 1) { penalty += 400 }
-            if rect.intersects(midLineH, pad: 1) { penalty += 160 }
-            if rect.intersects(midLineV, pad: 1) { penalty += 160 }
-            // Strongly prefer keeping labels cleanly inside the square quadrant frame.
-            if rect.left < box.left + 2 || rect.right > box.right - 2 { penalty += 220 }
-            if rect.top < box.top + 2 || rect.bottom > box.bottom - 2 { penalty += 220 }
-            // Extra penalty if label straddles an outer border line.
-            if rect.left < box.left && rect.right > box.left { penalty += 260 }
-            if rect.left < box.right && rect.right > box.right { penalty += 260 }
-            if rect.top < box.top && rect.bottom > box.top { penalty += 260 }
-            if rect.top < box.bottom && rect.bottom > box.bottom { penalty += 260 }
-            return penalty
+        // Tier 1: strictly inside own quarter, close enough to need no leader.
+        let canFitInQuarter = width <= quarter.w && height <= quarter.h
+        if canFitInQuarter && allowTier2 {
+            var bestTier1: (rect: PlotAxes.Rect, score: Double)?
+            for radius in [7.0, 10.0, 13.0] {
+                let raw: [PlotAxes.Rect] = [
+                    .init(x: dotX - width / 2, y: dotY + radius, w: width, h: height),
+                    .init(x: dotX - width / 2, y: dotY - radius - height, w: width, h: height),
+                    .init(x: dotX + radius, y: dotY - height / 2, w: width, h: height),
+                    .init(x: dotX - radius - width, y: dotY - height / 2, w: width, h: height),
+                    .init(x: dotX + radius * 0.7, y: dotY + radius * 0.7, w: width, h: height),
+                    .init(x: dotX - radius * 0.7 - width, y: dotY + radius * 0.7, w: width, h: height),
+                    .init(x: dotX + radius * 0.7, y: dotY - radius * 0.7 - height, w: width, h: height),
+                    .init(x: dotX - radius * 0.7 - width, y: dotY - radius * 0.7 - height, w: width, h: height),
+                ]
+                for candidate in raw {
+                    let r = insideQuarter(candidate) ? candidate : clampToQuarter(candidate)
+                    let d = distSq(r).squareRoot()
+                    if d > 16.5 { continue }
+                    guard rectClear(r, dotCoords: dotCoords, dotRects: dotRects, placed: placed, placedLeaders: placedLeaders) else { continue }
+                    let s = d + (r == candidate ? 0 : 1.0)
+                    if bestTier1 == nil || s < bestTier1!.score {
+                        bestTier1 = (r, s)
+                    }
+                }
+            }
+            if let hit = bestTier1 { return (hit.rect, nil) }
+
+            // Tier 2: strictly inside own quarter, with a clean non-crossing leader.
+            var bestTier2: (rect: PlotAxes.Rect, end: (x: Double, y: Double), score: Double)?
+            let maxX = quarter.right - width
+            let maxY = quarter.bottom - height
+            var y = quarter.top
+            while y <= maxY + 0.01 {
+                var x = quarter.left
+                while x <= maxX + 0.01 {
+                    let r = PlotAxes.Rect(x: min(maxX, x), y: min(maxY, y), w: width, h: height)
+                    let end = leaderEndpoint(from: dotX, dotY, to: r)
+                    let d = ((end.x - dotX) * (end.x - dotX) + (end.y - dotY) * (end.y - dotY)).squareRoot()
+                    let dxOut = inRight ? (r.left + width / 2 - dotX) : (dotX - (r.left + width / 2))
+                    let dyOut = inTop ? (dotY - (r.top + height / 2)) : (r.top + height / 2 - dotY)
+                    let s = d - (dxOut + dyOut) * 0.08
+                    if (bestTier2 == nil || s < bestTier2!.score)
+                        && rectClear(r, dotCoords: dotCoords, dotRects: dotRects, placed: placed, placedLeaders: placedLeaders)
+                        && leaderCrossesCount(px: dotX, py: dotY, ex: end.x, ey: end.y,
+                                              dotIdx: dotIdx, dotCoords: dotCoords,
+                                              placed: placed, placedLeaders: placedLeaders, limit: 0) == 0 {
+                        bestTier2 = (r, end, s)
+                    }
+                    x += 12
+                }
+                y += 10
+            }
+            if let hit = bestTier2 {
+                let d = ((hit.end.x - dotX) * (hit.end.x - dotX) + (hit.end.y - dotY) * (hit.end.y - dotY)).squareRoot()
+                return (hit.rect, d <= 16.5 ? nil : hit.end)
+            }
         }
 
-        var bestRect = PlotAxes.Rect(x: dotX - width / 2, y: dotY + gap, w: width, h: height)
-        var bestScore = Double.greatestFiniteMagnitude
-        var bestLeader = false
+        // Tier 3: strictly outside the quadrant square with a clean non-crossing leader.
+        var bestClean: (rect: PlotAxes.Rect, end: (x: Double, y: Double), score: Double)?
+        var bestFallback: (rect: PlotAxes.Rect, end: (x: Double, y: Double), score: Double)?
 
-        for radius in [gap, 18.0, 32.0, 48.0, 68.0] {
-            for (rect, leader) in candidates(radius: radius) {
-                let s = score(rect) + (leader ? radius * 0.3 : 0)
-                if s < bestScore {
-                    bestScore = s
-                    bestRect = rect
-                    bestLeader = leader
-                    if s == 0 { return (rect, leader) }
+        let preferredEdges: [Int] = {
+            // 0 = left, 1 = right, 2 = top, 3 = bottom
+            let hEdge = inRight ? 1 : 0
+            let vEdge = inTop ? 2 : 3
+            return [hEdge, vEdge, 1 - hEdge, 5 - vEdge]
+        }()
+
+        func considerOutside(_ r: PlotAxes.Rect, edgeRank: Int) {
+            guard !r.intersects(box, pad: 4) else { return }
+            let end = leaderEndpoint(from: dotX, dotY, to: r)
+            let d = ((end.x - dotX) * (end.x - dotX) + (end.y - dotY) * (end.y - dotY)).squareRoot()
+            let score = d + Double(edgeRank) * 8.0
+            if let bc = bestClean, score >= bc.score { return }
+            guard rectClear(r, dotCoords: dotCoords, dotRects: dotRects, placed: placed, placedLeaders: placedLeaders) else { return }
+            let hitLimit = bestClean != nil ? 0 : (bestFallback.map { Int($0.score / 10_000.0) } ?? Int.max)
+            let hits = leaderCrossesCount(px: dotX, py: dotY, ex: end.x, ey: end.y,
+                                          dotIdx: dotIdx, dotCoords: dotCoords,
+                                          placed: placed, placedLeaders: placedLeaders, limit: hitLimit)
+            if hits == 0 {
+                bestClean = (r, end, score)
+            } else if bestClean == nil {
+                let pen = Double(hits) * 10_000.0 + score
+                if bestFallback == nil || pen < bestFallback!.score {
+                    bestFallback = (r, end, pen)
                 }
             }
         }
-        return (bestRect, bestLeader)
+
+        for (rank, edge) in preferredEdges.enumerated() {
+            let distToEdge: Double
+            switch edge {
+            case 0: distToEdge = dotX - box.left
+            case 1: distToEdge = box.right - dotX
+            case 2: distToEdge = dotY - box.top
+            default: distToEdge = box.bottom - dotY
+            }
+            for offset in [12.0, 30.0, 52.0, 80.0, 114.0, 152.0] {
+                let railLowerBound = distToEdge + offset + Double(rank) * 8.0
+                if let bc = bestClean, railLowerBound >= bc.score { break }
+                switch edge {
+                case 0: // left of square
+                    let x = box.left - offset - width
+                    let baseY = dotY - height / 2
+                    for step in 0...10 {
+                        let d = Double(step) * 20.0
+                        if let bc = bestClean, (railLowerBound * railLowerBound + max(0, d - height) * max(0, d - height)).squareRoot() >= bc.score { break }
+                        if baseY - d >= box.top - 50 { considerOutside(.init(x: x, y: baseY - d, w: width, h: height), edgeRank: rank) }
+                        if step > 0 && baseY + d <= box.bottom + 50 { considerOutside(.init(x: x, y: baseY + d, w: width, h: height), edgeRank: rank) }
+                    }
+                case 1: // right of square
+                    let x = box.right + offset
+                    let baseY = dotY - height / 2
+                    for step in 0...10 {
+                        let d = Double(step) * 20.0
+                        if let bc = bestClean, (railLowerBound * railLowerBound + max(0, d - height) * max(0, d - height)).squareRoot() >= bc.score { break }
+                        if baseY - d >= box.top - 50 { considerOutside(.init(x: x, y: baseY - d, w: width, h: height), edgeRank: rank) }
+                        if step > 0 && baseY + d <= box.bottom + 50 { considerOutside(.init(x: x, y: baseY + d, w: width, h: height), edgeRank: rank) }
+                    }
+                case 2: // above square
+                    let y = box.top - offset - height
+                    let baseX = dotX - width / 2
+                    for step in 0...10 {
+                        let d = Double(step) * 22.0
+                        if let bc = bestClean, (railLowerBound * railLowerBound + max(0, d - width) * max(0, d - width)).squareRoot() >= bc.score { break }
+                        if baseX - d >= box.left - 50 { considerOutside(.init(x: baseX - d, y: y, w: width, h: height), edgeRank: rank) }
+                        if step > 0 && baseX + d <= box.right + 50 { considerOutside(.init(x: baseX + d, y: y, w: width, h: height), edgeRank: rank) }
+                    }
+                default: // below square
+                    let y = box.bottom + offset
+                    let baseX = dotX - width / 2
+                    for step in 0...10 {
+                        let d = Double(step) * 22.0
+                        if let bc = bestClean, (railLowerBound * railLowerBound + max(0, d - width) * max(0, d - width)).squareRoot() >= bc.score { break }
+                        if baseX - d >= box.left - 50 { considerOutside(.init(x: baseX - d, y: y, w: width, h: height), edgeRank: rank) }
+                        if step > 0 && baseX + d <= box.right + 50 { considerOutside(.init(x: baseX + d, y: y, w: width, h: height), edgeRank: rank) }
+                    }
+                }
+                if bestClean != nil && offset >= 30.0 { break }
+            }
+        }
+
+        if bestClean == nil && bestFallback != nil && placed.count <= 28 {
+            // Try one more pass over further outer rails with finer spacing before accepting a crossing.
+            for (rank, edge) in preferredEdges.enumerated() {
+                for offset in [180.0, 210.0, 240.0] {
+                    switch edge {
+                    case 0:
+                        let x = box.left - offset - width
+                        var y = box.top - 80
+                        while y <= box.bottom + 80 { considerOutside(.init(x: x, y: y, w: width, h: height), edgeRank: rank); y += 16 }
+                    case 1:
+                        let x = box.right + offset
+                        var y = box.top - 80
+                        while y <= box.bottom + 80 { considerOutside(.init(x: x, y: y, w: width, h: height), edgeRank: rank); y += 16 }
+                    case 2:
+                        let y = box.top - offset - height
+                        var x = box.left - 80
+                        while x <= box.right + 80 { considerOutside(.init(x: x, y: y, w: width, h: height), edgeRank: rank); x += 18 }
+                    default:
+                        let y = box.bottom + offset
+                        var x = box.left - 80
+                        while x <= box.right + 80 { considerOutside(.init(x: x, y: y, w: width, h: height), edgeRank: rank); x += 18 }
+                    }
+                    if bestClean != nil { break }
+                }
+                if bestClean != nil { break }
+            }
+        }
+        if let hit = bestClean { return (hit.rect, hit.end) }
+        if let hit = bestFallback { return (hit.rect, hit.end) }
+
+        // Guaranteed non-overlapping slot far right if all local bands are completely full.
+        let farX = box.right + 120
+        let farY = (placed.map(\.bottom).max() ?? box.top) + 12
+        let r = PlotAxes.Rect(x: farX, y: farY, w: width, h: height)
+        return (r, leaderEndpoint(from: dotX, dotY, to: r))
     }
 }
