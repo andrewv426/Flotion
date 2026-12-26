@@ -1009,6 +1009,22 @@ enum SelfTest {
             model.showQuickFind = false
         }
 
+        // Two changes from another program in a row, the second before the table has laid out the first. It
+        // must not then ask for the rows of blocks that are gone.
+        if let workspace = model.workspace, let controller = findController(),
+           let page = try? workspace.createPage(title: "Shrinking page", blocks: (1...60).map { Block(.paragraph, "Line \($0)") }) {
+            await model.reloadPages()
+            await model.open(page.id)
+            await pause(200)
+            if let editor = model.editor {
+                let blocks = editor.blocks
+                _ = editor.applyRemote(Array(blocks.prefix(40)))
+                _ = editor.applyRemote(Array(blocks.prefix(3)))
+                await pause(100)
+                check(editor.blocks.count == 3 && controller.table.numberOfRows == 5, "a page follows two quick changes that each remove blocks")
+            }
+        }
+
         // The Textbook look, on nested pages with every kind of block: the breadcrumb, the edited line,
         // figure numbers, the assistant's prefill, to-dos, appearance changes and page icons.
         func visibleCells<Cell: NSView>(_ type: Cell.Type, in table: NSTableView) -> [Cell] {

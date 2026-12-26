@@ -832,10 +832,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     private func collectCellsForReuse() {
         diagramCells.values.forEach(spareDiagramCell)
         diagramCells.removeAll()
-        let rows = table.rows(in: table.visibleRect)
-        for row in rows.lowerBound..<rows.upperBound {
-            guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NSTableCellView,
-                  let id = cell.identifier, spareCells[id, default: []].count < Self.maxSpareCellsPerKind else { continue }
+        for cell in loadedCells() {
+            guard let id = cell.identifier, spareCells[id, default: []].count < Self.maxSpareCellsPerKind else { continue }
             cell.removeFromSuperview()
             spareCells[id, default: []].append(cell)
         }
@@ -846,9 +844,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     /// back in any order, and a drawing moved to another cell loads again, which restarts it.
     /// The same holds as for `collectCellsForReuse`: the rows are about to be rebuilt anyway.
     private func keepDiagramCells() {
-        let rows = table.rows(in: table.visibleRect)
-        for row in rows.lowerBound..<rows.upperBound {
-            guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? DiagramBlockCell else { continue }
+        for case let cell as DiagramBlockCell in loadedCells() {
             cell.removeFromSuperview()
             diagramCells[cell.blockID] = cell
         }
@@ -857,6 +853,16 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
             diagramCells[id] = nil
             spareDiagramCell(cell)
         }
+    }
+
+    /// The cells the table holds now, without asking it which rows are on screen: that can lay it out, and
+    /// between a change to the blocks and `reloadData` it would ask for the heights of rows that are gone.
+    private func loadedCells() -> [NSTableCellView] {
+        var cells: [NSTableCellView] = []
+        table.enumerateAvailableRowViews { rowView, _ in
+            if let cell = rowView.view(atColumn: 0) as? NSTableCellView { cells.append(cell) }
+        }
+        return cells
     }
 
     private func spareDiagramCell(_ cell: DiagramBlockCell) {
