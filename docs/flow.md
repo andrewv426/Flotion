@@ -1,0 +1,86 @@
+# Flow language reference
+
+Flow is Flotion's text language for figures and diagrams. You declare what exists and what changes at each step; Flotion chooses positions, colors and sizes so every figure shares one visual system.
+
+Every figure is checked before it is saved. Problems come back one per line (`line N: problem`), with a suggested fix or "did you mean" where one can be guessed.
+
+## Shared rules
+
+- The first non-empty line picks the form. Without a registered form header, the source is an ordinary `flow` graph.
+- Ids start with an ASCII letter or `_`, followed by letters, digits, `_`, or `-`.
+- `:` gives a label (`id: Label`). `=` gives a number, range, or list of numbers (`Sleep = 8`). `id: Label = 8` gives both. `Sleep: 8` sets the label to `"8"`.
+- `unit GB` names the unit shown after every number.
+- Ranges are `a..b`. Numbers may be negative or decimal. `NaN`, infinity, and values with magnitude above `1e12` are rejected.
+- Lists are separated by commas.
+- `# ` starts a comment outside quotes.
+- `step "Title": caption` starts a step. Shared verbs are `focus`, `tag`, `mark`, `set`, `hide`, and `show`. `send` belongs to `flow` and `sequence` only.
+- In item-based forms, `mark`, `focus`, and `tag` may also appear before the first step to describe the starting picture (including still figures with no steps).
+- Something declared inside a step appears at that step.
+- Tones are `accent`, `good`, `warn`, `bad`, `muted`, and `none` (which clears a tone).
+- All text from the source is rendered through `textContent` in the player; SVG paths and coordinates are produced only by Flotion.
+
+## `flow right` and `flow down`
+
+Layered directed graphs of nodes, arrows, and groups.
+
+```flow
+flow right
+browser: Browser {shape: pill}
+api: API
+db: Postgres {shape: database}
+browser -> api: GET /notes
+api -> db: query
+step "Request": The browser sends a request to the API.
+  send browser -> api: GET /notes
+step "Query": The API reads the notes from Postgres.
+  focus api, db
+  send api -> db: SELECT
+  tag db: rows returned
+  mark db: good
+```
+
+- Shapes: `box` (default), `pill`, `circle`, `diamond`, `database`.
+- Edge attributes: `{type: forward|backward|bidirectional|undirected, style: solid|dashed}`.
+- Chains: `a -> b -> c`.
+- Groups: `group id "Title" { ... }`.
+- Limits: 80 nodes, 200 edges, 60 steps.
+
+## `plot pie`
+
+Parts of a whole as slices of a circle. Slices keep source order, start at 12 o'clock, and proceed clockwise.
+
+```flow
+plot pie
+unit h
+Sleep = 8
+Class = 5
+Study = 4
+Other = 7
+mark Study: accent
+```
+
+Slices can also animate across steps with `set`, `tag`, `focus`, `hide`, and `show`.
+
+```flow
+plot pie
+unit h
+sleep: Sleep = 8
+study: Study = 4
+other: Other = 12
+step "Baseline": A regular weekday.
+step "Exam week": Study time doubles and sleep drops.
+  set sleep = 6
+  set study = 8
+  set other = 10
+  mark study: accent
+  tag study: +4 h
+```
+
+- Rules: 2 to 12 slices, none negative, sum above zero.
+- Neutral fills cycle through three ink-opacity levels so adjacent slices stay distinct; color comes only from `mark`.
+- Labels and values sit outside the circle; small or crowded slices move vertically without overlapping and connect with a thin leader line.
+- `plot pie` takes no extra arguments after the header.
+
+## Forms registry
+
+Forms are registered in `FlowForms.all` (`Packages/FlotionKit/Sources/FlotionCore/Diagrams/Flow/FlowForms.swift`). New forms plug into `FlowSyntax`, `FlowItems`, and `FlowScene.Mark` without changing the player.

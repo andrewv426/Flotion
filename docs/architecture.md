@@ -103,7 +103,7 @@ The workspace's SQLite `change_log` persists before and after values of edits fo
 
 ## How a diagram is drawn
 
-A diagram is written in Flow, a line-per-statement language with no coordinates, colours or sizes: nodes, arrows, groups, and steps that say what changes. Everything between the source and the picture runs in `FlotionCore`, so the MCP server can reject a bad diagram at the tool call and the app knows a diagram's height before any web view exists.
+A diagram is written in Flow, a line-per-statement language with no coordinates, colours or sizes. See [docs/flow.md](flow.md) for the language reference. Ordinary `flow` graphs declare nodes, arrows, groups, and steps; registered forms (such as `plot pie`) sit behind `FlowForms.all`, reuse `FlowSyntax` and `FlowItems`, and emit `FlowScene.marks` that the same player renders. Everything between the source and the picture runs in `FlotionCore`, so the MCP server can reject a bad diagram at the tool call and the app knows a diagram's height before any web view exists.
 
 ```mermaid
 flowchart LR
