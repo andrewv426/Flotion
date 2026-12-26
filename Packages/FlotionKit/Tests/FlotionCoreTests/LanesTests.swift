@@ -873,6 +873,14 @@ private enum LanesTestGeo {
         }
     }
 
+    /// Negative tick labels use the true minus sign, as the plot axes do.
+    @Test func negativeTicksUseTheTrueMinusSign() {
+        let labels = LanesAxisMath.numberTicks(min: -4, max: 2, whole: true).map(\.label)
+        #expect(labels.contains("\u{2212}4"), "\(labels)")
+        #expect(labels.contains("0"), "\(labels)")
+        #expect(!labels.contains { $0.contains("-") }, "\(labels)")
+    }
+
     /// Whole values get whole ticks in steps of 1, 2 or 5 times a power of ten. Decimals may use smaller steps.
     @Test func axisTicksUseRoundStepsAndWholeValuesGetWholeTicks() {
         for top in [3.0, 7, 9, 16, 40, 130, 2400] {

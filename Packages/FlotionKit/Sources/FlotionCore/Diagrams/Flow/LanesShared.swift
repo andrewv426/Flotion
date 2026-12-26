@@ -92,6 +92,11 @@ struct LanesTick: Sendable, Equatable {
 }
 
 enum LanesAxisMath {
+    /// Negative ticks use the true minus sign, as the plot axes do.
+    static func tickLabel(_ value: Double) -> String {
+        FlowSyntax.formatNumber(value).replacingOccurrences(of: "-", with: "\u{2212}")
+    }
+
     static func niceStep(span: Double, targetTicks: Int) -> Double {
         guard span.isFinite, span > 0, targetTicks > 0 else { return 1 }
         let rough = span / Double(targetTicks)
@@ -108,13 +113,13 @@ enum LanesAxisMath {
     /// `whole` says every value on the axis is a whole number, so the step is never below 1 and no tick shows a decimal.
     static func numberTicks(min lo: Double, max hi: Double, targetCount: Int = 6, whole: Bool = false) -> [LanesTick] {
         guard lo.isFinite, hi.isFinite, hi > lo else {
-            return [LanesTick(value: lo, label: FlowSyntax.formatNumber(lo))]
+            return [LanesTick(value: lo, label: LanesAxisMath.tickLabel(lo))]
         }
         var step = niceStep(span: hi - lo, targetTicks: targetCount)
         if whole { step = max(step, 1) }
         guard step.isFinite, step > 0 else {
-            return [LanesTick(value: lo, label: FlowSyntax.formatNumber(lo)),
-                    LanesTick(value: hi, label: FlowSyntax.formatNumber(hi))]
+            return [LanesTick(value: lo, label: LanesAxisMath.tickLabel(lo)),
+                    LanesTick(value: hi, label: LanesAxisMath.tickLabel(hi))]
         }
         let first = (lo / step).rounded(.up) * step
         var ticks: [LanesTick] = []
@@ -122,13 +127,13 @@ enum LanesAxisMath {
         var guardCount = 0
         while v <= hi + step * 1e-9 && guardCount < 40 {
             let clean = abs(v) < step * 1e-9 ? 0 : v
-            ticks.append(LanesTick(value: clean, label: FlowSyntax.formatNumber(clean)))
+            ticks.append(LanesTick(value: clean, label: LanesAxisMath.tickLabel(clean)))
             v += step
             guardCount += 1
         }
         if ticks.isEmpty {
-            ticks.append(LanesTick(value: lo, label: FlowSyntax.formatNumber(lo)))
-            ticks.append(LanesTick(value: hi, label: FlowSyntax.formatNumber(hi)))
+            ticks.append(LanesTick(value: lo, label: LanesAxisMath.tickLabel(lo)))
+            ticks.append(LanesTick(value: hi, label: LanesAxisMath.tickLabel(hi)))
         }
         return ticks
     }
