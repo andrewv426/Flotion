@@ -6,7 +6,7 @@ extension SetsForm {
 
     static func isRegionHead(_ head: String) -> Bool {
         if head == "outside" || head.hasPrefix("outside ") || head.hasSuffix(" only") { return true }
-        return head.contains("&") || head.contains("|") || head.contains("(") || head.contains(")")
+        return head.contains { "&|\u{2229}\u{222A}()".contains($0) }
     }
 
     struct ParsedRegion {
@@ -155,10 +155,10 @@ extension SetsForm {
             let c = s[i]
             if c.isWhitespace {
                 i = s.index(after: i)
-            } else if c == "&" {
+            } else if c == "&" || c == "\u{2229}" {
                 out.append(.and)
                 i = s.index(after: i)
-            } else if c == "|" {
+            } else if c == "|" || c == "\u{222A}" {
                 out.append(.or)
                 i = s.index(after: i)
             } else if c == "(" {

@@ -3,6 +3,7 @@
 Flow is Flotion's text language for figures and diagrams. You declare what exists and what changes at each step; Flotion chooses positions, colors and sizes so every figure shares one visual system.
 
 Every figure is checked before it is saved. Problems come back one per line (`line N: problem`), with a suggested fix or "did you mean" where one can be guessed.
+
 ## Shared rules
 
 - The first non-empty line picks the form. Without a registered form header, the source is an ordinary `flow` graph.
@@ -13,10 +14,18 @@ Every figure is checked before it is saved. Problems come back one per line (`li
 - Lists are separated by commas.
 - `# ` starts a comment outside quotes.
 - `step "Title": caption` starts a step. Shared verbs are `focus`, `tag`, `mark`, `set`, `hide`, and `show`. `send` belongs to `flow` and `sequence` only.
-- In item-based forms, `mark`, `focus`, and `tag` may also appear before the first step to describe the starting picture (including still figures with no steps).
+- `mark`, `focus`, and `tag` may also appear before the first step, in every form. They describe the starting picture, or the only one when a figure has no steps.
+- `focus` lasts for its own step. Everything else carries on until it is changed.
 - Something declared inside a step appears at that step.
 - Tones are `accent`, `good`, `warn`, `bad`, `muted`, and `none` (which clears a tone).
+- Numbers are written bare. `20%` or `12 ms` is an error that says to write `20` and `unit %`.
 - All text from the source is rendered through `textContent` in the player; SVG paths and coordinates are produced only by Flotion.
+
+### Motion between steps
+
+What stays moves first, then what is new arrives. A bar, slice, cell, or label that exists in both steps glides from its old place and size to its new one. New lines draw themselves from their start, and an arrowhead appears when its line reaches it. Other new marks fade in after the move. Something that leaves fades out where it is. Messages from `send` travel once the new step has settled.
+
+Figures play their steps in full even when macOS Reduce Motion is on, because the movement carries the explanation.
 
 ## `flow right` and `flow down`
 
@@ -42,6 +51,7 @@ step "Query": The API reads the notes from Postgres.
 - Tables: `table id "Title" { ... }` with rows split at the first `:` outside quotes, parentheses, and braces (max 24 rows). `mark table.row: accent` highlights a row.
 - Self arrows: `a -> a: retry` draws a loop beside the node (up to 3 per node with distinct labels).
 - Parallel arrows: two or more same-direction arrows between the same nodes are allowed when their labels differ. `send a -> b: label`, `show a -> b: label`, and `hide a -> b: label` pick the matching edge.
+- Marked arrows: `mark a -> b: good` colors an arrow with its head and label. `mark a -> b: ack: good` picks the one labeled `ack`. `focus a -> b` keeps that arrow and its two ends lit.
 - Edge attributes: `{type: forward|backward|bidirectional|undirected, style: solid|dashed, from: 1, to: many}`.
 - Chains and fan-out: `a -> b -> c` and `a -> b, c, d: label`.
 - Groups: `group id "Title" { ... }`. Tables may sit inside a group.
@@ -104,6 +114,7 @@ step "Reply": The API confirms and caches the result.
 - Participant shapes: `box` (default), `pill`, `circle`, `diamond`, `database`.
 - Message attributes: `{style: solid|dashed, type: forward|backward|bidirectional|undirected}`.
 - `focus`, `tag`, `mark`, `set`, `hide`, and `show` act on participants; focusing participants keeps the messages between them.
+- `mark` and `focus` also take messages. `a -> b` means every message from `a` to `b` written before that line; `a -> b: label` means the ones with that label, as in `mark db -> api: rows: good`.
 - Limits: 12 participants, 60 messages, 30 notes, 20 groups, 60 steps.
 - `sequence` takes no extra arguments after the header and does not use `unit` or numbers.
 
@@ -125,6 +136,7 @@ mark p: accent
 - Series kinds: `line`, `points`, `stairs`, `curve`, `area`, `rule`. Every series accepts `focus`, `tag`, `mark`, `hide`, `show`, and `set` (`set f = expr` for curves, `set a = (x, y), ...` for point series).
 - Expressions: numbers, `x`, `pi`, `e`, `+ - * / ^` (unary minus binds looser than `^`, so `-x^2` is `-(x^2)`), parentheses, and functions `exp`, `ln`, `log2`, `sqrt`, `abs`, `sin`, `cos`, `tan`, `floor`, `min`, `max`, `fact`, `normal(x, mean, sd)`. No implicit multiplication (`2*x`, not `2x`). Length limit 300, depth limit 32.
 - `area p: 68% = f, -1..1` shades under `f` to `y = 0`; `area d: Diff = f, g, 0..2` shades between two series.
+- An area's label sits on the area when it fits. Otherwise it sits in clear space, with a leader that ends in a dot inside the area.
 - `rule m: Mean = x 3` draws a dashed vertical line at `x = 3`; use `y 10` for a horizontal line.
 - `stairs` is right-continuous with closed and open dots at jumps when there are 12 or fewer points.
 - Limits: 8 series, 200 points per series, 200 samples per curve.
@@ -160,7 +172,7 @@ mark a: accent
 ```
 
 - Header requires a range (`low..high` with `low < high`). Values outside the range are errors.
-- Draws up to 6 concentric rings with one ring per whole step where it fits.
+- Draws up to 6 concentric rings with one ring per whole step where it fits. Ring numbers sit in one straight line; a number a series would cross is left out, but never the outermost.
 
 ## `plot quadrant`
 
@@ -358,6 +370,7 @@ mark Power: accent
 - An inner node whose incoming and outgoing totals differ is allowed; the difference shows as bar without a band.
 - Errors: cycles, self arrows, missing or negative numbers, and duplicate `a -> b` arrows (add them up into one arrow).
 - Limits: 40 nodes, 100 arrows.
+
 ## `sets`
 
 Venn and Euler diagrams of two or three sets for probability, logic, and membership. Circle placement is fixed and symmetric; areas are not drawn to scale.
@@ -375,11 +388,15 @@ mark a & b: accent
 ```
 
 - Declare 2 or 3 sets with `a: Name`. Use `universe: Ω` to draw and name the surrounding box; using `outside` implies the box.
-- Regions: `a`, `a & b`, `a | b`, `a only`, `a & b only`, `a & b & c`, `outside`, and `outside <expr>` for complement (`outside a | b` is the complement of `a | b`). Order does not matter: `b & a` is `a & b`.
+- Regions: `a`, `a & b`, `a | b`, `a only`, `a & b only`, `a & b & c`, `outside`, and `outside <expr>` for complement (`outside a | b` is the complement of `a | b`). Order does not matter: `b & a` is `a & b`. `∩` and `∪` work in place of `&` and `|`.
 - In three sets, `a & b: text` means the entire intersection (both `a & b only` and `a & b & c`), so its contents are shown outside with its region name instead of inside one sub-region. Use `a & b only: text` for items in `a` and `b` but not `c`.
 - `a only` is inside `a` and outside every other set, except sets that contain `a`. So with `a in b`, `a only` is `a` without the rest of `b`, and `z only` with `z in q` is Z without N.
 - Relations: `a apart b` draws two separate circles and `a in b` draws `a` inside `b`. Contradictions such as contents in `a & b` of separate sets are rejected.
-- Contents are plain text (numbers, words, or expressions such as `P(A) = 0.3`). A comma list breaks at its commas, one item per line when that fits. If contents do not fit, all circles grow together, up to 1.7 times, until they do; the figure stays within 708 pt. Contents that still do not fit inside an overlap go above or below the circles, centered on it. A tag that does not fit goes outside on its own thin leader line, and the value stays inside when it fits. A leader ends inside its region at the point that crosses the fewest circle edges, and it never runs through text or along a point where two circles meet. If a region has no such leader, its contents move under the figure as a note that names the region with set names, such as `Rational only: Q minus Z`. Contents keep 14 pt from a set name above or below it, or 10 pt beside it. When any region's contents need the smaller size, every region's contents use it, so they share one size and weight. A leader and its dot show only while their own text shows.
+- Contents are plain text: numbers, words, or expressions such as `P(A) = 0.3`. A comma list breaks at its commas, one item per line when that fits.
+- When contents do not fit, all circles grow together, up to 1.7 times and never past 708 pt for the figure. When any region needs smaller text, every region uses it, so contents share one size and weight.
+- Contents that still do not fit inside an overlap go above or below the circles, centered on it. A tag that does not fit goes outside on its own thin leader line, and the value stays inside when it can.
+- A leader ends in a dot inside its region and never runs through text. If a region has no clear leader, its contents move under the figure as a note that names the region, such as `Rational only: Q minus Z`.
+- Contents keep 14 pt from a set name above or below them, and 24 pt beside one (10 pt when space is short).
 - A composite region's note sits under the universe box and names its region with set names, such as `A & B: 0.20`. Names of sets above their circles share one line; a tag hangs under its name.
 - Marks fill exact regions with no internal seams and no double shading. When two marks cover the same place, the later mark wins.
 - `sets` supports `mark`, `focus`, `tag`, `set`, `hide`, `show`, and `step "Title": caption`. Reserved set ids: `only`, `outside`, `universe`, `apart`, `in`.

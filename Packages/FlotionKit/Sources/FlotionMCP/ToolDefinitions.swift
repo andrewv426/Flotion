@@ -39,9 +39,10 @@ private let diagramGuide = """
     }
     step "Title": caption                      every line after this belongs to the step
       send a -> b: label                       a message travels between a and b, in that direction
-      focus a, b                               dim everything else
+      focus a, b                               dim everything else (`focus a -> b` keeps one arrow and its ends)
       tag a, b: status                         a short status line inside the node
       mark a: accent|good|warn|bad|muted|none  color by meaning (or `mark table.row: accent`)
+      mark a -> b: good                        color an arrow; `mark a -> b: label: good` picks one of several
       set a: New label
       hide a, b
       show a, b
@@ -57,7 +58,8 @@ private let diagramGuide = """
     label picks that parallel edge, otherwise the first matching edge is used. Multiple `send` lines in one step \
     travel concurrently (at most one `send` per edge in a step); put sequential hops in separate steps. `send` \
     and `focus` last for their step only; tag, mark, set, hide and show carry on until changed. `# ` starts a \
-    comment. A diagram without steps is a still picture.
+    comment. A diagram without steps is a still picture; `mark`, `tag` \
+    and `focus` also work before the first step, to color a still picture or set the starting one.
 
     Writing a good figure:
     - One idea per figure. 3 to 8 nodes and 3 to 6 steps read best.

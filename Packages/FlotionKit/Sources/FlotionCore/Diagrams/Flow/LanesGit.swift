@@ -205,6 +205,7 @@ enum LanesGitParser {
             allowGroups: false,
             handlesUnit: false,
             extraKeywords: ["on", "branch"],
+            itemHint: "Add commits with `on main: a, b`, or fork with `branch feature from b: c`",
             readLine: { line, step, doc in
                 let s = line.text
                 let word = FlowSyntax.leadingWord(s)
@@ -266,7 +267,7 @@ enum LanesGitParser {
             finish: { doc in
                 let headerLine = body.headerLine > 0 ? body.headerLine : 1
                 if commits.isEmpty {
-                    doc.fail(headerLine, "`lanes git` needs at least one commit, write `on main: a, b`")
+                    doc.failWhenOtherwiseClean(headerLine, "`lanes git` needs at least one commit, write `on main: a, b`")
                 }
             }
         )

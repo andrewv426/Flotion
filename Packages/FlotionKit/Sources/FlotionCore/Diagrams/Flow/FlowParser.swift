@@ -7,7 +7,7 @@ import Foundation
 ///     a -> b: label {type: forward | backward | bidirectional | undirected, style: dashed}
 ///     group id "Title" {  ...nodes...  }
 ///     step "Title": caption
-///       send a -> b: label    focus a, b    tag a: status    mark a: good
+///       send a -> b: label    focus a, b    tag a: status    mark a: good    mark a -> b: good
 ///       set a: New label      hide a        show a           x: New node
 ///
 /// The language is closed on purpose: no coordinates, colours or sizes, so every diagram comes out in one
@@ -206,29 +206,33 @@ private struct Reader {
     // MARK: Step verbs
 
     private mutating func readVerb(_ verb: String, _ body: String, _ line: Int) {
-        guard !diagram.steps.isEmpty else { return fail(line, "`\(verb)` only works inside a step") }
-        let colon = body.firstIndex(of: ":")
-        let head = (colon.map { String(body[..<$0]) } ?? body).trimmingCharacters(in: .whitespaces)
-        let value = colon.map { FlowSyntax.unquote(String(body[body.index(after: $0)...])) }
-        let step = diagram.steps.count - 1
+        // `mark`, `tag` and `focus` before the first step describe the starting picture, as in every other form.
+        guard !diagram.steps.isEmpty || ["mark", "tag", "focus"].contains(verb) else { return fail(line, "`\(verb)` only works inside a step") }
+        // A marked arrow may carry its label (`mark a -> b: ack: good`), so the tone follows the last colon.
+        let split = verb == "mark" ? FlowSyntax.splitLast(body, on: ":") : FlowSyntax.splitFirst(body, on: ":")
+        let head = split?.head ?? body.trimmingCharacters(in: .whitespaces)
+        let value = split.map { FlowSyntax.unquote($0.tail) }
+        func record(_ op: FlowOp) {
+            if diagram.steps.isEmpty { diagram.start.append(op) } else { diagram.steps[diagram.steps.count - 1].ops.append(op) }
+        }
 
         switch verb {
-        case "show": diagram.steps[step].ops.append(.show(targets(body, line, allowEdges: true, allowRows: false)))
-        case "hide": diagram.steps[step].ops.append(.hide(targets(body, line, allowEdges: true, allowRows: false)))
-        case "focus": diagram.steps[step].ops.append(.focus(targets(body, line, allowEdges: false, allowRows: false)))
+        case "show": record(.show(targets(body, line)))
+        case "hide": record(.hide(targets(body, line)))
+        case "focus": record(.focus(targets(body, line)))
         case "set":
             guard let value, !value.isEmpty else { return fail(line, "write `set id: New label`") }
             guard let index = knownNode(head, line) else { return }
             diagram.nodes[index].labels.append(value)
-            diagram.steps[step].ops.append(.set(node: head, label: value))
+            record(.set(node: head, label: value))
         case "tag":
-            let found = targets(head, line, allowEdges: false, allowRows: false)
+            let found = targets(head, line, allowEdges: false)
             for id in nodeIDs(found) { if let index = nodeAt[id] { diagram.nodes[index].tags.append(value ?? "") } }
-            diagram.steps[step].ops.append(.tag(found, value ?? ""))
+            record(.tag(found, value ?? ""))
         case "mark":
             let parsed = FlowSyntax.parseTone(value ?? "", line: line)
             if let issue = parsed.issue { return issues.append(issue) }
-            diagram.steps[step].ops.append(.mark(targets(head, line, allowEdges: false, allowRows: true), parsed.tone))
+            record(.mark(targets(head, line, allowRows: true), parsed.tone))
         case "send":
             guard let pair = FlowSyntax.pair(head) else { return fail(line, "write `send a -> b: label`") }
             guard knownNode(pair.0, line) != nil, knownNode(pair.1, line) != nil else { return }
@@ -244,12 +248,12 @@ private struct Reader {
             }
             stepSendEdges.insert(found.index)
             if let label { diagram.edges[found.index].labels.append(label) }
-            diagram.steps[step].ops.append(.send(edge: found.index, against: found.against, label: label, to: pair.1))
+            record(.send(edge: found.index, against: found.against, label: label, to: pair.1))
         default: break
         }
     }
 
-    private mutating func targets(_ list: String, _ line: Int, allowEdges: Bool, allowRows: Bool) -> [FlowTarget] {
+    private mutating func targets(_ list: String, _ line: Int, allowEdges: Bool = true, allowRows: Bool = false) -> [FlowTarget] {
         let parts = FlowSyntax.parseList(list)
         if parts.isEmpty { fail(line, allowEdges ? "name at least one node, group or edge" : "name at least one node or group") }
         var out: [FlowTarget] = []
@@ -259,7 +263,7 @@ private struct Reader {
             let splitLabel = FlowSyntax.splitFirst(target, on: ":")
             let pairCandidate = splitLabel?.head ?? target
             if let pair = FlowSyntax.pair(pairCandidate) {
-                guard allowEdges else { fail(line, "this takes nodes or groups, not edges"); continue }
+                guard allowEdges else { fail(line, "`tag` takes nodes or groups, not edges"); continue }
                 var labelFilter: String?
                 if let splitLabel {
                     let unquoted = FlowSyntax.unquote(splitLabel.tail)
@@ -282,7 +286,7 @@ private struct Reader {
                 }
             } else if let hint = FlowSyntax.legacyEdgeHint(target) {
                 if allowEdges { fail(line, "cannot read edge `\(part)`.\(hint)") }
-                else { fail(line, "this takes nodes or groups, not edges") }
+                else { fail(line, "`tag` takes nodes or groups, not edges") }
             } else if block != nil {
                 fail(line, "only edge targets take `{type: ...}`")
             } else if let dot = part.firstIndex(of: ".") {
@@ -516,9 +520,12 @@ private struct Reader {
             return
         }
 
+        if !diagram.steps.isEmpty, let problem = FlowSyntax.unknownVerb(statement, verbs: ["send", "focus", "tag", "mark", "set", "hide", "show"]) {
+            return fail(line, problem)
+        }
         var hint = ""
         if statement.contains("-->") || statement.contains("<--") || statement.contains("==>") || statement.contains("-.->") || statement.contains("---") {
-            hint = " Edges are written `a -> b: label`."
+            hint = " Edges are written `a -> b: label`. Add `{style: dashed}` after it for a dashed line."
         } else if let edgeHint = FlowSyntax.legacyEdgeHint(head) {
             hint = edgeHint
         } else if statement.contains("[") || statement.contains("(") {

@@ -108,7 +108,27 @@ public enum FlowForms {
             )
             return .unknown(header: header, line: first.number, issue: issue)
         }
+        if let intended = commonNames[w1.filter(\.isLetter)], !namesANode(rawFirst, words: words, in: allLines.dropFirst()) {
+            let direction = w1 == "graph" || w1 == "flowchart" ? words.dropFirst().first.map { $0.lowercased().hasPrefix("l") ? "flow right" : "flow down" } : nil
+            let issue = FlowIssue(line: first.number, message: "unknown form `\(first.text)`" + FlowSyntax.didYouMean(direction ?? intended))
+            return .unknown(header: first.text, line: first.number, issue: issue)
+        }
         return .flow
+    }
+
+    /// Names other tools use for a figure, and the form that draws it.
+    private static let commonNames = [
+        "pie": "plot pie", "piechart": "plot pie", "bar": "plot bars", "bars": "plot bars", "barchart": "plot bars", "histogram": "plot bars",
+        "chart": "plot", "radar": "plot radar", "spider": "plot radar", "quadrant": "plot quadrant", "quadrantchart": "plot quadrant",
+        "treemap": "cells treemap", "array": "cells", "gantt": "lanes", "timeline": "lanes", "waveform": "lanes",
+        "git": "lanes git", "gitgraph": "lanes git", "mind": "flow mind", "mindmap": "flow mind", "tree": "flow mind",
+        "sankey": "flow sankey", "venn": "sets", "euler": "sets", "sequencediagram": "sequence", "graph": "flow right", "flowchart": "flow right",
+    ]
+
+    /// Whether the first line really starts a plain graph, as `tree` or `tree {shape: pill}` does when an arrow uses `tree`.
+    private static func namesANode(_ word: String, words: [String], in lines: ArraySlice<FlowLine>) -> Bool {
+        if words.count > 1, words[1].hasPrefix("{") { return true }
+        return lines.contains { line in line.text.split { !FlowSyntax.isIDPart($0) }.contains { $0 == word } }
     }
 
     /// Returns the registered form matching the source's first line, or `nil` for ordinary `flow` / unknown headers.

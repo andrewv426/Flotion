@@ -96,7 +96,7 @@ private enum PlotBars {
                 let maxAllowed = grouped ? maxSeries : maxGroups
                 if doc.items.isEmpty {
                     let line = body.headerLine > 0 ? body.headerLine : 1
-                    doc.fail(line, "`plot bars` needs at least one item, write `Sleep = 8`")
+                    doc.failWhenOtherwiseClean(line, "`plot bars` needs at least one item, write `Sleep = 8`")
                 } else if doc.items.count > maxAllowed {
                     doc.fail(doc.items[maxAllowed].line,
                              grouped ? "grouped `plot bars` supports at most \(maxSeries) series" : "`plot bars` supports at most \(maxGroups) bars")

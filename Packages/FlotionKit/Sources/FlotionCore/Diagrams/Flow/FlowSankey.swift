@@ -180,8 +180,12 @@ enum FlowSankey {
                 body = block.rest
             }
             if let colon = FlowSyntax.splitFirst(body, on: ":") {
-                doc.fail(line.number, "put node labels on their own line (`id: Label`) and band values after `=` (`a -> b = 5`)")
-                body = colon.head
+                if case .value = FlowSyntax.parseNumber(colon.tail) {
+                    doc.fail(line.number, "write the amount after `=`, as in `\(colon.head) = \(colon.tail)`")
+                } else {
+                    doc.fail(line.number, "bands take an amount and no label, as in `a -> b = 5`. Label a node on its own line: `id: Label`")
+                }
+                return true
             }
             guard let eq = FlowSyntax.splitFirst(body, on: "=") else {
                 doc.fail(line.number, "every Sankey arrow needs an amount: write `a -> b = 10`")

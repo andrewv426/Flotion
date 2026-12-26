@@ -271,7 +271,7 @@ private enum FlowMind {
         for id in nodeIDs.dropFirst() where parentOf[id] == nil {
             let line = doc.itemIndex(id).map { doc.items[$0].line } ?? 1
             let guess = FlowSyntax.closest(id, in: nodeIDs.filter { $0 != id })
-            doc.fail(line, "`\(id)` has no parent, so it would be a second root. Only `\(root)` (the first node) can be the root" + FlowSyntax.didYouMean(guess))
+            doc.fail(line, "`\(id)` has no parent, so it would be a second root. Only `\(root)` (the first node) can be the root. Attach it with an arrow, as in `\(root) -> \(id)`" + FlowSyntax.didYouMean(guess))
         }
         // Check depth of every node from root (bounded BFS).
         var depthOf: [String: Int] = [root: 0]

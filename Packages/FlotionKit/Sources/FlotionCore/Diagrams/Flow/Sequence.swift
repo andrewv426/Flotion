@@ -28,6 +28,7 @@ public let sequenceForm = FlowForm(
           a -> b: message                                     appears and travels in this step
           send a -> b: message                                same as `a -> b: message`
           focus a, b | tag a: status | mark a: accent|good|warn|bad|muted|none
+          mark a -> b: good | mark a -> b: ok: good         color messages, all or by label; focus takes them too
           set a: New label | hide a | show a
 
         Example:
@@ -143,10 +144,13 @@ private enum SequenceDiagramBuilder {
             handlesSend: true,
             handlesUnit: false,
             extraKeywords: ["note"],
+            extraVerbs: ["send", "note"],
+            itemHint: "Declare a participant as `user: Browser`, or a message as `user -> api: GET /notes`",
             readLine: { line, step, doc in
                 readLine(line, step: step, doc: &doc, state: &st)
             },
-            resolveTarget: { token, line, _ in
+            resolveTarget: { token, line, doc in
+                if token.contains("->") { return messageTargets(token, line: line, verb: doc.verb, messages: st.messages) }
                 guard st.groupAt[token] != nil else { return nil }
                 return ([], [FlowIssue(line: line, message: "group `\(token)` encloses messages; name participants here")])
             },
@@ -160,10 +164,10 @@ private enum SequenceDiagramBuilder {
                 }
                 if doc.items.isEmpty {
                     let line = body.headerLine > 0 ? body.headerLine : 1
-                    doc.fail(line, "`sequence` needs at least 1 participant, write `user: Browser`")
+                    doc.failWhenOtherwiseClean(line, "`sequence` needs at least 1 participant, write `user: Browser`")
                 } else if st.events.isEmpty {
                     let line = doc.items.last?.line ?? (body.headerLine > 0 ? body.headerLine : 1)
-                    doc.fail(line, "`sequence` needs at least 1 message, write `\(doc.items[0].id) -> \(doc.items[0].id): hello`")
+                    doc.failWhenOtherwiseClean(line, "`sequence` needs at least 1 message, write `\(doc.items[0].id) -> \(doc.items[0].id): hello`")
                 }
             }
         )
@@ -174,6 +178,26 @@ private enum SequenceDiagramBuilder {
     }
 
     // MARK: Parsing
+
+    /// The name a message goes by in `mark` and `focus`, which cannot clash with a participant's id.
+    private static func messageID(_ index: Int) -> String { "#\(index)" }
+
+    /// `a -> b` names every message from `a` to `b` so far; `a -> b: label` only those with that label.
+    /// Focusing a message keeps its two participants lit as well.
+    private static func messageTargets(_ token: String, line: Int, verb: String, messages: [Message]) -> (ids: [String], issues: [FlowIssue]) {
+        func fail(_ message: String) -> (ids: [String], issues: [FlowIssue]) { ([], [FlowIssue(line: line, message: message)]) }
+        guard verb == "mark" || verb == "focus" else { return fail("`\(verb)` takes participants; messages work with `mark` and `focus`") }
+        let split = FlowSyntax.splitFirst(token, on: ":")
+        guard let (a, b) = FlowSyntax.pair(split?.head ?? token) else { return fail("write a message as `a -> b` or `a -> b: label`") }
+        let label = split.map { FlowSyntax.unquote($0.tail) }
+        let sameEnds = messages.indices.filter { messages[$0].from == a && messages[$0].to == b }
+        let found = sameEnds.filter { label == nil || messages[$0].label == label }
+        guard !found.isEmpty else {
+            let guess = label.flatMap { FlowSyntax.closest($0, in: sameEnds.map { messages[$0].label }) }
+            return fail("no message `\(token)` before this line" + FlowSyntax.didYouMean(guess.map { "\(a) -> \(b): \($0)" }))
+        }
+        return ((verb == "focus" ? [a, b] : []) + found.map(messageID), [])
+    }
 
     private static func readLine(_ line: FlowLine, step: Int, doc: inout FlowItemDoc, state st: inout State) -> Bool {
         let s = line.text
@@ -346,7 +370,7 @@ private enum SequenceDiagramBuilder {
 
         var hint = isSend ? " Write `send a -> b: label`." : " Write a message as `a -> b: label`."
         if FlowSyntax.hasInvalidArrow(head) || head.contains("==>") || head.contains("---") {
-            hint = " Messages are written `a -> b: label`."
+            hint = " Messages are written `a -> b: label`. Add `{style: dashed}` after it for a dashed line."
         } else if let legacy = FlowSyntax.legacyEdgeHint(head) {
             hint = legacy
         }
@@ -663,7 +687,16 @@ private enum SequenceDiagramBuilder {
         var steps: [FlowScene.Step] = []
         steps.reserveCapacity(itemStates.count)
 
+        var messageTones: [String: FlowTone] = [:]
         for (stepIdx, state) in itemStates.enumerated() {
+            var focusedMessages = Set<String>()
+            for op in (stepIdx == 0 ? doc.preOps : []) + (stepIdx < doc.steps.count ? doc.steps[stepIdx].ops : []) {
+                switch op {
+                case .mark(let ids, let tone): for id in ids { messageTones[id] = tone }
+                case .focus(let ids): focusedMessages.formUnion(ids.filter { $0.hasPrefix("#") })
+                default: break
+                }
+            }
             let pVisible = state.items.map(\.visible)
             let pDim = state.items.map(\.dim)
             let hasFocus = pDim.contains(true)
@@ -686,14 +719,15 @@ private enum SequenceDiagramBuilder {
                         from: forward ? a : b
                     ))
                 }
-                let focused = !hasFocus || (!pDim[a] && !pDim[b])
+                let focused = focusedMessages.isEmpty ? !hasFocus || (!pDim[a] && !pDim[b]) : focusedMessages.contains(messageID(mIdx))
                 let dim = !isSentNow && !focused
                 return FlowScene.EdgeState(
                     on: visible,
                     dim: dim,
                     live: isSentNow,
                     label: msg.label,
-                    heads: heads(for: msg.kind)
+                    heads: heads(for: msg.kind),
+                    tone: messageTones[messageID(mIdx)]?.rawValue
                 )
             }
 

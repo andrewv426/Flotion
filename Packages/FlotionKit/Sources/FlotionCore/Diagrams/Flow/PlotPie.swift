@@ -81,9 +81,9 @@ private enum PlotPie {
                 if doc.items.count < minSlices {
                     let line = doc.items.last?.line ?? (body.headerLine > 0 ? body.headerLine : 1)
                     if doc.items.isEmpty {
-                        doc.fail(line, "`plot pie` needs 2 to \(maxSlices) slices, write `Name = 8`")
+                        doc.failWhenOtherwiseClean(line, "`plot pie` needs 2 to \(maxSlices) slices, write `Name = 8`")
                     } else {
-                        doc.fail(line, "`plot pie` needs at least \(minSlices) slices")
+                        doc.failWhenOtherwiseClean(line, "`plot pie` needs at least \(minSlices) slices")
                     }
                 } else {
                     let initial = doc.items.filter { $0.enter < 0 }

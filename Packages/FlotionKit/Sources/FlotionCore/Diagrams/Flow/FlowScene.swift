@@ -100,6 +100,8 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var label: String
         /// Arrowhead placement along the laid-out path: `"hi"`, `"lo"`, `"both"`, or `"none"`.
         public var heads: String
+        /// Omitted when the arrow is not marked.
+        public var tone: String? = nil
     }
     public struct GroupState: Codable, Sendable, Equatable {
         public var on: Bool
@@ -395,7 +397,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
                  },
                  edges: zip(state.edges, layout.edges).map {
                      EdgeState(on: $0.visible, dim: $0.dim, live: $0.live, label: $0.label,
-                               heads: Self.resolvedHeads($0.heads, flipped: $1.flipped))
+                               heads: Self.resolvedHeads($0.heads, flipped: $1.flipped), tone: $0.tone?.rawValue)
                  },
                  groups: state.groups.map { GroupState(on: $0.visible, dim: $0.dim) },
                  sends: state.sends.map { Send(edge: $0.edge, forward: $0.against == layout.edges[$0.edge].flipped, to: index[$0.to] ?? 0) })

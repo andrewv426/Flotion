@@ -375,6 +375,8 @@ enum Cells {
             allowNumbers: false,
             allowGroups: false,
             extraKeywords: reservedKeywords,
+            extraVerbs: ["move"],
+            itemHint: "Start with `row`, `column`, `index`, `pointer`, `step`, or an arrow such as `mem[0] -> mem[3]`",
             readLine: { line, step, doc in
                 readLine(line, step: step, model: &model, doc: &doc)
             },
@@ -384,7 +386,7 @@ enum Cells {
             finish: { doc in
                 if model.strips.isEmpty {
                     let line = body.headerLine > 0 ? body.headerLine : 1
-                    doc.fail(line, "`cells` needs at least one `row` or `column`, write `row mem \"Memory\": 4, 8, _, 15`")
+                    doc.failWhenOtherwiseClean(line, "`cells` needs at least one `row` or `column`, write `row mem \"Memory\": 4, 8, _, 15`")
                 }
             }
         )

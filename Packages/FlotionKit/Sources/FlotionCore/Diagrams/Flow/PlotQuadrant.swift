@@ -106,7 +106,7 @@ private enum PlotQuadrant {
             finish: { doc in
                 if doc.items.isEmpty {
                     let line = body.headerLine > 0 ? body.headerLine : 1
-                    doc.fail(line, "`plot quadrant` needs 1 to \(maxPoints) points, write `id: Label = 0.8, 0.7`")
+                    doc.failWhenOtherwiseClean(line, "`plot quadrant` needs 1 to \(maxPoints) points, write `id: Label = 0.8, 0.7`")
                 }
                 for item in doc.items {
                     if item.numbers.count != 2 {

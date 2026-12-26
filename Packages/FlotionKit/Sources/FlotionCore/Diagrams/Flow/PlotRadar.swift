@@ -109,7 +109,7 @@ private enum PlotRadar {
                     doc.fail(line, "`plot radar` needs an `axes` line, such as `axes Speed, Memory, Battery`")
                 }
                 if doc.items.isEmpty {
-                    doc.fail(line, "`plot radar` needs 1 to \(maxSeries) series, write `a: Name = 4, 3, 5`")
+                    doc.failWhenOtherwiseClean(line, "`plot radar` needs 1 to \(maxSeries) series, write `a: Name = 4, 3, 5`")
                 }
                 for item in doc.items {
                     if !axes.isEmpty && item.numbers.count != axes.count {

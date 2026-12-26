@@ -229,12 +229,23 @@ public enum FlowSyntax {
             return .invalid("number must be finite")
         }
         guard let value = Double(t), value.isFinite else {
-            return .invalid("expected a number, got `\(t)`")
+            return .invalid("expected a number, got `\(t)`" + unitHint(t))
         }
         guard abs(value) <= maxNumber else {
             return .invalid("number `\(t)` is too large; keep values between -1e12 and 1e12")
         }
         return .value(value == 0 ? 0 : value)
+    }
+
+    /// `20%`, `12 ms` or `$5`: a number with its unit attached, which a form names once with `unit`.
+    private static func unitHint(_ t: String) -> String {
+        let digits = t.drop { currencySigns.contains(String($0)) }
+        let number = digits.prefix { $0.isNumber || $0 == "." || $0 == "-" }
+        let sign = String(t.prefix(t.count - digits.count))
+        let unit = sign.isEmpty ? digits.dropFirst(number.count).trimmingCharacters(in: .whitespaces) : sign
+        guard Double(number) != nil, !unit.isEmpty, unit.count <= 8, sign.isEmpty || digits.count == number.count,
+              unit.allSatisfy({ $0.isLetter || $0 == "%" || $0 == "/" || currencySigns.contains(String($0)) }) else { return "" }
+        return ". Write `\(number)`, and `unit \(unit)` on its own line"
     }
 
     /// Parses a numeric range `a..b` (both bounds finite and within `[-1e12, 1e12]`).
@@ -371,6 +382,23 @@ public enum FlowSyntax {
         if title.hasPrefix(":") { title = title.dropFirst().trimmingCharacters(in: .whitespaces) }
         let unquoted = unquote(title)
         return (id, unquoted.isEmpty ? id : unquoted, nil)
+    }
+
+    // MARK: Unknown verbs
+
+    private static let verbAliases = [
+        "highlight": "mark", "color": "mark", "colour": "mark", "emphasize": "focus", "dim": "focus", "select": "focus",
+        "label": "tag", "annotate": "tag", "status": "tag", "remove": "hide", "delete": "hide", "add": "show", "reveal": "show",
+        "update": "set", "change": "set", "rename": "set",
+    ]
+
+    /// What to say about a line in a step that starts like a command no form has, such as `highlight a`.
+    static func unknownVerb(_ statement: String, verbs: [String]) -> String? {
+        let word = leadingWord(statement)
+        let rest = statement.dropFirst(word.count)
+        guard !word.isEmpty, rest.first?.isWhitespace == true, !["-", "<", "=", ":", "["].contains(rest.trimmingCharacters(in: .whitespaces).prefix(1)) else { return nil }
+        let guess = verbAliases[word.lowercased()].flatMap { verbs.contains($0) ? $0 : nil } ?? closest(word, in: verbs)
+        return "`\(word)` is not something a step can do. Steps use \(verbs.map { "`\($0)`" }.joined(separator: ", "))" + didYouMean(guess)
     }
 
     // MARK: Closest match

@@ -162,6 +162,7 @@ enum LanesParser {
             allowGroups: false,
             handlesUnit: false,
             extraKeywords: ["unit", "on", "signal", "at"],
+            itemHint: "Declare a lane as `cpu: CPU`, then add bars with `on cpu: P1 = 0..4`",
             readLine: { line, step, doc in
                 let s = line.text
                 let word = FlowSyntax.leadingWord(s)
@@ -226,9 +227,9 @@ enum LanesParser {
                 // Resolve any bare `lane` error if nothing drawable was declared.
                 let headerLine = body.headerLine > 0 ? body.headerLine : 1
                 if lanes.isEmpty && bars.isEmpty && signals.isEmpty {
-                    doc.fail(headerLine, "`lanes` needs at least one bar or signal")
+                    doc.failWhenOtherwiseClean(headerLine, "`lanes` needs at least one bar or signal")
                 } else if bars.isEmpty && signals.isEmpty {
-                    doc.fail(lanes.last?.line ?? headerLine, "add at least one bar with `on \(lanes[0].id): Task = 0..4` or a `signal`")
+                    doc.failWhenOtherwiseClean(lanes.last?.line ?? headerLine, "add at least one bar with `on \(lanes[0].id): Task = 0..4` or a `signal`")
                 }
 
                 // Every dependency end must select at least one bar; the nearest pair is picked below.

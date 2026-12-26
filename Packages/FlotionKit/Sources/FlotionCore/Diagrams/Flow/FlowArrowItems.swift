@@ -52,9 +52,10 @@ enum FlowArrowItems {
                     continue
                 }
                 guard FlowSyntax.isID(part) else {
+                    let hintID = suggestedID(from: part)
                     issues.append(FlowIssue(
                         line: line,
-                        message: "`\(part)` is not a valid node id. Use ASCII letters, digits, `_`, or `-`, starting with a letter or `_`"
+                        message: "`\(part)` is not a valid node id. Use letters, digits, `_` or `-`. Declare `\(hintID): \(part)` on its own line and use `\(hintID)` on the arrow"
                     ))
                     continue
                 }
@@ -133,7 +134,7 @@ enum FlowArrowItems {
         FlowIssue(line: line, message: "`send` is not supported in `\(formName)`; it only works in `flow right`, `flow down` and `sequence`")
     }
 
-    private static func suggestedID(from label: String) -> String {
+    static func suggestedID(from label: String) -> String {
         let ascii = label.lowercased().compactMap { c -> Character? in
             if c.isASCII && (c.isLetter || c.isNumber) { return c }
             if c == " " || c == "-" || c == "_" { return "_" }

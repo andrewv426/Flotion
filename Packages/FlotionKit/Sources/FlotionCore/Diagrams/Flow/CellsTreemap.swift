@@ -107,7 +107,7 @@ private enum CellsTreemap {
                 }
                 if doc.items.isEmpty {
                     let line = body.headerLine > 0 ? body.headerLine : 1
-                    doc.fail(line, "`cells treemap` needs 1 to \(maxItems) items, write `Name = 10`")
+                    doc.failWhenOtherwiseClean(line, "`cells treemap` needs 1 to \(maxItems) items, write `Name = 10`")
                 } else {
                     let initial = doc.items.filter { $0.enter < 0 }
                     let pool = initial.isEmpty ? doc.items : initial

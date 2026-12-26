@@ -98,6 +98,8 @@ public struct FlowItemDoc: Sendable, Equatable {
     public var issues: [FlowIssue] = []
 
     public private(set) var openGroup: Int?
+    /// The verb whose targets are being read, for forms where a target only makes sense with some verbs.
+    public fileprivate(set) var verb = ""
     fileprivate var itemAt: [String: Int] = [:]
     fileprivate var groupAt: [String: Int] = [:]
 
@@ -108,6 +110,11 @@ public struct FlowItemDoc: Sendable, Equatable {
 
     public mutating func fail(_ line: Int, _ message: String) {
         issues.append(FlowIssue(line: line, message: message))
+    }
+
+    /// Reports that the figure is empty, unless an earlier problem already explains why.
+    public mutating func failWhenOtherwiseClean(_ line: Int, _ message: String) {
+        if issues.isEmpty { fail(line, message) }
     }
 
     /// Registers a new item (checking duplicate ids against items and groups, and attaching to any open group).
@@ -261,6 +268,8 @@ public enum FlowItems {
         handlesSend: Bool = false,
         handlesUnit: Bool = true,
         extraKeywords: Set<String> = [],
+        extraVerbs: [String] = [],
+        itemHint: String = "Write an item as `id: Label = 8` or `id = 8`",
         readLine: ((FlowLine, Int, inout FlowItemDoc) -> Bool)? = nil,
         resolveTarget: ((String, Int, FlowItemDoc) -> (ids: [String], issues: [FlowIssue])?)? = nil,
         validateNumbers: ((String, [Double], Int, FlowItemDoc) -> [FlowIssue])? = nil,
@@ -325,8 +334,13 @@ public enum FlowItems {
                 doc.fail(line.number, "`\(word)` is a reserved word and cannot be an item id")
                 continue
             }
+            if step >= 0, !FlowSyntax.isID(FlowSyntax.splitFirst(s, on: ":")?.head ?? FlowSyntax.splitFirst(s, on: "=")?.head ?? s),
+               let problem = FlowSyntax.unknownVerb(s, verbs: ["focus", "tag", "mark", "set", "hide", "show"] + extraVerbs) {
+                doc.fail(line.number, problem)
+                continue
+            }
             readItemDeclaration(s, line: line.number, step: step, maxItems: maxItems,
-                                allowNumbers: allowNumbers, reserved: reserved, doc: &doc)
+                                allowNumbers: allowNumbers, reserved: reserved, itemHint: itemHint, doc: &doc)
         }
 
         if let open = doc.openGroup {
@@ -352,6 +366,7 @@ public enum FlowItems {
             return
         }
 
+        doc.verb = verb
         switch verb {
         case "show":
             let ids = resolveTargets(body, line: line, doc: &doc, resolveTarget: resolveTarget)
@@ -370,7 +385,8 @@ public enum FlowItems {
             for id in ids { doc.recordUpdate(id: id, tag: value) }
             doc.appendOp(.tag(ids, value), step: step)
         case "mark":
-            guard let split = FlowSyntax.splitFirst(body, on: ":") else {
+            // The last colon: a marked arrow may carry its own label, as in `mark a -> b: ack: good`.
+            guard let split = FlowSyntax.splitLast(body, on: ":") else {
                 doc.fail(line, "write `mark id: accent|good|warn|bad|muted|none`")
                 return
             }
@@ -391,12 +407,17 @@ public enum FlowItems {
 
     /// Short on purpose: a block of bad lines would repeat a long hint on every line.
     /// A name that starts with a digit gets the same line with a letter in front, built from the reader's values.
-    static func badNameMessage(head: String, statement: String) -> String {
+    static func badNameMessage(head: String, statement: String, itemHint: String) -> String {
+        if head.count > 2, head.hasPrefix("\""), head.hasSuffix("\"") {
+            let name = FlowSyntax.unquote(head), id = FlowArrowItems.suggestedID(from: name)
+            let value = statement.dropFirst(head.count).trimmingCharacters(in: .whitespaces)
+            return "`\(head)` is a label, not a name. Give it both, as in `\(id): \(name)\(value.hasPrefix("=") ? " " + value : "")`"
+        }
         let fix = "k" + head
         if !head.isEmpty, FlowSyntax.isID(fix) {
             return "`\(head)` is not a name, since names start with a letter. Try `\(fix): \(statement)`"
         }
-        return "cannot read this line. Write an item as `id: Label = 8` or `id = 8`"
+        return "cannot read this line. \(itemHint)"
     }
 
     private static func readSet(
@@ -430,7 +451,7 @@ public enum FlowItems {
         }
 
         if rawNumbers != nil && !allowNumbers {
-            doc.fail(line, "this form does not support setting numbers with `set`")
+            doc.fail(line, "write the new value after `:`, as in `set \(head): \(rawNumbers ?? "")`")
             return
         }
         if let label = newLabel, label.isEmpty, rawNumbers == nil {
@@ -527,6 +548,7 @@ public enum FlowItems {
         maxItems: Int,
         allowNumbers: Bool,
         reserved: Set<String>,
+        itemHint: String,
         doc: inout FlowItemDoc
     ) {
         var s = statement
@@ -555,7 +577,7 @@ public enum FlowItems {
         }
 
         guard FlowSyntax.isID(head) else {
-            doc.fail(line, badNameMessage(head: head, statement: s))
+            doc.fail(line, badNameMessage(head: head, statement: s, itemHint: itemHint))
             return
         }
         if reserved.contains(head) {

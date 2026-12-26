@@ -632,7 +632,7 @@ private func checkArrowGeometry(source: String, label: String) throws -> [String
         ("cells\nrow mem: 1, 2\nindex mem = 0\nindex mem = 4", 4, "already has an index"),
         ("cells\nrow mem: 1, 2\npointer p at mem[0]\nmove p to mem[1]", 4, "only works inside a step"),
         ("cells\nrow mem: 1, 2\nstep \"S\"\n  move missing to mem[0]", 4, "unknown pointer `missing`"),
-        ("cells\nrow mem: 1, 2\nstep \"S\"\n  set mem[0] = 5", 4, "does not support setting numbers"),
+        ("cells\nrow mem: 1, 2\nstep \"S\"\n  set mem[0] = 5", 4, "`set mem[0]: 5`"),
         ("cells\nrow mem: 1, 2\nstep \"S\"\n  set mem[0..1]: x", 4, "one item at a time"),
         ("cells\nrow mem: 1, 2\nmem -> mem[1]: bad", 3, "with brackets"),
         ("cells\nrow mem: 1, 2\nmem[0] -> mem[1] -> mem[1]: bad", 3, "two single cells"),

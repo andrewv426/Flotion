@@ -211,10 +211,15 @@ public enum DiagramTemplate {
         .tag { fill: var(--fl-muted); font-size: 12px; transition: fill .26s ease; }
         .node.active .shape { stroke: var(--fl-text); }
         .node.active .label { fill: var(--fl-text); }
-        .node[data-tone="accent"] { --tone: var(--fl-accent); }
-        .node[data-tone="good"] { --tone: var(--fl-good); }
-        .node[data-tone="warn"] { --tone: var(--fl-warn); }
-        .node[data-tone="bad"] { --tone: var(--fl-bad); }
+        /* One palette of roles for nodes, table rows, arrows and marks. */
+        [data-tone="accent"] { --tone: var(--fl-accent); --area: var(--fl-area-accent); }
+        [data-tone="good"] { --tone: var(--fl-good); --area: var(--fl-area-good); }
+        [data-tone="warn"] { --tone: var(--fl-warn); --area: var(--fl-area-warn); }
+        [data-tone="bad"] { --tone: var(--fl-bad); --area: var(--fl-area-bad); }
+        [data-tone="muted"] { --tone: var(--fl-muted); --area: var(--fl-area-muted); }
+        [data-tone="n1"] { --area: var(--fl-n1); }
+        [data-tone="n2"] { --area: var(--fl-n2); }
+        [data-tone="n3"] { --area: var(--fl-n3); }
         .node[data-tone]:not([data-tone="muted"]) .shape { stroke: var(--tone); }
         .node[data-tone]:not([data-tone="muted"]) .tag { fill: var(--tone); }
         .node[data-tone="muted"] .shape { stroke: var(--fl-line); stroke-dasharray: 3 3; }
@@ -231,11 +236,6 @@ public enum DiagramTemplate {
 
         .tsep { stroke: var(--fl-rule); stroke-width: 1; }
         .trow-bg { fill: transparent; transition: fill .24s ease; }
-        .trow[data-tone="accent"] { --tone: var(--fl-accent); --area: var(--fl-area-accent); }
-        .trow[data-tone="good"] { --tone: var(--fl-good); --area: var(--fl-area-good); }
-        .trow[data-tone="warn"] { --tone: var(--fl-warn); --area: var(--fl-area-warn); }
-        .trow[data-tone="bad"] { --tone: var(--fl-bad); --area: var(--fl-area-bad); }
-        .trow[data-tone="muted"] { --tone: var(--fl-muted); --area: var(--fl-area-muted); }
         .trow[data-tone] .trow-bg { fill: var(--area); }
         .trow[data-tone]:not([data-tone="muted"]) .tname { fill: var(--tone); font-weight: 500; }
         .trow[data-tone]:not([data-tone="muted"]) .ttype { fill: var(--tone); opacity: .82; }
@@ -256,9 +256,12 @@ public enum DiagramTemplate {
         .edge.at-hi .direction.hi, .edge.at-lo .direction.lo, .edge.at-both .direction.both, .edge.at-none .direction.none { opacity: 1; }
         .edge.live .line { stroke: var(--fl-accent); stroke-width: 1.75; }
         .edge.live .head { fill: var(--fl-accent); stroke: var(--fl-accent); }
+        .edge[data-tone] .line { stroke: var(--tone); stroke-width: 1.75; }
+        .edge[data-tone] .head { fill: var(--tone); stroke: var(--tone); }
         .elabel { fill: var(--fl-muted); font-size: 12px; font-weight: 500; paint-order: stroke; stroke: var(--fl-bg);
                   stroke-width: 5px; stroke-linejoin: round; transition: opacity .26s var(--motion-ease), fill .18s ease; }
         .elabel.live { fill: var(--fl-accent); }
+        .elabel[data-tone] { fill: var(--tone); }
         .token { fill: var(--fl-accent); stroke: var(--fl-bg); stroke-width: 1.5; }
         .message-trail { fill: none; stroke: var(--fl-accent); stroke-linecap: round; pointer-events: none; }
 
@@ -270,14 +273,6 @@ public enum DiagramTemplate {
         .mark.off { opacity: 0; }
         .mark path, .mark text { transition: fill .24s ease, stroke .24s ease; }
         .mark.enter path, .mark.enter text { transition: none; }
-        .mark[data-tone="accent"] { --tone: var(--fl-accent); --area: var(--fl-area-accent); }
-        .mark[data-tone="good"] { --tone: var(--fl-good); --area: var(--fl-area-good); }
-        .mark[data-tone="warn"] { --tone: var(--fl-warn); --area: var(--fl-area-warn); }
-        .mark[data-tone="bad"] { --tone: var(--fl-bad); --area: var(--fl-area-bad); }
-        .mark[data-tone="muted"] { --tone: var(--fl-muted); --area: var(--fl-area-muted); }
-        .mark[data-tone="n1"] { --area: var(--fl-n1); }
-        .mark[data-tone="n2"] { --area: var(--fl-n2); }
-        .mark[data-tone="n3"] { --area: var(--fl-n3); }
         .m-axis path { fill: none; stroke: var(--fl-line); stroke-width: 1.25; stroke-linecap: round; }
         .m-grid path { fill: none; stroke: var(--fl-rule); stroke-width: 1; }
         .m-tick path { fill: none; stroke: var(--fl-line); stroke-width: 1; }
@@ -610,7 +605,7 @@ public enum DiagramTemplate {
               if (!leaves) {
                 m.e.classList.toggle('dim', s.dim);
                 m.e.classList.toggle('active', s.active);
-                if (s.tone) m.e.dataset.tone = s.tone; else delete m.e.dataset.tone;
+                setTone(m.e, s.tone);
               }
               const x = s.x ?? m.x, y = s.y ?? m.y, d = s.d || '';
               if (!leaves && m.text.textContent !== s.text) {
@@ -724,6 +719,7 @@ public enum DiagramTemplate {
             pulses.set(n.inner, n.inner.animate([{ scale: '1' }, { scale: String(M.bumpScale) }], { duration: M.bump, easing: M.spring }));
           }
 
+          function setTone(e, tone) { if (tone) e.dataset.tone = tone; else delete e.dataset.tone; }
           function setLive(edge, on, isNew = false) {
             edge.e.classList.toggle('live', on);
             edge.label.classList.toggle('live', on);
@@ -756,7 +752,7 @@ public enum DiagramTemplate {
             const tonesChanged = (n.rowEls || []).some((rg, r) => (rg.dataset.tone || null) !== (state.rowTones?.[r] || null));
             const changed = n.label.textContent !== state.label || n.tag.textContent !== state.tag ||
                             (n.e.dataset.tone || null) !== (state.tone || null) || tonesChanged;
-            if (state.tone) n.e.dataset.tone = state.tone; else delete n.e.dataset.tone;
+            setTone(n.e, state.tone);
             updateText(n.label, state.label, animate, direction * 4);
             updateText(n.tag, state.tag, animate, direction * 5);
             if (n.kind === 'start' || n.kind === 'end') {
@@ -768,7 +764,7 @@ public enum DiagramTemplate {
             if (n.rowEls?.length) {
               n.rowEls.forEach((rg, r) => {
                 const t = state.rowTones?.[r];
-                if (t) rg.dataset.tone = t; else delete rg.dataset.tone;
+                setTone(rg, t);
               });
             }
             n.e.classList.toggle('active', state.active);
@@ -821,6 +817,8 @@ public enum DiagramTemplate {
               e.e.classList.toggle('at-lo', s.heads === 'lo');
               e.e.classList.toggle('at-both', s.heads === 'both');
               e.e.classList.toggle('at-none', s.heads === 'none');
+              setTone(e.e, s.tone);
+              setTone(e.label, s.tone);
               e.label.classList.toggle('off', !s.on);
               e.label.classList.toggle('dim', s.dim);
               e.ends.forEach(et => { et.classList.toggle('off', !s.on); et.classList.toggle('dim', s.dim); });
