@@ -1196,7 +1196,6 @@ private let figures = [handshake, cache, pipeline, growth, """
         #expect(caption(empty, 708) == FlowScene.captionLine + 4, "steps without captions still keep one line for the controls")
         #expect(caption(long, 708) > caption(short, 708))
         #expect(caption(long, 420) > caption(long, 708), "a narrower column takes more lines")
-        #expect(long.displayHeight(forWidth: 420) == long.displayHeight(forWidth: 420), "and asking again is answered from the cache")
     }
 
     @Test func longStepTitlesSwitchTheStationsToNumbers() throws {
