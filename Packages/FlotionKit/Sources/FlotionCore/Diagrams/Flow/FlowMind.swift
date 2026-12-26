@@ -313,6 +313,7 @@ private enum FlowMind {
         var leftBranches: [String]
         var boxes: [String: NodeBox]
         var wrappedLabels: [[String: [String]]]
+        var middleWidths: [[String: Double]]
     }
 
     private struct MarkSlots {
@@ -415,6 +416,7 @@ private enum FlowMind {
         var maxLineCount: [String: Int] = [:]
         var hasTagMap: [String: Bool] = [:]
         var wrappedLabels: [[String: [String]]] = Array(repeating: [:], count: states.count)
+        var middleWidths: [[String: Double]] = Array(repeating: [:], count: states.count)
         var textWidths: [String: Double] = [:]
 
         for id in order {
@@ -430,9 +432,12 @@ private enum FlowMind {
                 let lines = wrapLabel(item.label, maxChars: wrapChars, maxLines: wrapMaxLines)
                 wrappedLabels[sIdx][id] = lines
                 bestLines = max(bestLines, lines.count)
+                var widths: [Double] = []
                 for l in lines {
-                    maxW = max(maxW, FlowText.width(l, size: size, medium: isMain))
+                    widths.append(FlowText.width(l, size: size, medium: isMain))
                 }
+                maxW = max(maxW, widths.max() ?? 0)
+                middleWidths[sIdx][id] = widths.isEmpty ? 0 : widths[(widths.count - 1) / 2]
                 if !item.tag.isEmpty {
                     tagged = true
                     maxW = max(maxW, FlowText.width(item.tag, size: subSize, medium: false))
@@ -468,7 +473,10 @@ private enum FlowMind {
                 pillH: pillH
             )
         }
-        return MeasuredTree(order: order, rightBranches: rightBranches, leftBranches: leftBranches, boxes: boxes, wrappedLabels: wrappedLabels)
+        return MeasuredTree(
+            order: order, rightBranches: rightBranches, leftBranches: leftBranches, boxes: boxes,
+            wrappedLabels: wrappedLabels, middleWidths: middleWidths
+        )
     }
 
     private static func placeSubtrees(
@@ -612,7 +620,8 @@ private enum FlowMind {
             for id in measured.order.dropFirst() {
                 guard let child = measured.boxes[id], let pid = parentOf[id], let parent = measured.boxes[pid] else { continue }
                 let s = Double(child.side)
-                let x1 = parent.depth == 0 ? s * rootPillW / 2 : parent.anchorX + s * (2 * textPad + stepMiddleLineWidth(pid, stepIdx, measured: measured))
+                let middle: Double = measured.middleWidths[stepIdx][pid] ?? 0
+                let x1 = parent.depth == 0 ? s * rootPillW / 2 : parent.anchorX + s * (2 * textPad + middle)
                 let y1 = parent.y
                 let x2 = child.anchorX
                 let y2 = child.y
@@ -717,13 +726,6 @@ private enum FlowMind {
 
     /// Splits `branches` into a prefix (right side) and suffix (left side) minimizing leaf imbalance.
     /// Keeps source order on each side, breaking ties so the right side gets the extra branch.
-    /// Width of the middle wrapped line of a node's label in one step. Branches start at that line's edge.
-    private static func stepMiddleLineWidth(_ id: String, _ stepIdx: Int, measured: MeasuredTree) -> Double {
-        guard let b = measured.boxes[id], let lines = measured.wrappedLabels[stepIdx][id], !lines.isEmpty else { return 0 }
-        let line = lines[(lines.count - 1) / 2]
-        return FlowText.width(line, size: b.isMain ? mainSize : subSize, medium: b.isMain)
-    }
-
     static func splitBranches(_ branches: [String], leafCount: [String: Int]) -> Int {
         let n = branches.count
         if n <= 1 { return n }

@@ -70,15 +70,6 @@ enum FlowSankeyLayout {
         var labelSide: LabelSide = .above
     }
 
-    private struct BandSegment {
-        var x1: Double
-        var y1a: Double
-        var y1b: Double
-        var x2: Double
-        var y2a: Double
-        var y2b: Double
-    }
-
     private struct LabelInfo {
         var widths: [Double]
         var tagWidths: [Double]
@@ -151,12 +142,10 @@ enum FlowSankeyLayout {
             extraAbove: extraAbove, extraBelow: extraBelow
         )
         let stepValues = states.map { edgeValues(graph: graph, edges: edges, st: $0) }
+        let reaches = labelReaches(slotGraph: slotGraph, colXs: placed.colXs, labels: labels)
         for _ in 0..<innerLabelPasses {
-            let stepSegs = stepBandSegments(
-                slotGraph: slotGraph, placed: placed, stepValues: stepValues,
-                orderedInSegs: orderedInSegs, orderedOutSegs: orderedOutSegs
-            )
-            let depths = innerLabelDepths(slotGraph: slotGraph, labels: labels, placed: placed, stepSegs: stepSegs)
+            let bands = stepBands(slotGraph: slotGraph, placed: placed, stepValues: stepValues, orderedInSegs: orderedInSegs, orderedOutSegs: orderedOutSegs)
+            let depths = innerLabelDepths(slotGraph: slotGraph, labels: labels, nodes: placed.nodes, reaches: reaches, bands: bands)
             var changed = false
             for u in 0..<graph.nodeCount where isInner(u, numCols: slotGraph.numCols, slotGraph: slotGraph) {
                 let aboveBlocked = sides[u] == .above
@@ -183,11 +172,8 @@ enum FlowSankeyLayout {
         }
 
         var nodes = placed.nodes
-        let finalSegs = stepBandSegments(
-            slotGraph: slotGraph, placed: placed, stepValues: stepValues,
-            orderedInSegs: orderedInSegs, orderedOutSegs: orderedOutSegs
-        )
-        let offsets = labelOffsets(slotGraph: slotGraph, labels: labels, placed: placed, stepSegs: finalSegs)
+        let finalBands = stepBands(slotGraph: slotGraph, placed: placed, stepValues: stepValues, orderedInSegs: orderedInSegs, orderedOutSegs: orderedOutSegs)
+        let offsets = labelOffsets(slotGraph: slotGraph, labels: labels, placed: placed, reaches: reaches, bands: finalBands)
         placeLabels(slotGraph: slotGraph, columns: columns, labels: labels, offsets: offsets, nodes: &nodes)
         let plan = Plan(
             doc: doc,
@@ -718,36 +704,94 @@ enum FlowSankeyLayout {
         return (y1 + labelLineHeight / 2, y1, y1 + h)
     }
 
-    /// Band rectangles for every step, at each step's real thickness.
-    private static func stepBandSegments(
+    /// Value of every edge in one step; zero when the edge or either end is hidden.
+    private static func edgeValues(graph: Graph, edges: [FlowSankey.Edge], st: FlowItemState) -> [Double] {
+        (0..<graph.edgeCount).map { ei in
+            let u = graph.edgeSrc[ei], v = graph.edgeDst[ei]
+            let eItem = st.items[edges[ei].itemIndex]
+            let vis = eItem.visible && st.items[graph.nodeItemIdx[u]].visible && st.items[graph.nodeItemIdx[v]].visible
+            return vis ? max(0, eItem.numbers.first ?? 0) : 0
+        }
+    }
+
+    /// Where every segment sits in one step: its top at each end, and its thickness.
+    private struct StepBands {
+        var startY: [Double]
+        var endY: [Double]
+        var thickness: [Double]
+    }
+
+    /// A segment that can reach an inner label's x range, with the curve parameters at the range's edges.
+    /// Columns do not move between passes, so these are computed once.
+    private struct LabelReach {
+        var seg: Int
+        var tLo: Double
+        var tHi: Double
+    }
+
+    private static func stepBands(
         slotGraph: SlotGraph,
         placed: (nodes: [NodeLayout], slotY: [Double], slotPeakH: [Double], colXs: [Double], scale: Double),
         stepValues: [[Double]],
         orderedInSegs: [[Int]],
         orderedOutSegs: [[Int]]
-    ) -> [[BandSegment]] {
+    ) -> [StepBands] {
         stepValues.map { vals in
-            bandSegments(
-                slotGraph: slotGraph, colXs: placed.colXs, orderedInSegs: orderedInSegs,
-                orderedOutSegs: orderedOutSegs, slotY: placed.slotY, slotPeakH: placed.slotPeakH,
-                thickness: slotGraph.segEdge.map { vals[$0] * placed.scale }
+            let thickness = slotGraph.segEdge.map { vals[$0] * placed.scale }
+            let ends = segmentEnds(
+                slotGraph: slotGraph, slotY: placed.slotY, slotPeakH: placed.slotPeakH,
+                orderedOutSegs: orderedOutSegs, orderedInSegs: orderedInSegs, thickness: thickness
             )
+            return StepBands(startY: ends.startY, endY: ends.endY, thickness: thickness)
         }
     }
 
-    /// Largest vertical overlap of inner label `u` with any band, over all steps.
+    private static func labelReaches(slotGraph: SlotGraph, colXs: [Double], labels: LabelInfo) -> [[LabelReach]] {
+        (0..<slotGraph.realCount).map { u in
+            guard isInner(u, numCols: slotGraph.numCols, slotGraph: slotGraph) else { return [] }
+            let lx = colXs[slotGraph.slotCol[u]] + barWidth / 2
+            let w = labels.maxWidths[u]
+            let x1 = lx - w / 2, x2 = lx + w / 2
+            var reaches: [LabelReach] = []
+            for si in 0..<slotGraph.segSrc.count {
+                let sx1 = colXs[slotGraph.slotCol[slotGraph.segSrc[si]]] + barWidth
+                let sx2 = colXs[slotGraph.slotCol[slotGraph.segDst[si]]]
+                guard sx2 > sx1 else { continue }
+                let loX = max(sx1, x1 - labelClearPad), hiX = min(sx2, x2 + labelClearPad)
+                guard hiX >= loX else { continue }
+                reaches.append(LabelReach(
+                    seg: si,
+                    tLo: bandParameter(x1: sx1, x2: sx2, x: loX),
+                    tHi: bandParameter(x1: sx1, x2: sx2, x: hiX)
+                ))
+            }
+            return reaches
+        }
+    }
+
+    /// Deepest overlap of inner label `u`'s box with any band, over all steps.
+    /// Along a band x rises with t and both edges rise or fall with t, so the band's extent
+    /// over a label's x range is bounded by its two end cross-sections. Sampling misses a
+    /// steep band that clips a box corner between two samples, so this checks the ends.
     private static func labelDepth(
-        _ u: Int, side: LabelSide, offset: Double, slotGraph: SlotGraph, labels: LabelInfo,
-        node n: NodeLayout, stepSegs: [[BandSegment]]
+        _ u: Int,
+        side: LabelSide,
+        offset: Double,
+        labels: LabelInfo,
+        node n: NodeLayout,
+        reaches: [[LabelReach]],
+        bands: [StepBands]
     ) -> Double {
-        let lx = n.x + barWidth / 2
-        let w = labels.maxWidths[u]
-        let x1 = lx - w / 2, x2 = lx + w / 2
         let b = innerLabelBox(n, side: side, height: labels.heights[u], offset: offset)
         var depth = 0.0
-        for segs in stepSegs {
-            for seg in segs where x2 > seg.x1 && x1 < seg.x2 {
-                depth = max(depth, maxBandVerticalOverlap(seg: seg, x1: x1, x2: x2, y1: b.y1, y2: b.y2, pad: labelClearPad))
+        for st in bands {
+            for r in reaches[u] {
+                let h = st.thickness[r.seg]
+                guard h > 0 else { continue }
+                let (top0, bottom0) = bandEdges(y1a: st.startY[r.seg], y1b: st.startY[r.seg] + h, y2a: st.endY[r.seg], y2b: st.endY[r.seg] + h, t: r.tLo)
+                let (top1, bottom1) = bandEdges(y1a: st.startY[r.seg], y1b: st.startY[r.seg] + h, y2a: st.endY[r.seg], y2b: st.endY[r.seg] + h, t: r.tHi)
+                let overlap = min(b.y2 + labelClearPad, max(bottom0, bottom1)) - max(b.y1 - labelClearPad, min(top0, top1))
+                depth = max(depth, overlap)
             }
         }
         return depth
@@ -759,7 +803,8 @@ enum FlowSankeyLayout {
         slotGraph: SlotGraph,
         labels: LabelInfo,
         placed: (nodes: [NodeLayout], slotY: [Double], slotPeakH: [Double], colXs: [Double], scale: Double),
-        stepSegs: [[BandSegment]]
+        reaches: [[LabelReach]],
+        bands: [StepBands]
     ) -> [Double] {
         var offsets = Array(repeating: 0.0, count: slotGraph.slotCount)
         var boxes: [Box] = []
@@ -774,7 +819,7 @@ enum FlowSankeyLayout {
             let x1 = lx - w / 2, x2 = lx + w / 2
             var off = 0.0
             for _ in 0..<20 {
-                var d = labelDepth(u, side: n.labelSide, offset: off, slotGraph: slotGraph, labels: labels, node: n, stepSegs: stepSegs)
+                var d = labelDepth(u, side: n.labelSide, offset: off, labels: labels, node: n, reaches: reaches, bands: bands)
                 let b = innerLabelBox(n, side: n.labelSide, height: labels.heights[u], offset: off)
                 for o in boxes where x2 + labelClearPad > o.x1 && x1 - labelClearPad < o.x2 {
                     d = max(d, min(b.y2 + labelClearPad, o.y2) - max(b.y1 - labelClearPad, o.y1))
@@ -789,99 +834,37 @@ enum FlowSankeyLayout {
         return offsets
     }
 
-    /// Value of every edge in one step; zero when the edge or either end is hidden.
-    private static func edgeValues(graph: Graph, edges: [FlowSankey.Edge], st: FlowItemState) -> [Double] {
-        (0..<graph.edgeCount).map { ei in
-            let u = graph.edgeSrc[ei], v = graph.edgeDst[ei]
-            let eItem = st.items[edges[ei].itemIndex]
-            let vis = eItem.visible && st.items[graph.nodeItemIdx[u]].visible && st.items[graph.nodeItemIdx[v]].visible
-            return vis ? max(0, eItem.numbers.first ?? 0) : 0
-        }
-    }
-
     /// For each inner bar, how far a label above and a label below would have to move to clear
     /// every band in every step, measured from the current layout. Zero is clear.
     private static func innerLabelDepths(
         slotGraph: SlotGraph,
         labels: LabelInfo,
-        placed: (nodes: [NodeLayout], slotY: [Double], slotPeakH: [Double], colXs: [Double], scale: Double),
-        stepSegs: [[BandSegment]]
+        nodes: [NodeLayout],
+        reaches: [[LabelReach]],
+        bands: [StepBands]
     ) -> [(above: Double, below: Double)] {
         var depths = Array(repeating: (above: 0.0, below: 0.0), count: slotGraph.slotCount)
         for u in 0..<slotGraph.realCount where isInner(u, numCols: slotGraph.numCols, slotGraph: slotGraph) {
-            let n = placed.nodes[u]
-            let above = labelDepth(u, side: .above, offset: 0, slotGraph: slotGraph, labels: labels, node: n, stepSegs: stepSegs)
-            let below = labelDepth(u, side: .below, offset: 0, slotGraph: slotGraph, labels: labels, node: n, stepSegs: stepSegs)
+            let above = labelDepth(u, side: .above, offset: 0, labels: labels, node: nodes[u], reaches: reaches, bands: bands)
+            let below = labelDepth(u, side: .below, offset: 0, labels: labels, node: nodes[u], reaches: reaches, bands: bands)
             depths[u] = (above > 0.1 ? above : 0, below > 0.1 ? below : 0)
         }
         return depths
     }
 
-    /// Band rectangles for the given thickness of every segment, placed by `segmentEnds`.
-    private static func bandSegments(
-        slotGraph: SlotGraph,
-        colXs: [Double],
-        orderedInSegs: [[Int]],
-        orderedOutSegs: [[Int]],
-        slotY: [Double],
-        slotPeakH: [Double],
-        thickness: [Double]
-    ) -> [BandSegment] {
-        let ends = segmentEnds(
-            slotGraph: slotGraph, slotY: slotY, slotPeakH: slotPeakH,
-            orderedOutSegs: orderedOutSegs, orderedInSegs: orderedInSegs, thickness: thickness
-        )
-        var segs: [BandSegment] = []
-        segs.reserveCapacity(slotGraph.segSrc.count)
-        for si in 0..<slotGraph.segSrc.count where thickness[si] > 0 {
-            let h = thickness[si]
-            segs.append(BandSegment(
-                x1: colXs[slotGraph.slotCol[slotGraph.segSrc[si]]] + barWidth,
-                y1a: ends.startY[si], y1b: ends.startY[si] + h,
-                x2: colXs[slotGraph.slotCol[slotGraph.segDst[si]]],
-                y2a: ends.endY[si], y2b: ends.endY[si] + h
-            ))
-        }
-        return segs
-    }
-
-    /// Vertical overlap between a band and a box over the box's x range.
-    /// Along the curve x rises with t and both edges rise or fall with t, so the band's
-    /// extent over an x range is bounded by its two end cross-sections. Sampling misses
-    /// a steep band that clips a box corner between two samples, so this checks the ends.
-    private static func maxBandVerticalOverlap(
-        seg: BandSegment,
-        x1: Double,
-        x2: Double,
-        y1: Double,
-        y2: Double,
-        pad: Double
-    ) -> Double {
-        let span = seg.x2 - seg.x1
-        guard span > 0 else { return 0 }
-        let loX = max(seg.x1, x1 - pad)
-        let hiX = min(seg.x2, x2 + pad)
-        guard hiX >= loX else { return 0 }
-        let (tops0, bottoms0) = bandEdges(seg: seg, t: bandParameter(seg: seg, x: loX))
-        let (tops1, bottoms1) = bandEdges(seg: seg, t: bandParameter(seg: seg, x: hiX))
-        let top = min(tops0, tops1)
-        let bottom = max(bottoms0, bottoms1)
-        return max(0, min(y2 + pad, bottom) - max(y1 - pad, top))
-    }
-
     /// Top and bottom edge of a band at curve parameter `t`, using the same smoothstep as the path.
-    private static func bandEdges(seg: BandSegment, t: Double) -> (top: Double, bottom: Double) {
+    private static func bandEdges(y1a: Double, y1b: Double, y2a: Double, y2b: Double, t: Double) -> (top: Double, bottom: Double) {
         let s = t * t * (3 - 2 * t)
-        return (seg.y1a + (seg.y2a - seg.y1a) * s, seg.y1b + (seg.y2b - seg.y1b) * s)
+        return (y1a + (y2a - y1a) * s, y1b + (y2b - y1b) * s)
     }
 
-    /// Curve parameter where the band is at horizontal position `x` (bisection; x is monotone in t).
-    private static func bandParameter(seg: BandSegment, x: Double) -> Double {
-        let span = seg.x2 - seg.x1
+    /// Curve parameter where a band from x1 to x2 is at horizontal position `x` (bisection; x is monotone in t).
+    private static func bandParameter(x1: Double, x2: Double, x: Double) -> Double {
+        let span = x2 - x1
         var lo = 0.0, hi = 1.0
         for _ in 0..<40 {
             let mid = (lo + hi) / 2
-            let sx = seg.x1 + span * (1.5 * mid * (1 - mid) + mid * mid * mid)
+            let sx = x1 + span * (1.5 * mid * (1 - mid) + mid * mid * mid)
             if sx < x { lo = mid } else { hi = mid }
         }
         return (lo + hi) / 2
