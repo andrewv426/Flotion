@@ -702,6 +702,7 @@ private enum Cells {
         let cellEverMarked: Set<CellRef>
         let cellEverFocused: Set<CellRef>
         let cellEverNonEmpty: Set<CellRef>
+        let stripEverEmpty: [Bool]
         let stripMaxTextW: [Double]
         let stripMaxIndexW: [Double]
         let rowIndices: [Int]
@@ -852,6 +853,7 @@ private enum Cells {
         var cellEverMarked = Set<CellRef>()
         var cellEverFocused = Set<CellRef>()
         var cellEverNonEmpty = Set<CellRef>()
+        var stripEverEmpty = Array(repeating: false, count: model.strips.count)
         var stripMaxTextW = Array(repeating: 0.0, count: model.strips.count)
         var stripMaxIndexW = Array(repeating: 0.0, count: model.strips.count)
 
@@ -872,15 +874,18 @@ private enum Cells {
                         cellEverFocused.insert(ref)
                     }
                     let shown = st.label == "_" ? "" : st.label
-                    if !shown.isEmpty {
+                    if shown.isEmpty {
+                        stripEverEmpty[si] = true
+                        if !st.tag.isEmpty {
+                            stripMaxTextW[si] = max(stripMaxTextW[si], measurer.width(st.tag, size: 12, medium: false))
+                        }
+                    } else {
                         cellEverNonEmpty.insert(ref)
                         let w = max(
                             measurer.width(shown, size: 14, medium: true),
                             measurer.width(st.tag, size: 12, medium: false)
                         )
                         stripMaxTextW[si] = max(stripMaxTextW[si], w)
-                    } else if !st.tag.isEmpty {
-                        stripMaxTextW[si] = max(stripMaxTextW[si], measurer.width(st.tag, size: 12, medium: false))
                     }
                 }
             }
@@ -1027,6 +1032,7 @@ private enum Cells {
             cellEverMarked: cellEverMarked,
             cellEverFocused: cellEverFocused,
             cellEverNonEmpty: cellEverNonEmpty,
+            stripEverEmpty: stripEverEmpty,
             stripMaxTextW: stripMaxTextW,
             stripMaxIndexW: stripMaxIndexW,
             rowIndices: rowIndices,
@@ -1206,7 +1212,7 @@ private enum Cells {
         var slots = MarkSlots()
 
         for (si, strip) in model.strips.enumerated() {
-            if strip.cells.contains(where: \.isEmpty) {
+            if sizes.stripEverEmpty[si] {
                 slots.stripEmptyBandIdx[si] = marks.count
                 marks.append(.init(role: .band, layer: .back, anchor: "start"))
             }
@@ -1335,10 +1341,13 @@ private enum Cells {
 
                 if let eIdx = slots.stripEmptyBandIdx[si], stripVisible {
                     var emptyD = ""
-                    for (ci, cell) in strip.cells.enumerated() where cell.isEmpty && visibleFlags[ci] {
+                    for (ci, cell) in strip.cells.enumerated() where visibleFlags[ci] {
                         let ref = CellRef(stripIndex: si, cellIndex: ci)
-                        let st = doc.itemIndex(cell.itemId).map { state.items[$0] }
-                        if st?.tone == nil && !sizes.cellEverMarked.contains(ref) {
+                        guard !sizes.cellEverMarked.contains(ref),
+                              let itemIdx = doc.itemIndex(cell.itemId) else { continue }
+                        let st = state.items[itemIdx]
+                        let isEmptyNow = st.label == "_" || st.label.isEmpty
+                        if isEmptyNow && st.tone == nil {
                             emptyD += rectPath(boxes[ci])
                         }
                     }

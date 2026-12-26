@@ -239,6 +239,39 @@ private func rectFromPath(_ d: String) -> (x: Double, y: Double, w: Double, h: D
         #expect(scene.steps[1].marks[lineIdx].on == true)
     }
 
+    @Test func emptyCellWashFollowsValueInBothDirections() throws {
+        let scene = try FlowScene(source: """
+            cells
+            row a "From": 1, 2, 3
+            row b "To": _, _, _
+            step "Start"
+            step "Fill and clear"
+              set b[1]: 1
+              set a[0]: _
+            step "Restore"
+              set b[1]: _
+              set a[0]: 1
+            """)
+        func washSubpathCount(in step: FlowScene.Step) -> Int {
+            scene.marks.enumerated()
+                .filter { $0.element.role == .band && step.marks[$0.offset].on && step.marks[$0.offset].tone == "n3" }
+                .reduce(0) { acc, pair in acc + step.marks[pair.offset].d.filter { $0 == "M" }.count }
+        }
+        // Step 0: b[0], b[1], b[2] empty -> 3 washes.
+        #expect(washSubpathCount(in: scene.steps[0]) == 3)
+        // Step 1: b[0], b[2], a[0] empty -> 3 washes; specifically strip `a` now has 1 and strip `b` has 2.
+        let bandIndices = scene.marks.enumerated().filter { $0.element.role == .band }.map(\.offset)
+        #expect(bandIndices.count == 2)
+        #expect(scene.steps[0].marks[bandIndices[0]].on == false)
+        #expect(scene.steps[0].marks[bandIndices[1]].d.filter { $0 == "M" }.count == 3)
+        #expect(scene.steps[1].marks[bandIndices[0]].on == true)
+        #expect(scene.steps[1].marks[bandIndices[0]].d.filter { $0 == "M" }.count == 1)
+        #expect(scene.steps[1].marks[bandIndices[1]].d.filter { $0 == "M" }.count == 2)
+        // Step 2: back to original state.
+        #expect(scene.steps[2].marks[bandIndices[0]].on == false)
+        #expect(scene.steps[2].marks[bandIndices[1]].d.filter { $0 == "M" }.count == 3)
+    }
+
     @Test func proportionalRowAlignsWithNormalRowAndHandlesLongLabels() throws {
         let source = """
             cells
