@@ -3,10 +3,14 @@ import Foundation
 extension LanesLayout {
     // MARK: Bar Labels
 
-    static func placeBars(_ model: LanesModel, axis: Axis, geo: RowGeometry, measure: (String, Double, Bool) -> Double) -> [PlacedBar] {
+    /// Places bars and their labels. `routes` are the arrows already drawn: outside labels keep off them.
+    static func placeBars(_ model: LanesModel, axis: Axis, geo: RowGeometry, routes: [[FlowPoint]] = [],
+                          measure: (String, Double, Bool) -> Double) -> [PlacedBar] {
         var placed: [PlacedBar] = []
         placed.reserveCapacity(model.bars.count)
         var allBarBoxes: [LanesGeo.Box] = []
+        let arrowsIn = Set(model.dependencies.map(\.toBar))
+        let arrowsOut = Set(model.dependencies.map(\.fromBar))
         let rowGap = model.dependencies.isEmpty ? barRowGap : depRowGap
 
         for (i, bar) in model.bars.enumerated() {
@@ -56,7 +60,11 @@ extension LanesLayout {
                 var hits = 0
                 for otherBar in allBarBoxes.indices where otherBar != i && box.intersects(allBarBoxes[otherBar], pad: 1) { hits += 10 }
                 for otherText in occupiedTexts where box.intersects(otherText, pad: 2) { hits += 10 }
+                for route in routes { for (a, b) in zip(route, route.dropFirst()) where box.intersectsSegment(a, b) { hits += 10 } }
                 if cand.anchor == "middle" { hits += 2 }
+                // Arrows enter a bar from the left and leave it on the right, so a label there would sit on them.
+                if cand.anchor == "end", arrowsIn.contains(i) { hits += 10 }
+                if cand.anchor == "start", arrowsOut.contains(i) { hits += 10 }
                 if hits < bestScore {
                     bestScore = hits
                     chosen = cand

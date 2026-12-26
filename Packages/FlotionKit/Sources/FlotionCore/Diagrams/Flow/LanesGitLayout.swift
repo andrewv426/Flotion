@@ -34,7 +34,7 @@ enum LanesGitLayout {
         let branchY: [Double] = model.branches.indices.map { startY + Double($0) * rowSpacing }
         var commitPos: [FlowPoint] = []
         var routed: [Connection]?
-        for _ in 0..<10 {
+        for _ in 0..<24 {
             commitPos = model.commits.map { c in
                 FlowPoint(x: startX + Double(c.column) * colStep, y: branchY[c.branchIndex])
             }

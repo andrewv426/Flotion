@@ -113,7 +113,10 @@ enum LanesLayout {
         let placedMarkers = placeMarkers(model.markers, axis: axis, measure: measure)
         let markerRows = (placedMarkers.map(\.row).max() ?? -1) + 1
         let geo = computeRows(model, markerRows: markerRows)
-        let placedBars = placeBars(model, axis: axis, geo: geo, measure: measure)
+        // Arrows depend on bar boxes only, so route first and then keep outside labels off them.
+        let placedBarsForRoutes = placeBars(model, axis: axis, geo: geo, measure: measure)
+        let routed = routeDependencies(model, placedBars: placedBarsForRoutes, markerXs: placedMarkers.map(\.x), axis: axis)
+        let placedBars = placeBars(model, axis: axis, geo: geo, routes: routed.routes, measure: measure)
 
         let placedSignals = model.signals.enumerated().map { i, sig in
             buildSignalGeometry(sig, yTop: geo.signalY[i], yBot: geo.signalY[i] + signalHeight, axis: axis, measure: measure)
@@ -139,7 +142,6 @@ enum LanesLayout {
         let unitWidth = axis.unitText.map { measure($0, size: 12, medium: false) } ?? 0
         let maxContentX = max(axis.right, barLabelMaxX, markerMaxX, lastTickRight)
 
-        let routed = routeDependencies(model, placedBars: placedBars, markerXs: placedMarkers.map(\.x), axis: axis)
         let placedDeps = routed.routes
         let unroutable = routed.failed.map { index -> FlowIssue in
             let dep = model.dependencies[index]

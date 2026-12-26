@@ -113,10 +113,10 @@ extension LanesGitLayout {
             return out
         }
 
-        /// Different diagonal slopes, so several lines can leave one commit without sharing a stretch.
+        /// Diagonal runs for a horizontal span, at slopes far enough apart that lines leaving one commit stay distinct.
         static func slopes(_ span: Double) -> [Double] {
             guard span > 0 else { return [] }
-            return [1, 0.75, 0.5, 0.35, 0.25].map { span * $0 }
+            return [1, 0.2, 3, 0.45, 2.2, 0.1, 5].map { span * $0 }
         }
 
         /// A segment is clear when it misses every commit it does not start or end at, and crosses drawn lines only
@@ -145,8 +145,11 @@ extension LanesGitLayout {
             let qx = o.a.x - s.a.x, qy = o.a.y - s.a.y
             if abs(denom) < 1e-9 {
                 // Parallel: shared stretch if collinear and overlapping.
-                // Parallel lines closer than 3.5 pt read as one line.
-                guard abs(qx * d1y - qy * d1x) / max(1, hypot(d1x, d1y)) < LanesRouter.lineTolerance else { return false }
+                // Parallel lines closer than 3.5 pt read as one line. Verticals also keep a column apart from each
+                // other so that each one has its own place in a gap.
+                let gap = abs(qx * d1y - qy * d1x) / max(1, hypot(d1x, d1y))
+                if abs(d1x) < 0.5 { return gap < 8 }
+                guard gap < LanesRouter.lineTolerance else { return false }
                 let len2 = d1x * d1x + d1y * d1y
                 guard len2 > 0 else { return false }
                 let t0 = (qx * d1x + qy * d1y) / len2
@@ -157,7 +160,11 @@ extension LanesGitLayout {
             let u = (qx * d1y - qy * d1x) / denom
             guard t >= -1e-9, t <= 1 + 1e-9, u >= -1e-9, u <= 1 + 1e-9 else { return false }
             let p = FlowPoint(x: s.a.x + t * d1x, y: s.a.y + t * d1y)
-            if dots.contains(where: { hypot($0.x - p.x, $0.y - p.y) < dotClearance }) { return false }
+            if dots.contains(where: { hypot($0.x - p.x, $0.y - p.y) < dotClearance }) {
+                // Two lines leaving one commit may not run nearly alongside each other.
+                let cos = (d1x * d2x + d1y * d2y) / max(1e-9, hypot(d1x, d1y) * hypot(d2x, d2y))
+                return abs(cos) > 0.985
+            }
             let proper = t > 1e-6 && t < 1 - 1e-6 && u > 1e-6 && u < 1 - 1e-6
             let perpendicular = abs(d1x * d2x + d1y * d2y) < 1e-6 * hypot(d1x, d1y) * hypot(d2x, d2y) + 1e-9
             return !(proper && perpendicular)
