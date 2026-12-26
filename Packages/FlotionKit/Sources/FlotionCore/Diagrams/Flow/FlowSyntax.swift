@@ -261,17 +261,33 @@ public enum FlowSyntax {
     }
 
     /// Formats a number concisely without trailing `.0` or `-0`.
+    /// Below `0.01`, keeps about three significant digits (fixed decimal down to `1e-6`, scientific down to `1e-12`).
     public static func formatNumber(_ value: Double) -> String {
-        guard value.isFinite else { return "0" }
+        guard value.isFinite, value != 0 else { return "0" }
+        let magnitude = abs(value)
+        if magnitude < 1e-12 { return "0" }
+        if magnitude < 1e-6 {
+            let parts = String(format: "%.2e", value).split(separator: "e")
+            guard parts.count == 2, let exp = Int(parts[1]) else { return "0" }
+            return "\(trimDecimalZeros(String(parts[0])))e\(exp)"
+        }
+        if magnitude < 0.01 {
+            let decimals = max(0, 2 - Int(floor(log10(magnitude))))
+            return trimDecimalZeros(String(format: "%.\(decimals)f", value))
+        }
         let rounded = (value * 100).rounded() / 100
         if rounded == 0 { return "0" }
         if rounded == rounded.rounded(), abs(rounded) < 1e15 {
             return String(Int(rounded))
         }
-        var s = String(format: "%.2f", rounded)
-        while s.hasSuffix("0") { s.removeLast() }
-        if s.hasSuffix(".") { s.removeLast() }
-        return s
+        return trimDecimalZeros(String(format: "%.2f", rounded))
+    }
+
+    private static func trimDecimalZeros(_ s: String) -> String {
+        var out = s
+        while out.hasSuffix("0") { out.removeLast() }
+        if out.hasSuffix(".") { out.removeLast() }
+        return out
     }
 
     // MARK: Shared grammar helpers
@@ -327,6 +343,7 @@ public enum FlowSyntax {
     /// The option within two edits of `word`, if there is one. Short words get less leeway, and one- or
     /// two-letter words none: every other short id is "close" to them, which would only mislead.
     public static func closest(_ word: String, in options: [String]) -> String? {
+        guard word.prefix(65).count <= 64 else { return nil }
         let a = Array(word.lowercased())
         var best: String?
         var bestDistance = a.count <= 2 ? 1 : a.count <= 4 ? 2 : 3

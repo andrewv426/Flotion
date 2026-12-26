@@ -199,24 +199,16 @@ private enum PlotPie {
 
                 let needsLeader = slot.pushed || slot.span < leaderThreshold
                 if needsLeader {
-                    let rx = radius * sin(slot.mid), ry = -radius * cos(slot.mid)
-                    let kx = (radius + 10) * sin(slot.mid), ky = -(radius + 10) * cos(slot.mid)
-                    let ex = slot.x - slot.side * 5
-                    let stubX = slot.x - slot.side * 12
-                    // Horizontal final stub keeps crowded label stacks aligned cleanly.
-                    let ld: String
-                    if abs(ky - slot.y) <= 2 || (slot.side * (stubX - kx) <= 0) {
-                        ld = "M\(FlowScene.n(rx)),\(FlowScene.n(ry))L\(FlowScene.n(ex)),\(FlowScene.n(slot.y))"
-                    } else {
-                        ld = "M\(FlowScene.n(rx)),\(FlowScene.n(ry))L\(FlowScene.n(stubX)),\(FlowScene.n(slot.y))L\(FlowScene.n(ex)),\(FlowScene.n(slot.y))"
-                    }
+                    let leader = leaderPath(slot: slot)
                     leaderStates[slot.index] = FlowScene.MarkState(
-                        on: true, dim: item.dim, d: ld, text: "", x: 0, y: 0, tone: markTone, active: item.active
+                        on: true, dim: item.dim, d: leader.d, text: "", x: 0, y: 0, tone: markTone, active: item.active
                     )
-                    minX = min(minX, rx, stubX, ex)
-                    maxX = max(maxX, rx, stubX, ex)
-                    minY = min(minY, ry, slot.y)
-                    maxY = max(maxY, ry, slot.y)
+                    for point in leader.points {
+                        minX = min(minX, point.0)
+                        maxX = max(maxX, point.0)
+                        minY = min(minY, point.1)
+                        maxY = max(maxY, point.1)
+                    }
                 }
 
                 let leftEdge = slot.side > 0 ? slot.x : slot.x - widest
@@ -231,7 +223,6 @@ private enum PlotPie {
             rawPlacements.append((sliceStates, rimState, leaderStates, allSlots))
         }
 
-        // Resolve final anchors and build label/tag states using the shared side information.
         for idx in 0..<count {
             let anchor = sidesUsed[idx] == [-1] ? "end" : "start"
             marks[count + 1 + count + idx].anchor = anchor
@@ -297,42 +288,101 @@ private enum PlotPie {
         return out
     }
 
+    private static func leaderPath(slot: LabelSlot) -> (d: String, points: [(Double, Double)]) {
+        let rx = radius * sin(slot.mid), ry = -radius * cos(slot.mid)
+        let p = (rx, ry)
+        let ex = slot.x - slot.side * 5
+        let stubX = slot.x - slot.side * 12
+        let s = (stubX, slot.y)
+        let e = (ex, slot.y)
+
+        if abs(ry - slot.y) <= 2, slot.side * (ex - rx) > 0, segmentOutsideCircle(p, e) {
+            return (polyline([p, e]), [p, e])
+        }
+        if slot.side * (stubX - rx) >= 0, segmentOutsideCircle(p, s), segmentOutsideCircle(s, e) {
+            return (polyline([p, s, e]), [p, s, e])
+        }
+
+        let rk = radius + 12
+        let k = (rk * sin(slot.mid), -rk * cos(slot.mid))
+        if segmentOutsideCircle(k, s), segmentOutsideCircle(s, e) {
+            return (polyline([p, k, s, e]), [p, k, s, e])
+        }
+
+        // Route around the side shoulder outside the circle when a direct chord would cut across a slice.
+        let bx = slot.side * max(abs(stubX), rk + 2)
+        let points = [p, k, (bx, k.1), (bx, slot.y), e]
+        return (polyline(points), points)
+    }
+
+    private static func polyline(_ points: [(Double, Double)]) -> String {
+        points.enumerated().map { idx, pt in
+            "\(idx == 0 ? "M" : "L")\(FlowScene.n(pt.0)),\(FlowScene.n(pt.1))"
+        }.joined()
+    }
+
+    private static func segmentOutsideCircle(_ a: (Double, Double), _ b: (Double, Double)) -> Bool {
+        let dx = b.0 - a.0, dy = b.1 - a.1
+        let lenSq = dx * dx + dy * dy
+        let aDistSq = a.0 * a.0 + a.1 * a.1
+        if aDistSq <= radius * radius + 1e-6 {
+            return a.0 * dx + a.1 * dy >= 0
+        }
+        guard lenSq > 0 else { return aDistSq >= radius * radius }
+        let t = max(0, min(1, -(a.0 * dx + a.1 * dy) / lenSq))
+        let cx = a.0 + t * dx, cy = a.1 + t * dy
+        return cx * cx + cy * cy >= (radius + 0.5) * (radius + 0.5)
+    }
+
     private static func placeLabels(_ slots: inout [LabelSlot], side: Double) {
         guard !slots.isEmpty else { return }
         slots.sort { a, b in
-            if a.idealY != b.idealY { return a.idealY < b.idealY }
+            if a.mid != b.mid { return side > 0 ? a.mid < b.mid : a.mid > b.mid }
             return a.index < b.index
         }
 
+        // Keep clusters near 12 or 6 o'clock expanding away from the circle so leaders never cut across slices.
+        var groups: [Range<Int>] = slots.indices.map { $0..<$0 + 1 }
         var ys = slots.map(\.idealY)
-        // Pass 1: push downward from idealY so no two labels overlap.
-        for i in 1..<slots.count {
-            let minY = ys[i - 1] + slots[i - 1].height / 2 + slots[i].height / 2 + rowGap
-            if ys[i] < minY { ys[i] = minY }
-        }
-        // Only lift the stack if it ran past the bottom margin, keeping top labels near their slices.
-        let softTop = -(radius + 24)
-        let softBottom = radius + 28
-        if ys[ys.count - 1] > softBottom {
-            let excess = ys[ys.count - 1] - softBottom
-            let maxLift = max(0, ys[0] - softTop)
-            let lift = min(excess, maxLift)
-            if lift > 0 {
-                for i in ys.indices { ys[i] -= lift }
+
+        func position(_ range: Range<Int>) {
+            let meanIdeal = range.reduce(0.0) { $0 + slots[$1].idealY } / Double(range.count)
+            let gaps = range.dropLast().map { i in
+                slots[i].height / 2 + slots[i + 1].height / 2 + rowGap
+            }
+            let totalSpan = gaps.reduce(0.0, +)
+            var y: Double
+            if meanIdeal < -radius * 0.5 {
+                y = slots[range.upperBound - 1].idealY - totalSpan
+            } else if meanIdeal > radius * 0.5 {
+                y = slots[range.lowerBound].idealY
+            } else {
+                y = meanIdeal - totalSpan / 2
+            }
+            ys[range.lowerBound] = y
+            for (offset, gap) in gaps.enumerated() {
+                y += gap
+                ys[range.lowerBound + offset + 1] = y
             }
         }
-        // Wait: if bottom is still crowded, push upward from the bottom with minimum gap (allows top to move gently).
-        if ys.count > 1, ys[ys.count - 1] > softBottom {
-            ys[ys.count - 1] = min(ys[ys.count - 1], softBottom + Double(ys.count) * 2)
-            for i in stride(from: ys.count - 2, through: 0, by: -1) {
-                let maxY = ys[i + 1] - slots[i + 1].height / 2 - slots[i].height / 2 - rowGap
-                if ys[i] > maxY { ys[i] = maxY }
+
+        while true {
+            var merged = false
+            var i = 0
+            while i + 1 < groups.count {
+                let left = groups[i], right = groups[i + 1]
+                let a = left.upperBound - 1, b = right.lowerBound
+                let minGap = slots[a].height / 2 + slots[b].height / 2 + rowGap
+                if ys[b] - ys[a] < minGap {
+                    let combined = left.lowerBound..<right.upperBound
+                    groups.replaceSubrange(i...i + 1, with: [combined])
+                    position(combined)
+                    merged = true
+                    break
+                }
+                i += 1
             }
-        }
-        // Re-center only slightly when total displacement is symmetric and small.
-        if ys[0] < softTop {
-            let push = softTop - ys[0]
-            for i in ys.indices { ys[i] += push }
+            if !merged { break }
         }
 
         let anyPushed = slots.indices.contains { abs(ys[$0] - slots[$0].idealY) > 6 }
@@ -344,7 +394,7 @@ private enum PlotPie {
             slots[i].pushed = abs(y - slots[i].idealY) > 6
             let dy = abs(y)
             let clearance = radius + 16
-            let arcX = dy < clearance ? (clearance * clearance - dy * dy).squareRoot() + 6 : 16
+            let arcX = dy < clearance ? (clearance * clearance - dy * dy).squareRoot() + 12 : 16
             let idealX = abs((radius + labelGap) * sin(slots[i].mid))
             let x = anyPushed ? max(arcX, columnX) : max(arcX, idealX)
             slots[i].x = side * x

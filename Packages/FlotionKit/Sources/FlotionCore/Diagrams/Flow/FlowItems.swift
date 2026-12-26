@@ -402,7 +402,7 @@ public enum FlowItems {
 
         if let colon = FlowSyntax.splitFirst(body, on: ":") {
             head = colon.head
-            if let eq = FlowSyntax.splitFirst(colon.tail, on: "=") {
+            if allowNumbers, let eq = FlowSyntax.splitFirst(colon.tail, on: "=") {
                 newLabel = FlowSyntax.unquote(eq.head)
                 rawNumbers = eq.tail
             } else {
@@ -521,7 +521,7 @@ public enum FlowItems {
 
         if let colon = FlowSyntax.splitFirst(s, on: ":") {
             head = colon.head
-            if let eq = FlowSyntax.splitFirst(colon.tail, on: "=") {
+            if allowNumbers, let eq = FlowSyntax.splitFirst(colon.tail, on: "=") {
                 label = FlowSyntax.unquote(eq.head)
                 rawNumbers = eq.tail
             } else {
