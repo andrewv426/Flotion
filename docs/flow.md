@@ -81,6 +81,30 @@ step "Exam week": Study time doubles and sleep drops.
 - Labels and values sit outside the circle; small or crowded slices move vertically without overlapping and connect with a thin leader line.
 - `plot pie` takes no extra arguments after the header.
 
+## `sets`
+
+Venn and Euler diagrams of two or three sets for probability, logic, and membership. Circle placement is fixed and symmetric; areas are not drawn to scale.
+
+```flow
+sets
+universe: Ω
+a: Even
+b: Prime
+a & b: 2
+a only: 4, 6, 8
+b only: 3, 5, 7
+outside: 1, 9
+mark a & b: accent
+```
+
+- Declare 2 or 3 sets with `a: Name`. Use `universe: Ω` to draw and name the surrounding box; using `outside` implies the box.
+- Regions: `a`, `a & b`, `a | b`, `a only`, `a & b only`, `a & b & c`, `outside`, and `outside <expr>` for complement (`outside a | b` is the complement of `a | b`). Order does not matter: `b & a` is `a & b`.
+- In three sets, `a & b: text` means the entire intersection (both `a & b only` and `a & b & c`), so its contents are shown outside with its region name instead of inside one sub-region. Use `a & b only: text` for items in `a` and `b` but not `c`.
+- Relations: `a apart b` draws two separate circles and `a in b` draws `a` inside `b`. Contradictions such as contents in `a & b` of separate sets are rejected.
+- Contents are plain text (numbers, words, or expressions such as `P(A) = 0.3`). Contents that do not fit inside a region wrap. A tag that does not fit goes outside on its own thin leader line, and the value stays inside when it fits. If neither fits, the whole block goes outside. A leader ends inside its region at the point that crosses the fewest circle edges, and it never runs through text or along a point where two circles meet.
+- Marks fill exact regions with no internal seams and no double shading. When two marks cover the same place, the later mark wins.
+- `sets` supports `mark`, `focus`, `tag`, `set`, `hide`, `show`, and `step "Title": caption`. Reserved set ids: `only`, `outside`, `universe`, `apart`, `in`.
+
 ## Forms registry
 
 Forms are registered in `FlowForms.all` (`Packages/FlotionKit/Sources/FlotionCore/Diagrams/Flow/FlowForms.swift`). New forms plug into `FlowSyntax`, `FlowItems`, and `FlowScene.Mark` without changing the player.
