@@ -74,6 +74,7 @@ private enum Cells {
     static let matrixRowGap = 0.0
     static let blockGap = 32.0
     static let minProportionalW = 340.0
+    static let maxProportionalW = 580.0
     static let headLen = 6.0
     static let headHalf = 2.8
 
@@ -920,12 +921,15 @@ private enum Cells {
             let strip = model.strips[si]
             if strip.isProportional {
                 let sumSizes = strip.cells.reduce(0.0) { $0 + max(0.001, $1.size ?? 1) }
-                let minPerLabel = strip.cells.map { c -> Double in
+                let neededWidths = strip.cells.compactMap { c -> Double? in
+                    guard !c.isEmpty else { return nil }
                     let lw = measurer.width(c.text, size: 14, medium: true)
                     let sw = c.size.map { measurer.width(FlowSyntax.formatNumber($0) + unitSuffix, size: 12, medium: false) } ?? 0
-                    return (max(lw, sw) + 14) / (max(0.001, c.size ?? 1) / sumSizes)
+                    return (max(lw, sw) + 8.5) / (max(0.001, c.size ?? 1) / sumSizes)
                 }
-                let natural = min(580, max(minProportionalW, minPerLabel.min() ?? minProportionalW))
+                // Pick the smallest width within the cap that fits the maximum number of labels inside.
+                let fitWithinCap = neededWidths.filter { $0 <= maxProportionalW }.max() ?? minProportionalW
+                let natural = min(maxProportionalW, max(minProportionalW, fitWithinCap))
                 let idxNeed = strip.indexSpec != nil ? Double(strip.cells.count) * (stripMaxIndexW[si] + 10) : 0
                 rawRowTotalW[si] = max(natural, idxNeed)
             } else {
@@ -1387,7 +1391,19 @@ private enum Cells {
                             if let lIdx = slots.propOverflowLeaderIdx[ref] {
                                 let startY = ov.isAbove ? box.y : box.bottom
                                 let endY = ov.isAbove ? ov.y + (ov.subtext.isEmpty ? 8 : 20) : ov.y - 8
-                                let ld = "M\(FlowScene.n(box.midX)),\(FlowScene.n(startY))L\(FlowScene.n(ov.x)),\(FlowScene.n(endY))"
+                                // Keep the leader vertical whenever it can stay on the cell edge without hitting a neighbor label.
+                                let clampedX = min(max(ov.x, box.x + 2), box.right - 2)
+                                let verticalHitsNeighbor = positions.placedOverflowByRef.contains { otherRef, other in
+                                    otherRef.stripIndex == ref.stripIndex
+                                        && otherRef.cellIndex != ref.cellIndex
+                                        && other.isAbove == ov.isAbove
+                                        && (ov.isAbove ? other.y > ov.y : other.y < ov.y)
+                                        && clampedX >= other.x - other.w / 2 - 2
+                                        && clampedX <= other.x + other.w / 2 + 2
+                                }
+                                let leaderStartX = verticalHitsNeighbor ? box.midX : clampedX
+                                let leaderEndX = verticalHitsNeighbor ? ov.x : clampedX
+                                let ld = "M\(FlowScene.n(leaderStartX)),\(FlowScene.n(startY))L\(FlowScene.n(leaderEndX)),\(FlowScene.n(endY))"
                                 ms[lIdx] = FlowScene.MarkState(on: true, dim: st.dim, d: ld, tone: tone, active: st.active)
                             }
                             if let tIdx = slots.propOverflowTitleIdx[ref], !isEmptyNow {

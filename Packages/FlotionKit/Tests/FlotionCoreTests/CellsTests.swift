@@ -286,6 +286,21 @@ private func rectFromPath(_ d: String) -> (x: Double, y: Double, w: Double, h: D
         #expect(texts.contains("Checksum"))
     }
 
+    @Test func packetHeaderFitsVersionInsideAndKeepsLeadersVertical() throws {
+        let scene = try FlowScene(source: Self.packetHeader)
+        let leaders = scene.marks.enumerated()
+            .filter { $0.element.role == .leader && scene.steps[0].marks[$0.offset].on }
+            .map { scene.steps[0].marks[$0.offset] }
+        // Only ECN (2b) should overflow; Version (4b) fits inside once the strip widens within cap.
+        #expect(leaders.count == 1, "expected only ECN to overflow, got \(leaders.count) leaders")
+        let d = leaders[0].d
+        let nums = try #require(try? NSRegularExpression(pattern: #"[-+]?\d+(?:\.\d+)?"#))
+            .matches(in: d, range: NSRange(d.startIndex..., in: d))
+            .compactMap { Double(d[Range($0.range, in: d)!]) }
+        #expect(nums.count == 4)
+        #expect(abs(nums[0] - nums[2]) < 0.01, "expected vertical leader, got \(d)")
+    }
+
     @Test(arguments: [
         ("cells", 1, "at least one `row` or `column`"),
         ("cells extra\nrow a: 1, 2", 1, "no extra words"),
