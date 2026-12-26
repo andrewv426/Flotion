@@ -44,6 +44,8 @@ public enum FlowForms {
         plotPieForm,
         cellsForm,
         cellsTreemapForm,
+        lanesForm,
+        lanesGitForm,
         flowMindForm,
         flowSankeyForm,
     ]

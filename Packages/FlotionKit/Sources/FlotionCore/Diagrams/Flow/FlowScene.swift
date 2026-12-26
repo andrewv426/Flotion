@@ -140,7 +140,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
     /// Forms such as `plot pie`, `plot`, `lanes`, `cells`, `sets` and `sequence` build these.
     public struct Mark: Codable, Sendable, Equatable {
         public enum Role: String, Codable, Sendable, Equatable, CaseIterable {
-            case axis, grid, tick, area, band, line, dot, frame, title, value, note, leader
+            case axis, grid, tick, area, band, bar, line, dot, frame, title, value, note, leader
         }
         public enum Layer: String, Codable, Sendable, Equatable {
             case back, front
