@@ -41,7 +41,8 @@ if [[ $LIVE -eq 1 ]]; then export FLOTION_LIVE_AI=1; fi
 filtered "✘|Test run" swift test --package-path "$PKG" --skip FlotionPerfTests
 
 step "Performance budgets (release build)"
-filtered "PERF|✘|Test run" swift test --package-path "$PKG" -c release --filter FlotionPerfTests
+# One at a time: suites running side by side measure each other, not the code.
+filtered "PERF|✘|Test run" swift test --package-path "$PKG" -c release --no-parallel --filter FlotionPerfTests
 
 if [[ $APP -eq 1 ]]; then
   step "App build"
