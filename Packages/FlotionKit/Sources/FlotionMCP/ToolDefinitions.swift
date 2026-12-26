@@ -22,7 +22,7 @@ private let markdownNote = """
 
 private let diagramGuide = """
     Diagrams are written in Flow, a small text language. You say what exists and what changes at each step; \
-    Flotion places everything, draws the arrows and animates between steps. There are no coordinates, colours or sizes.
+    Flotion places everything, draws the arrows and animates between steps. There are no coordinates, colors or sizes.
 
     The reader sees each diagram as a figure in a textbook: "Fig. N" and its title above the drawing, the step \
     titles side by side along a line under it, and the current step's caption in full beneath them.
@@ -37,7 +37,7 @@ private let diagramGuide = """
       send a -> b: label                       a message travels between a and b, in that direction
       focus a, b                               dim everything else
       tag a, b: status                         a short status line inside the node
-      mark a: accent|good|warn|bad|muted|none  colour by meaning
+      mark a: accent|good|warn|bad|muted|none  color by meaning
       set a: New label
       hide a, b
       show a, b
@@ -60,7 +60,7 @@ private let diagramGuide = """
     - Step titles are one to three words, because they sit side by side on one line.
     - Each caption is one or two full sentences: what happens in this step and why.
     - Keep node and arrow labels to a few words; the explanation belongs in the captions.
-    - Mark good, warn or bad only when the colour means something, such as a cache hit, a miss or a failure.
+    - Mark good, warn or bad only when the color means something, such as a cache hit, a miss or a failure.
     - Figures are numbered in page order, so when the user says "Fig. 2" they mean the second diagram on the page.
 
     Example, titled "Opening a TCP connection":

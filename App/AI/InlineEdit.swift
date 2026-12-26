@@ -96,7 +96,7 @@ struct InlineEditView: View {
         ("Make shorter", "Make it shorter while keeping the key points."),
         ("Make longer", "Expand it with more detail, in the same voice."),
         ("More professional", "Rewrite it in a professional tone."),
-        ("Summarise", "Summarise it in two or three sentences."),
+        ("Summarize", "Summarize it in two or three sentences."),
     ]
 
     var body: some View {

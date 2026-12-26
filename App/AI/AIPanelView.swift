@@ -173,7 +173,7 @@ private struct EmptyChat: View {
     let ask: (String) -> Void
 
     private var suggestions: [String] {
-        ["Summarise this page", "List the action items on this page"]
+        ["Summarize this page", "List the action items on this page"]
             + (workspaceTools ? ["Draw a figure of this page"] : [])
     }
 

@@ -835,7 +835,7 @@ enum SelfTest {
             check(assistantMenuTitle() == "Hide Assistant", "with the panel open the menu offers Hide Assistant, got \(assistantMenuTitle() ?? "nil")")
             await pause(400)
             let before = model.editor?.blocks.count ?? 0
-            await model.sendChat("Summarise this page")
+            await model.sendChat("Summarize this page")
             await waitFor { !ai.chat.isRunning && ai.chat.messages.count == 2 }
             await waitFor { (model.editor?.blocks.count ?? 0) == before + 1 }
             let reply = ai.chat.messages.last
