@@ -81,6 +81,50 @@ step "Exam week": Study time doubles and sleep drops.
 - Labels and values sit outside the circle; small or crowded slices move vertically without overlapping and connect with a thin leader line.
 - `plot pie` takes no extra arguments after the header.
 
+## `sequence`
+
+Messages between participants over time. Left to right is who; top to bottom is when.
+
+```flow
+sequence
+user: Browser {shape: pill}
+api: API
+db: Database {shape: database}
+user -> api: GET /notes
+api -> api: Check the token
+group retry "Until it succeeds" {
+  api -> db: SELECT
+}
+db -> api: rows {style: dashed}
+note api: Cached for 60 s
+```
+
+Messages declared inside a step appear and travel in that step; `send a -> b: label` means the same. Groups can also open inside a step.
+
+```flow
+sequence
+client: Client {shape: pill}
+api: API
+db: Postgres {shape: database}
+step "Request": The client sends a request.
+  client -> api: POST /notes
+step "Retry": If the first query fails, the API tries again.
+  group retry "Until it succeeds" {
+    api -> db: INSERT
+  }
+step "Reply": The API confirms and caches the result.
+  db -> api: ok {style: dashed}
+  send api -> client: 201 Created {style: dashed}
+  note api: Cached for 60 s
+  mark client: good
+```
+
+- Participant shapes: `box` (default), `pill`, `circle`, `diamond`, `database`.
+- Message attributes: `{style: solid|dashed, type: forward|backward|bidirectional|undirected}`.
+- `focus`, `tag`, `mark`, `set`, `hide`, and `show` act on participants; focusing participants keeps the messages between them.
+- Limits: 12 participants, 60 messages, 30 notes, 20 groups, 60 steps.
+- `sequence` takes no extra arguments after the header and does not use `unit` or numbers.
+
 ## Forms registry
 
 Forms are registered in `FlowForms.all` (`Packages/FlotionKit/Sources/FlotionCore/Diagrams/Flow/FlowForms.swift`). New forms plug into `FlowSyntax`, `FlowItems`, and `FlowScene.Mark` without changing the player.
