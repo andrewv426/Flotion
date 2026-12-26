@@ -81,6 +81,32 @@ step "Exam week": Study time doubles and sleep drops.
 - Labels and values sit outside the circle; small or crowded slices move vertically without overlapping and connect with a thin leader line.
 - `plot pie` takes no extra arguments after the header.
 
+## `sets`
+
+Venn and Euler diagrams of two or three sets for probability, logic, and membership. Circle placement is fixed and symmetric; areas are not drawn to scale.
+
+```flow
+sets
+universe: Ω
+a: Even
+b: Prime
+a & b: 2
+a only: 4, 6, 8
+b only: 3, 5, 7
+outside: 1, 9
+mark a & b: accent
+```
+
+- Declare 2 or 3 sets with `a: Name`. Use `universe: Ω` to draw and name the surrounding box; using `outside` implies the box.
+- Regions: `a`, `a & b`, `a | b`, `a only`, `a & b only`, `a & b & c`, `outside`, and `outside <expr>` for complement (`outside a | b` is the complement of `a | b`). Order does not matter: `b & a` is `a & b`.
+- In three sets, `a & b: text` means the entire intersection (both `a & b only` and `a & b & c`), so its contents are shown outside with its region name instead of inside one sub-region. Use `a & b only: text` for items in `a` and `b` but not `c`.
+- `a only` is inside `a` and outside every other set, except sets that contain `a`. So with `a in b`, `a only` is `a` without the rest of `b`, and `z only` with `z in q` is Z without N.
+- Relations: `a apart b` draws two separate circles and `a in b` draws `a` inside `b`. Contradictions such as contents in `a & b` of separate sets are rejected.
+- Contents are plain text (numbers, words, or expressions such as `P(A) = 0.3`). A comma list breaks at its commas, one item per line when that fits. If contents do not fit, all circles grow together, up to 1.7 times, until they do; the figure stays within 708 pt. Contents that still do not fit inside an overlap go above or below the circles, centered on it. A tag that does not fit goes outside on its own thin leader line, and the value stays inside when it fits. A leader ends inside its region at the point that crosses the fewest circle edges, and it never runs through text or along a point where two circles meet. If a region has no such leader, its contents move under the figure as a note that names the region with set names, such as `Rational only: Q minus Z`. Contents keep 14 pt from a set name above or below it, or 10 pt beside it. When any region's contents need the smaller size, every region's contents use it, so they share one size and weight. A leader and its dot show only while their own text shows.
+- A composite region's note sits under the universe box and names its region with set names, such as `A & B: 0.20`. Names of sets above their circles share one line; a tag hangs under its name.
+- Marks fill exact regions with no internal seams and no double shading. When two marks cover the same place, the later mark wins.
+- `sets` supports `mark`, `focus`, `tag`, `set`, `hide`, `show`, and `step "Title": caption`. Reserved set ids: `only`, `outside`, `universe`, `apart`, `in`.
+
 ## Forms registry
 
 Forms are registered in `FlowForms.all` (`Packages/FlotionKit/Sources/FlotionCore/Diagrams/Flow/FlowForms.swift`). New forms plug into `FlowSyntax`, `FlowItems`, and `FlowScene.Mark` without changing the player.
