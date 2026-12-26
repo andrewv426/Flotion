@@ -244,14 +244,14 @@ public enum DiagramTemplate {
         .mark.dim.m-dot path { fill: color-mix(in srgb, var(--fl-bg) 72%, var(--tone, var(--fl-text))); }
         .mark.off { opacity: 0; }
         .mark path, .mark text { transition: fill .24s ease, stroke .24s ease; }
-        .mark[data-tone="accent"] { --tone: var(--fl-accent); --area: var(--fl-area-accent); --band-ink: var(--fl-accent); --band-pct: 18%; }
-        .mark[data-tone="good"] { --tone: var(--fl-good); --area: var(--fl-area-good); --band-ink: var(--fl-good); --band-pct: 18%; }
-        .mark[data-tone="warn"] { --tone: var(--fl-warn); --area: var(--fl-area-warn); --band-ink: var(--fl-warn); --band-pct: 18%; }
-        .mark[data-tone="bad"] { --tone: var(--fl-bad); --area: var(--fl-area-bad); --band-ink: var(--fl-bad); --band-pct: 18%; }
-        .mark[data-tone="muted"] { --tone: var(--fl-muted); --area: var(--fl-area-muted); --band-ink: var(--fl-muted); --band-pct: 7%; }
-        .mark[data-tone="n1"] { --area: var(--fl-n1); --band-ink: var(--fl-text); --band-pct: 22%; }
-        .mark[data-tone="n2"] { --area: var(--fl-n2); --band-ink: var(--fl-text); --band-pct: 12%; }
-        .mark[data-tone="n3"] { --area: var(--fl-n3); --band-ink: var(--fl-text); --band-pct: 5%; }
+        .mark[data-tone="accent"] { --tone: var(--fl-accent); --area: var(--fl-area-accent); }
+        .mark[data-tone="good"] { --tone: var(--fl-good); --area: var(--fl-area-good); }
+        .mark[data-tone="warn"] { --tone: var(--fl-warn); --area: var(--fl-area-warn); }
+        .mark[data-tone="bad"] { --tone: var(--fl-bad); --area: var(--fl-area-bad); }
+        .mark[data-tone="muted"] { --tone: var(--fl-muted); --area: var(--fl-area-muted); }
+        .mark[data-tone="n1"] { --area: var(--fl-n1); }
+        .mark[data-tone="n2"] { --area: var(--fl-n2); }
+        .mark[data-tone="n3"] { --area: var(--fl-n3); }
         .m-axis path { fill: none; stroke: var(--fl-line); stroke-width: 1.25; stroke-linecap: round; }
         .m-grid path { fill: none; stroke: var(--fl-rule); stroke-width: 1; }
         .m-tick path { fill: none; stroke: var(--fl-line); stroke-width: 1; }
@@ -260,8 +260,20 @@ public enum DiagramTemplate {
         .m-area.active[data-tone]:not([data-tone="n1"]):not([data-tone="n2"]):not([data-tone="n3"]):not([data-tone="muted"]) path {
           stroke: var(--fl-bg);
         }
-        /* Opaque tint: bars cover the grid and `at` lines behind them. */
-        .m-band path { fill: color-mix(in srgb, var(--fl-bg) calc(100% - var(--band-pct, 12%)), var(--band-ink, var(--fl-text))); stroke: none; }
+        .m-band path { fill: var(--area, var(--fl-n2)); stroke: none; }
+        /* Lanes bars are opaque tints of the band tones, so grid and `at` lines behind a bar do not show through it. */
+        .m-bar[data-tone="accent"] { --bar-ink: var(--fl-accent); --bar-pct: 18%; }
+        .m-bar[data-tone="good"] { --bar-ink: var(--fl-good); --bar-pct: 18%; }
+        .m-bar[data-tone="warn"] { --bar-ink: var(--fl-warn); --bar-pct: 18%; }
+        .m-bar[data-tone="bad"] { --bar-ink: var(--fl-bad); --bar-pct: 18%; }
+        .m-bar[data-tone="muted"] { --bar-ink: var(--fl-muted); --bar-pct: 7%; }
+        .m-bar[data-tone="n1"] { --bar-ink: var(--fl-text); --bar-pct: 22%; }
+        .m-bar[data-tone="n2"] { --bar-ink: var(--fl-text); --bar-pct: 12%; }
+        .m-bar[data-tone="n3"] { --bar-ink: var(--fl-text); --bar-pct: 5%; }
+        .m-bar path { fill: color-mix(in srgb, var(--fl-bg) calc(100% - var(--bar-pct, 12%)), var(--bar-ink, var(--fl-text))); stroke: none; }
+        /* A dimmed bar stays opaque: .28 of its tint over the page, so lines behind it stay hidden. */
+        .mark.dim.m-bar { opacity: 1; }
+        .mark.dim.m-bar path { fill: color-mix(in srgb, var(--fl-bg) calc(100% - .28 * var(--bar-pct, 12%)), var(--bar-ink, var(--fl-text))); }
         .m-line path { fill: none; stroke: var(--tone, var(--fl-line)); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
         .m-line.active:not([data-tone]) path { stroke: var(--fl-text); }
         .m-dot path { fill: var(--tone, var(--fl-text)); stroke: var(--fl-bg); stroke-width: 1.25; }
