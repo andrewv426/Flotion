@@ -179,6 +179,19 @@ public enum FlowSyntax {
         return ids
     }
 
+    /// `a -> b -> c, d, e` where all chain segments and comma-separated targets are valid ids.
+    public static func arrowFanOut(_ s: String) -> (chain: [String], targets: [String])? {
+        guard s.contains("->"), !hasInvalidArrow(s) else { return nil }
+        let segments = s.components(separatedBy: "->").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard segments.count >= 2 else { return nil }
+        let chain = Array(segments.dropLast())
+        guard chain.allSatisfy(isID) else { return nil }
+        let last = segments[segments.count - 1]
+        let rawTargets = last.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard !rawTargets.isEmpty, rawTargets.allSatisfy(isID) else { return nil }
+        return (chain, rawTargets)
+    }
+
     /// `a -> b` with both sides valid ids.
     public static func pair(_ s: String) -> (String, String)? {
         guard let ids = arrowChain(s), ids.count == 2 else { return nil }

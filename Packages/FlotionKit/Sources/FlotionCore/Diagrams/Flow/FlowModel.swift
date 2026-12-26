@@ -16,7 +16,18 @@ public struct FlowDiagram: Sendable, Equatable {
     public func nodeIndex(_ id: String) -> Int? { nodes.firstIndex { $0.id == id } }
 }
 
-public enum FlowShape: String, Sendable, CaseIterable { case box, pill, circle, diamond, database }
+public enum FlowShape: String, Sendable, CaseIterable { case box, pill, circle, diamond, database, start, end, table }
+
+/// One row inside a `table` node (e.g. an ER column or class member).
+public struct FlowTableRow: Sendable, Equatable, Codable {
+    public var name: String
+    public var type: String
+
+    public init(name: String, type: String) {
+        self.name = name
+        self.type = type
+    }
+}
 
 /// The only colours a diagram can use. Each is a role, so every diagram draws from one palette.
 public enum FlowTone: String, Sendable, CaseIterable, Codable { case accent, good, warn, bad, muted }
@@ -32,6 +43,7 @@ public struct FlowNode: Sendable, Equatable {
     /// Every label and status tag the node shows in any step. The layout sizes the node for the widest.
     public var labels: [String]
     public var tags: [String] = []
+    public var rows: [FlowTableRow] = []
 }
 
 public enum FlowEdgeKind: String, Sendable, Equatable, CaseIterable { case forward, backward, bidirectional, undirected }
@@ -61,9 +73,14 @@ public struct FlowEdge: Sendable, Equatable {
     public var line: Int
     /// The declared label plus every label a `send` puts on this edge.
     public var labels: [String]
+    /// Short end texts shown near `from` and `to` (e.g. `{from: 1, to: many}`).
+    public var fromText: String = ""
+    public var toText: String = ""
 }
 
 extension FlowEdge {
+    var isSelfLoop: Bool { from == to }
+
     func connects(_ a: String, _ b: String) -> Bool {
         (from == a && to == b) || (from == b && to == a)
     }
@@ -96,6 +113,7 @@ public enum FlowTarget: Sendable, Equatable {
     case node(String)
     case group(String)
     case edge(Int)
+    case row(node: String, row: Int)
 }
 
 /// What one line inside a step does. State verbs carry forward to later steps; `send` and `focus` last one step.
@@ -130,6 +148,7 @@ public struct FlowState: Sendable, Equatable {
         /// The step is about this node: it sends or receives, changes, or is in focus. When a step is
         /// about no visible node in particular, every node counts as active.
         public var active: Bool
+        public var rowTones: [Int: FlowTone] = [:]
     }
     public struct Edge: Sendable, Equatable {
         public var visible: Bool
@@ -161,13 +180,14 @@ public extension FlowDiagram {
     func states() -> [FlowState] {
         var hiddenNodes = Set<String>(), hiddenEdges = Set<Int>()
         var label: [String: String] = [:], tag: [String: String] = [:], tone: [String: FlowTone] = [:]
+        var rowTone: [String: [Int: FlowTone]] = [:]
         let members = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.members) })
         func ids(_ targets: [FlowTarget]) -> [String] {
             targets.flatMap { target -> [String] in
                 switch target {
                 case .node(let id): [id]
                 case .group(let id): members[id] ?? []
-                case .edge: []
+                case .edge, .row: []
                 }
             }
         }
@@ -192,7 +212,13 @@ public extension FlowDiagram {
                 case .focus(let targets): focus = (focus ?? []).union(ids(targets))
                 case .set(let node, let text): label[node] = text
                 case .tag(let targets, let text): for id in ids(targets) { tag[id] = text.isEmpty ? nil : text }
-                case .mark(let targets, let value): for id in ids(targets) { tone[id] = value }
+                case .mark(let targets, let value):
+                    for id in ids(targets) { tone[id] = value }
+                    for target in targets {
+                        if case .row(let nodeID, let rowIdx) = target {
+                            rowTone[nodeID, default: [:]][rowIdx] = value
+                        }
+                    }
                 case .send(let edge, let against, let text, let to): sends.append((edge, against, text, to))
                 }
             }
@@ -200,13 +226,14 @@ public extension FlowDiagram {
             var nodeStates = nodes.map { node in
                 FlowState.Node(visible: node.enter <= i && !hiddenNodes.contains(node.id),
                                dim: focus.map { !$0.contains(node.id) } ?? false,
-                               label: label[node.id] ?? node.label, tag: tag[node.id] ?? "", tone: tone[node.id], active: false)
+                               label: label[node.id] ?? node.label, tag: tag[node.id] ?? "", tone: tone[node.id], active: false,
+                               rowTones: rowTone[node.id] ?? [:])
             }
             var involved = focus ?? []
             for send in sends { involved.insert(edges[send.edge].from); involved.insert(edges[send.edge].to) }
             for k in nodeStates.indices {
                 let now = nodeStates[k], old = before[k]
-                let changed = now.visible != old.visible || now.label != old.label || now.tag != old.tag || now.tone != old.tone
+                let changed = now.visible != old.visible || now.label != old.label || now.tag != old.tag || now.tone != old.tone || now.rowTones != old.rowTones
                 nodeStates[k].active = !steps.isEmpty && (changed || involved.contains(nodes[k].id))
             }
             if !nodeStates.contains(where: { $0.visible && $0.active }) {

@@ -39,11 +39,30 @@ step "Query": The API reads the notes from Postgres.
   mark db: good
 ```
 
-- Shapes: `box` (default), `pill`, `circle`, `diamond`, `database`.
-- Edge attributes: `{type: forward|backward|bidirectional|undirected, style: solid|dashed}`.
-- Chains: `a -> b -> c`.
-- Groups: `group id "Title" { ... }`.
-- Limits: 80 nodes, 200 edges, 60 steps.
+- Shapes: `box` (default), `pill`, `circle`, `diamond`, `database`, `start` (filled dot), `end` (ringed dot). Labels on `start` and `end` are optional and sit outside the dot.
+- Tables: `table id "Title" { ... }` with rows split at the first `:` outside quotes, parentheses, and braces (max 24 rows). `mark table.row: accent` highlights a row.
+- Self arrows: `a -> a: retry` draws a loop beside the node (up to 3 per node with distinct labels).
+- Parallel arrows: two or more same-direction arrows between the same nodes are allowed when their labels differ. `send a -> b: label`, `show a -> b: label`, and `hide a -> b: label` pick the matching edge.
+- Edge attributes: `{type: forward|backward|bidirectional|undirected, style: solid|dashed, from: 1, to: many}`.
+- Chains and fan-out: `a -> b -> c` and `a -> b, c, d: label`.
+- Groups: `group id "Title" { ... }`. Tables may sit inside a group.
+- Limits: 80 nodes, 200 edges, 60 steps, 3 self arrows per node, 24 rows per table.
+
+```flow
+flow right
+init {shape: start}
+ready: Ready
+running: Running
+done {shape: end}
+init -> ready
+ready -> running: dispatch
+running -> running: tick
+running -> ready: preempt
+running -> done: exit
+step "Run": The process runs and ticks.
+  send running -> running: tick
+  mark running: accent
+```
 
 ## `plot pie`
 

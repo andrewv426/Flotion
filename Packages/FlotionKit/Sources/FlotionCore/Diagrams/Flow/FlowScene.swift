@@ -12,6 +12,28 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var d: String
         /// How far the text sits below centre (a database's lid pushes it down).
         public var sink: Double
+        /// Set only for extended node kinds (`"start"`, `"end"`, `"table"`).
+        public var kind: String?
+        /// Box dimensions and row layout, set only for `"table"` nodes.
+        public var w: Double?
+        public var h: Double?
+        public var rows: [FlowTableRow]?
+        public var headerH: Double?
+        public var rowH: Double?
+        /// External label offset and anchor, set only for `"start"` / `"end"` dots with text.
+        public var lx: Double?
+        public var ly: Double?
+        public var la: String?
+
+        public init(x: Double, y: Double, d: String, sink: Double,
+                    kind: String? = nil, w: Double? = nil, h: Double? = nil,
+                    rows: [FlowTableRow]? = nil, headerH: Double? = nil, rowH: Double? = nil,
+                    lx: Double? = nil, ly: Double? = nil, la: String? = nil) {
+            self.x = x; self.y = y; self.d = d; self.sink = sink
+            self.kind = kind; self.w = w; self.h = h
+            self.rows = rows; self.headerH = headerH; self.rowH = rowH
+            self.lx = lx; self.ly = ly; self.la = la
+        }
     }
     public struct Edge: Codable, Sendable, Equatable {
         /// The line trimmed for each arrowhead placement: far end, near end, both ends, or neither.
@@ -26,6 +48,27 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var anchor: String
         public var solid: Bool
         public var inGroup: Bool
+        /// Optional short end texts near `from` and `to`, omitted when unused.
+        public var fromText: String?
+        public var fx: Double?
+        public var fy: Double?
+        public var fa: String?
+        public var toText: String?
+        public var tx: Double?
+        public var ty: Double?
+        public var ta: String?
+
+        public init(lineHi: String, lineLo: String, lineBoth: String, lineNone: String,
+                    headHi: String, headLo: String, lx: Double, ly: Double, anchor: String,
+                    solid: Bool, inGroup: Bool,
+                    fromText: String? = nil, fx: Double? = nil, fy: Double? = nil, fa: String? = nil,
+                    toText: String? = nil, tx: Double? = nil, ty: Double? = nil, ta: String? = nil) {
+            self.lineHi = lineHi; self.lineLo = lineLo; self.lineBoth = lineBoth; self.lineNone = lineNone
+            self.headHi = headHi; self.headLo = headLo; self.lx = lx; self.ly = ly; self.anchor = anchor
+            self.solid = solid; self.inGroup = inGroup
+            self.fromText = fromText; self.fx = fx; self.fy = fy; self.fa = fa
+            self.toText = toText; self.tx = tx; self.ty = ty; self.ta = ta
+        }
     }
     public struct Group: Codable, Sendable, Equatable {
         public var x: Double
@@ -43,6 +86,12 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var tone: String?
         /// The step is about this node, so it draws in ink rather than at rest.
         public var active: Bool
+        /// Per-row tones for `"table"` nodes, omitted when no row is marked.
+        public var rowTones: [String?]?
+
+        public init(on: Bool, dim: Bool, label: String, tag: String, tone: String?, active: Bool, rowTones: [String?]? = nil) {
+            self.on = on; self.dim = dim; self.label = label; self.tag = tag; self.tone = tone; self.active = active; self.rowTones = rowTones
+        }
     }
     public struct EdgeState: Codable, Sendable, Equatable {
         public var on: Bool
@@ -246,17 +295,44 @@ public struct FlowScene: Codable, Sendable, Equatable {
         stepped = !diagram.steps.isEmpty
         titleWidth = diagram.steps.map { FlowText.width($0.title, size: 12, medium: true) }.max() ?? 0
         nodes = zip(diagram.nodes, layout.nodes).map { node, box in
-            Node(x: box.x, y: box.y, d: Self.outline(node.shape, w: box.w, h: box.h),
-                 sink: node.shape == .database ? FlowMetrics.databaseRy / 2 : 0)
+            let kind: String? = switch node.shape {
+            case .start: "start"
+            case .end: "end"
+            case .table: "table"
+            default: nil
+            }
+            let isTable = node.shape == .table
+            let isDot = node.shape == .start || node.shape == .end
+            return Node(x: box.x, y: box.y, d: Self.outline(node.shape, w: box.w, h: box.h),
+                        sink: node.shape == .database ? FlowMetrics.databaseRy / 2 : 0,
+                        kind: kind,
+                        w: isTable ? box.w : nil,
+                        h: isTable ? box.h : nil,
+                        rows: isTable ? node.rows : nil,
+                        headerH: isTable ? box.tableHeaderH : nil,
+                        rowH: isTable ? box.tableRowH : nil,
+                        lx: isDot ? box.labelOffset?.x : nil,
+                        ly: isDot ? box.labelOffset?.y : nil,
+                        la: isDot ? box.labelAnchor?.rawValue : nil)
         }
         edges = zip(diagram.edges, layout.edges).map { edge, path in
-            Edge(lineHi: Self.line(path.points, trimStart: false, trimEnd: true),
-                 lineLo: Self.line(path.points, trimStart: true, trimEnd: false),
-                 lineBoth: Self.line(path.points, trimStart: true, trimEnd: true),
-                 lineNone: Self.line(path.points, trimStart: false, trimEnd: false),
-                 headHi: Self.head(path.points, atEnd: true), headLo: Self.head(path.points, atEnd: false),
-                 lx: path.label.x, ly: path.label.y, anchor: path.labelAnchor.rawValue,
-                 solid: !edge.dashed, inGroup: path.insideGroup)
+            let hasFrom = !edge.fromText.isEmpty && path.fromLabel != nil
+            let hasTo = !edge.toText.isEmpty && path.toLabel != nil
+            return Edge(lineHi: Self.line(path.points, trimStart: false, trimEnd: true),
+                        lineLo: Self.line(path.points, trimStart: true, trimEnd: false),
+                        lineBoth: Self.line(path.points, trimStart: true, trimEnd: true),
+                        lineNone: Self.line(path.points, trimStart: false, trimEnd: false),
+                        headHi: Self.head(path.points, atEnd: true), headLo: Self.head(path.points, atEnd: false),
+                        lx: path.label.x, ly: path.label.y, anchor: path.labelAnchor.rawValue,
+                        solid: !edge.dashed, inGroup: path.insideGroup,
+                        fromText: hasFrom ? edge.fromText : nil,
+                        fx: hasFrom ? path.fromLabel?.x : nil,
+                        fy: hasFrom ? path.fromLabel?.y : nil,
+                        fa: hasFrom ? path.fromAnchor?.rawValue : nil,
+                        toText: hasTo ? edge.toText : nil,
+                        tx: hasTo ? path.toLabel?.x : nil,
+                        ty: hasTo ? path.toLabel?.y : nil,
+                        ta: hasTo ? path.toAnchor?.rawValue : nil)
         }
         groups = zip(diagram.groups, layout.groups).map { group, box in
             Group(x: box?.x ?? 0, y: box?.y ?? 0, w: box?.w ?? 0, h: box?.h ?? 0, title: group.title)
@@ -266,7 +342,13 @@ public struct FlowScene: Codable, Sendable, Equatable {
         steps = diagram.states().enumerated().map { i, state in
             Step(title: i < diagram.steps.count ? diagram.steps[i].title : "",
                  caption: i < diagram.steps.count ? diagram.steps[i].caption : "",
-                 nodes: state.nodes.map { NodeState(on: $0.visible, dim: $0.dim, label: $0.label, tag: $0.tag, tone: $0.tone?.rawValue, active: $0.active) },
+                 nodes: zip(diagram.nodes, state.nodes).map { dnode, snode in
+                     let rowTones: [String?]? = (dnode.shape == .table && !snode.rowTones.isEmpty)
+                         ? (0..<dnode.rows.count).map { snode.rowTones[$0]?.rawValue }
+                         : nil
+                     return NodeState(on: snode.visible, dim: snode.dim, label: snode.label, tag: snode.tag,
+                                      tone: snode.tone?.rawValue, active: snode.active, rowTones: rowTones)
+                 },
                  edges: zip(state.edges, layout.edges).map {
                      EdgeState(on: $0.visible, dim: $0.dim, live: $0.live, label: $0.label,
                                heads: Self.resolvedHeads($0.heads, flipped: $1.flipped))
@@ -332,9 +414,9 @@ public struct FlowScene: Codable, Sendable, Equatable {
                 + "V\(n(y + r))A\(n(r)),\(n(r)) 0 0 1 \(n(x + r)),\(n(y))Z"
         }
         switch shape {
-        case .box: return roundRect(FlowMetrics.boxRadius)
+        case .box, .table: return roundRect(FlowMetrics.boxRadius)
         case .pill: return roundRect(h / 2)
-        case .circle:
+        case .circle, .start, .end:
             let r = n(w / 2)
             return "M\(n(x)),0A\(r),\(r) 0 1 1 \(n(w / 2)),0A\(r),\(r) 0 1 1 \(n(x)),0Z"
         case .diamond:
