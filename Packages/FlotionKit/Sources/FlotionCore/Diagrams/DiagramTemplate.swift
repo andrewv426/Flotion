@@ -239,6 +239,9 @@ public enum DiagramTemplate {
 
         .mark { transition: opacity .26s var(--motion-ease); }
         .mark.dim { opacity: .28; }
+        /* A dimmed dot stays opaque, tinted toward the page, so a line behind it does not show through. */
+        .mark.dim.m-dot { opacity: 1; }
+        .mark.dim.m-dot path { fill: color-mix(in srgb, var(--fl-bg) 72%, var(--tone, var(--fl-text))); }
         .mark.off { opacity: 0; }
         .mark path, .mark text { transition: fill .24s ease, stroke .24s ease; }
         .mark[data-tone="accent"] { --tone: var(--fl-accent); --area: var(--fl-area-accent); --band-ink: var(--fl-accent); --band-pct: 18%; }
