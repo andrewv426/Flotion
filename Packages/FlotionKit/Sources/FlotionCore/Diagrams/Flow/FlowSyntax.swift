@@ -116,9 +116,19 @@ public enum FlowSyntax {
 
     /// Splits at the first occurrence of `separator` outside quotes, `{...}` and `(...)`.
     public static func splitFirst(_ s: String, on separator: Character) -> (head: String, tail: String)? {
+        split(s, on: separator, last: false)
+    }
+
+    /// Splits at the last occurrence. A label may contain the separator; a value never does.
+    public static func splitLast(_ s: String, on separator: Character) -> (head: String, tail: String)? {
+        split(s, on: separator, last: true)
+    }
+
+    private static func split(_ s: String, on separator: Character, last: Bool) -> (head: String, tail: String)? {
         var braceDepth = 0
         var parenDepth = 0
         var quoted = false
+        var found: String.Index?
         for index in s.indices {
             let c = s[index]
             if c == "\"" { quoted.toggle() }
@@ -128,11 +138,13 @@ public enum FlowSyntax {
             else if c == "(" { parenDepth += 1 }
             else if c == ")", parenDepth > 0 { parenDepth -= 1 }
             else if c == separator, braceDepth == 0, parenDepth == 0 {
-                return (s[..<index].trimmingCharacters(in: .whitespaces),
-                        s[s.index(after: index)...].trimmingCharacters(in: .whitespaces))
+                found = index
+                if !last { break }
             }
         }
-        return nil
+        guard let index = found else { return nil }
+        return (s[..<index].trimmingCharacters(in: .whitespaces),
+                s[s.index(after: index)...].trimmingCharacters(in: .whitespaces))
     }
 
     /// A trailing `{...}` that is not inside a quoted label.

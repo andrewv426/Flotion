@@ -93,10 +93,15 @@ import Testing
         } else {
             Issue.record("expected unknown form error for plot pei")
         }
-        if case .unknown(_, let line, let issue) = FlowForms.match("plot") {
-            #expect(line == 1 && issue.message.contains("unknown form `plot`"))
+        if case .form(let form, let body) = FlowForms.match("plot") {
+            #expect(form.name == "plot" && body.args.isEmpty)
         } else {
-            Issue.record("expected unknown form error for bare plot")
+            Issue.record("expected bare plot to match plot form")
+        }
+        if case .unknown(_, let line, let issue) = FlowForms.match("plot bar") {
+            #expect(line == 1 && issue.message.contains("did you mean `plot bars`?"))
+        } else {
+            Issue.record("expected unknown form error for plot bar")
         }
     }
 
@@ -231,6 +236,47 @@ import Testing
               set a = 2
             """)), allowNumbers: false)
         #expect(rejected.issues.map(\.line) == [2, 4])
+    }
+
+    @Test func encodesMarkHaloOnlyWhenTrue() throws {
+        let plain = FlowScene.Mark(role: .value)
+        let plainJSON = String(decoding: try JSONEncoder().encode(plain), as: UTF8.self)
+        #expect(!plainJSON.contains("halo"))
+        #expect(try JSONDecoder().decode(FlowScene.Mark.self, from: Data(plainJSON.utf8)).halo == false)
+
+        let haloed = FlowScene.Mark(role: .value, halo: true)
+        let haloJSON = String(decoding: try JSONEncoder().encode(haloed), as: UTF8.self)
+        #expect(haloJSON.contains("\"halo\":true"))
+        #expect(try JSONDecoder().decode(FlowScene.Mark.self, from: Data(haloJSON.utf8)).halo == true)
+
+        let scene = FlowScene(x: 0, y: 0, w: 40, h: 20, stepped: false, titleWidth: 0, marks: [haloed],
+                              steps: [FlowScene.Step(title: "", caption: "", marks: [FlowScene.MarkState(text: "8", x: 10, y: 10)])])
+        let html = DiagramTemplate.flowDocument(scene)
+        #expect(html.contains(".mark.halo text"))
+        #expect(html.contains("d.halo ? ' halo' : ''"))
+    }
+
+    @Test func supportsCustomSetValueHook() {
+        var payloads: [String] = []
+        let body = FlowBody(form: "expr", lines: FlowSyntax.lines("""
+            f: Base
+            step "Shift"
+              set f: Shifted = x + 1
+            step "Bad"
+              set f = bad
+            """))
+        let doc = FlowItems.parse(
+            body,
+            readSetValue: { _, raw, line, _ in
+                if raw == "bad" { return ([], [FlowIssue(line: line, message: "bad payload")]) }
+                payloads.append(raw)
+                return ([Double(payloads.count)], [])
+            }
+        )
+        #expect(doc.issues.count == 1 && doc.issues[0].line == 5 && doc.issues[0].message == "bad payload")
+        #expect(payloads == ["x + 1"])
+        let state = doc.states()[0].items[0]
+        #expect(state.label == "Shifted" && state.numbers == [1] && state.active)
     }
 }
 

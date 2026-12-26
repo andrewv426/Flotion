@@ -82,9 +82,33 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var x: Double
         public var y: Double
         public var anchor: String
+        /// Draws text with a stroke in the background color behind it, for labels over grid lines.
+        public var halo: Bool
 
-        public init(role: Role, layer: Layer = .front, x: Double = 0, y: Double = 0, anchor: String = "start") {
-            self.role = role; self.layer = layer; self.x = x; self.y = y; self.anchor = anchor
+        private enum CodingKeys: String, CodingKey { case role, layer, x, y, anchor, halo }
+
+        public init(role: Role, layer: Layer = .front, x: Double = 0, y: Double = 0, anchor: String = "start", halo: Bool = false) {
+            self.role = role; self.layer = layer; self.x = x; self.y = y; self.anchor = anchor; self.halo = halo
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            role = try c.decode(Role.self, forKey: .role)
+            layer = try c.decode(Layer.self, forKey: .layer)
+            x = try c.decode(Double.self, forKey: .x)
+            y = try c.decode(Double.self, forKey: .y)
+            anchor = try c.decode(String.self, forKey: .anchor)
+            halo = try c.decodeIfPresent(Bool.self, forKey: .halo) ?? false
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(role, forKey: .role)
+            try c.encode(layer, forKey: .layer)
+            try c.encode(x, forKey: .x)
+            try c.encode(y, forKey: .y)
+            try c.encode(anchor, forKey: .anchor)
+            if halo { try c.encode(halo, forKey: .halo) }
         }
     }
     public struct MarkState: Codable, Sendable, Equatable {

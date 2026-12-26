@@ -37,6 +37,10 @@ public struct FlowForm: Sendable {
 public enum FlowForms {
     public static let all: [FlowForm] = [
         plotPieForm,
+        plotForm,
+        plotBarsForm,
+        plotRadarForm,
+        plotQuadrantForm,
     ]
 
     /// The family words that claim the first line when followed by a subform (even an unknown one).
@@ -79,8 +83,12 @@ public enum FlowForms {
             }
         }
         if w1 != "flow", let form = all.first(where: { $0.name == w1 }) {
-            let tail = dropWords(first.text, count: 1)
-            return .form(form, FlowBody(form: form.name, args: tail, headerLine: first.number, lines: Array(allLines.dropFirst())))
+            // Avoid swallowing unknown subforms (like `plot pei`) when a family has multi-word forms.
+            let hasSubforms = all.contains { $0.name.hasPrefix(w1 + " ") }
+            if words.count == 1 || !hasSubforms {
+                let tail = dropWords(first.text, count: 1)
+                return .form(form, FlowBody(form: form.name, args: tail, headerLine: first.number, lines: Array(allLines.dropFirst())))
+            }
         }
         if familyWords.contains(w1) {
             let header = words.count >= 2 ? "\(rawFirst) \(words[1])" : rawFirst
