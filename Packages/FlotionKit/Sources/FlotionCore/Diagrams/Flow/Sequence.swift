@@ -78,7 +78,7 @@ private enum SequenceDiagramBuilder {
         "bi": "bidirectional", "both": "bidirectional", "two-way": "bidirectional", "twoway": "bidirectional",
         "none": "undirected", "plain": "undirected", "line": "undirected", "link": "undirected",
     ]
-    static let shapes = FlowShape.allCases.map(\.rawValue)
+    static let shapes = [FlowShape.box, .pill, .circle, .diamond, .database].map(\.rawValue)
     static let edgeKinds = FlowEdgeKind.allCases.map(\.rawValue)
     static let reserved: Set<String> = [
         "sequence", "step", "group", "note", "unit", "send", "show", "hide", "set", "tag", "mark", "focus",
@@ -400,7 +400,7 @@ private enum SequenceDiagramBuilder {
         for (key, value) in attrs {
             if key != "shape" {
                 doc.fail(line, "participants take `shape`, got `\(key)`")
-            } else if let known = FlowShape(rawValue: value) {
+            } else if shapes.contains(value), let known = FlowShape(rawValue: value) {
                 shape = known
             } else {
                 let guess = shapeAliases[value] ?? FlowSyntax.closest(value, in: shapes)
@@ -448,7 +448,7 @@ private enum SequenceDiagramBuilder {
             var w = max(84.0, textW + 32.0)
             var h = anyTagged ? 52.0 : 44.0
             switch shape {
-            case .box: break
+            case .box, .start, .end, .table: break
             case .pill: w += 8
             case .database: h += 10
             case .diamond: w = max(108, textW + 64); h = tagged ? 76 : 60

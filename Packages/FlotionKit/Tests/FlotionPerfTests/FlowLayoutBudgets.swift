@@ -20,6 +20,24 @@ import FlotionCore
         #expect(t.p95 < 10)
     }
 
+    @Test func layoutAtLimitsWithLoopsAndParallelArrows() {
+        var lines = (0..<40).map { "s\($0): Source \($0)" } + (0..<40).map { "t\($0): Target \($0)" }
+        // 40 self-loops (one per source) + 80 parallel edges (2 per s_i -> t_i) + 80 cross edges = 200 edges.
+        for i in 0..<40 {
+            lines.append("s\(i) -> s\(i): retry \(i)")
+            lines.append("s\(i) -> t\(i): req \(i)")
+            lines.append("s\(i) -> t\(i): ack \(i)")
+            lines.append("s\(i) -> t\((i * 7 + 11) % 40): side \(i)")
+            lines.append("s\(i) -> t\((i * 13 + 3) % 40): alt \(i)")
+        }
+        let source = lines.joined(separator: "\n")
+        let (diagram, issues) = FlowParser.parse(source)
+        #expect(issues.isEmpty, "\(issues)")
+        #expect(diagram.nodes.count == FlowParser.maxNodes && diagram.edges.count == FlowParser.maxEdges)
+        let t = measure("lay out 80 nodes and 200 edges with loops and parallels", runs: 20) { _ in _ = FlowLayout.compute(diagram) }
+        #expect(t.p95 < 10)
+    }
+
     @Test func largestPieParseAndLayout() {
         let source = """
             plot pie
