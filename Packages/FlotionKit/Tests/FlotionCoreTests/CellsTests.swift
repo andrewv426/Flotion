@@ -37,6 +37,19 @@ private func visibleTextRects(in scene: FlowScene, step: FlowScene.Step) -> [Tex
         }
         rects.append(TextRect(text: st.text, x: lx, y: st.y, w: w, h: h))
     }
+    for (idx, edge) in scene.edges.enumerated() {
+        let st = step.edges[idx]
+        guard st.on, !st.label.isEmpty else { continue }
+        let w = FlowText.width(st.label, size: 12, medium: false)
+        let h = 12 * 0.9
+        let lx: Double
+        switch edge.anchor {
+        case "middle": lx = edge.lx - w / 2
+        case "end": lx = edge.lx - w
+        default: lx = edge.lx
+        }
+        rects.append(TextRect(text: st.label, x: lx, y: edge.ly, w: w, h: h))
+    }
     return rects
 }
 
@@ -74,6 +87,293 @@ private func rectFromPath(_ d: String) -> (x: Double, y: Double, w: Double, h: D
     let ys = [nums[1], nums[3], nums[5], nums[7]]
     let minX = xs.min()!, maxX = xs.max()!, minY = ys.min()!, maxY = ys.max()!
     return (minX, minY, maxX - minX, maxY - minY)
+}
+
+private struct GeoSeg {
+    let x1, y1, x2, y2: Double
+    var isHorizontal: Bool { abs(y1 - y2) < 0.25 && abs(x1 - x2) > 0.25 }
+    var isVertical: Bool { abs(x1 - x2) < 0.25 && abs(y1 - y2) > 0.25 }
+    var minX: Double { min(x1, x2) }
+    var maxX: Double { max(x1, x2) }
+    var minY: Double { min(y1, y2) }
+    var maxY: Double { max(y1, y2) }
+}
+
+private struct ArrowGeo {
+    let segments: [GeoSeg]
+    let start: (x: Double, y: Double)
+    let tip: (x: Double, y: Double)
+    let headPts: [(x: Double, y: Double)]
+    let label: String
+    let labelRect: TextRect?
+}
+
+private func parseNumbers(in s: String) -> [Double] {
+    var out: [Double] = []
+    var i = s.startIndex
+    while i < s.endIndex {
+        let c = s[i]
+        if c == "-" || c == "+" || c.isNumber {
+            let start = i
+            i = s.index(after: i)
+            while i < s.endIndex && (s[i].isNumber || s[i] == ".") { i = s.index(after: i) }
+            if let v = Double(s[start..<i]) { out.append(v) }
+        } else {
+            i = s.index(after: i)
+        }
+    }
+    return out
+}
+
+private func parsePathSegments(_ d: String) -> ([GeoSeg], (x: Double, y: Double)?, (x: Double, y: Double)?) {
+    // Rebuild unrounded corner points from M, L, H, V, and Q control points so collinear overlaps
+    // near rounded corners (like colcol.flow) are caught too.
+    var corners: [(Double, Double)] = []
+    var cur: (Double, Double)?
+    var i = d.startIndex
+    while i < d.endIndex {
+        while i < d.endIndex && (d[i] == " " || d[i] == ",") { i = d.index(after: i) }
+        guard i < d.endIndex, d[i].isLetter else { break }
+        let cmd = d[i]
+        i = d.index(after: i)
+        let argStart = i
+        while i < d.endIndex && !d[i].isLetter { i = d.index(after: i) }
+        let nums = parseNumbers(in: String(d[argStart..<i]))
+        switch cmd {
+        case "M":
+            if nums.count >= 2 {
+                let p = (nums[0], nums[1])
+                corners.append(p); cur = p
+            }
+        case "L":
+            if nums.count >= 2 {
+                let p = (nums[0], nums[1])
+                corners.append(p); cur = p
+            }
+        case "H":
+            if let x = nums.first, let c = cur {
+                let p = (x, c.1)
+                corners.append(p); cur = p
+            }
+        case "V":
+            if let y = nums.first, let c = cur {
+                let p = (c.0, y)
+                corners.append(p); cur = p
+            }
+        case "Q":
+            if nums.count >= 4 {
+                corners.append((nums[0], nums[1]))
+                let p = (nums[2], nums[3])
+                corners.append(p); cur = p
+            }
+        default: break
+        }
+    }
+    // Collapse collinear intermediate points (from rounded corner entry/exit stubs).
+    var simplified: [(Double, Double)] = []
+    for p in corners {
+        if let last = simplified.last, hypot(p.0 - last.0, p.1 - last.1) < 0.05 { continue }
+        if simplified.count >= 2 {
+            let prev = simplified[simplified.count - 2]
+            let last = simplified[simplified.count - 1]
+            let sameY = abs(prev.1 - last.1) < 0.25 && abs(last.1 - p.1) < 0.25
+            let sameX = abs(prev.0 - last.0) < 0.25 && abs(last.0 - p.0) < 0.25
+            if sameX || sameY {
+                simplified[simplified.count - 1] = p
+                continue
+            }
+        }
+        simplified.append(p)
+    }
+    var segs: [GeoSeg] = []
+    for idx in 0..<max(0, simplified.count - 1) {
+        let a = simplified[idx], b = simplified[idx + 1]
+        if hypot(b.0 - a.0, b.1 - a.1) > 0.25 {
+            segs.append(GeoSeg(x1: a.0, y1: a.1, x2: b.0, y2: b.1))
+        }
+    }
+    return (segs, simplified.first, simplified.last)
+}
+
+private func extractArrows(in scene: FlowScene, step: FlowScene.Step) -> [ArrowGeo] {
+    var out: [ArrowGeo] = []
+    if !scene.edges.isEmpty {
+        for (i, edge) in scene.edges.enumerated() {
+            let st = step.edges[i]
+            guard st.on else { continue }
+            let (segs, first, last) = parsePathSegments(edge.lineHi)
+            let hNums = parseNumbers(in: edge.headHi)
+            let headPts: [(Double, Double)] = stride(from: 0, to: hNums.count - 1, by: 2).map { (hNums[$0], hNums[$0 + 1]) }
+            let tip = headPts.first ?? last ?? (0, 0)
+            let lblRect: TextRect? = st.label.isEmpty ? nil : {
+                let w = FlowText.width(st.label, size: 12, medium: false)
+                let h = 12 * 0.9
+                let lx: Double = edge.anchor == "middle" ? edge.lx - w / 2 : (edge.anchor == "end" ? edge.lx - w : edge.lx)
+                return TextRect(text: st.label, x: lx, y: edge.ly, w: w, h: h)
+            }()
+            out.append(ArrowGeo(segments: segs, start: first ?? (0, 0), tip: tip, headPts: headPts, label: st.label, labelRect: lblRect))
+        }
+        return out
+    }
+    // Fallback for old mark-based arrows so this test can verify the old code fails.
+    let headIndices = scene.marks.enumerated().filter { $0.element.role == .dot }.map(\.offset)
+    for hIdx in headIndices {
+        guard step.marks[hIdx].on else { continue }
+        let lineIdx = hIdx - 1
+        guard lineIdx >= 0 else { continue }
+        let (segs, first, last) = parsePathSegments(step.marks[lineIdx].d)
+        let hNums = parseNumbers(in: step.marks[hIdx].d)
+        let headPts: [(Double, Double)] = stride(from: 0, to: hNums.count - 1, by: 2).map { (hNums[$0], hNums[$0 + 1]) }
+        let tip = headPts.first ?? last ?? (0, 0)
+        var lbl = ""
+        var lblRect: TextRect?
+        if hIdx + 1 < scene.marks.count && scene.marks[hIdx + 1].role == .note {
+            let ls = step.marks[hIdx + 1]
+            if ls.on && !ls.text.isEmpty {
+                lbl = ls.text
+                let w = FlowText.width(ls.text, size: 12, medium: false)
+                let h = 12 * 0.9
+                let anchor = scene.marks[hIdx + 1].anchor
+                let lx: Double = anchor == "middle" ? ls.x - w / 2 : (anchor == "end" ? ls.x - w : ls.x)
+                lblRect = TextRect(text: ls.text, x: lx, y: ls.y, w: w, h: h)
+            }
+        }
+        out.append(ArrowGeo(segments: segs, start: first ?? (0, 0), tip: tip, headPts: headPts, label: lbl, labelRect: lblRect))
+    }
+    return out
+}
+
+private func segPointDist(_ s: GeoSeg, _ px: Double, _ py: Double) -> Double {
+    let dx = s.x2 - s.x1, dy = s.y2 - s.y1
+    let lenSq = dx * dx + dy * dy
+    if lenSq < 1e-9 { return hypot(px - s.x1, py - s.y1) }
+    let t = max(0, min(1, ((px - s.x1) * dx + (py - s.y1) * dy) / lenSq))
+    return hypot(px - (s.x1 + t * dx), py - (s.y1 + t * dy))
+}
+
+private func rectSegDist(_ r: TextRect, _ s: GeoSeg) -> Double {
+    if segIntersectsRect(s, r) { return 0 }
+    let corners = [(r.left, r.top), (r.right, r.top), (r.right, r.bottom), (r.left, r.bottom)]
+    var best = corners.map { segPointDist(s, $0.0, $0.1) }.min() ?? .infinity
+    for (px, py) in [(s.x1, s.y1), (s.x2, s.y2)] {
+        let cx = max(r.left, min(r.right, px))
+        let cy = max(r.top, min(r.bottom, py))
+        best = min(best, hypot(px - cx, py - cy))
+    }
+    return best
+}
+
+private func segIntersectsRect(_ s: GeoSeg, _ r: TextRect, pad: Double = 0) -> Bool {
+    let lx = r.left - pad, rx = r.right + pad, ty = r.top - pad, by = r.bottom + pad
+    if s.isHorizontal {
+        return s.y1 >= ty && s.y1 <= by && s.maxX >= lx && s.minX <= rx
+    } else if s.isVertical {
+        return s.x1 >= lx && s.x1 <= rx && s.maxY >= ty && s.minY <= by
+    }
+    // Check 20 samples along non-axis-aligned segment.
+    for k in 0...10 {
+        let t = Double(k) / 10.0
+        let px = s.x1 + t * (s.x2 - s.x1)
+        let py = s.y1 + t * (s.y2 - s.y1)
+        if px >= lx && px <= rx && py >= ty && py <= by { return true }
+    }
+    return false
+}
+
+private func segIntersectsTri(_ s: GeoSeg, _ pts: [(x: Double, y: Double)], pad: Double = 0.5) -> Bool {
+    guard pts.count >= 3 else { return false }
+    let minX = pts.map(\.x).min()! - pad
+    let maxX = pts.map(\.x).max()! + pad
+    let minY = pts.map(\.y).min()! - pad
+    let maxY = pts.map(\.y).max()! + pad
+    let r = TextRect(text: "", x: minX, y: (minY + maxY) / 2, w: maxX - minX, h: maxY - minY)
+    return segIntersectsRect(s, r)
+}
+
+private func checkArrowGeometry(source: String, label: String) throws -> [String] {
+    let scene = try FlowScene(source: source)
+    var errs: [String] = []
+    for (si, step) in scene.steps.enumerated() {
+        let arrows = extractArrows(in: scene, step: step)
+        // 1. Distinct ports (start and tip).
+        var endpoints: [(Double, Double, String)] = []
+        for (ai, a) in arrows.enumerated() {
+            endpoints.append((a.start.x, a.start.y, "arrow \(ai) start"))
+            endpoints.append((a.tip.x, a.tip.y, "arrow \(ai) tip"))
+        }
+        for i in endpoints.indices {
+            for j in (i + 1)..<endpoints.count {
+                if hypot(endpoints[i].0 - endpoints[j].0, endpoints[i].1 - endpoints[j].1) < 1.0 {
+                    errs.append("\(label) s\(si): shared port between \(endpoints[i].2) and \(endpoints[j].2) at (\(endpoints[i].0), \(endpoints[i].1))")
+                }
+            }
+        }
+        // 2. No shared collinear stretches; all crossings right-angle; no segment hits another arrowhead.
+        for i in arrows.indices {
+            for j in (i + 1)..<arrows.count {
+                for sa in arrows[i].segments {
+                    for sb in arrows[j].segments {
+                        if !((sa.isHorizontal && sb.isVertical) || (sa.isVertical && sb.isHorizontal) || (sa.isHorizontal && sb.isHorizontal) || (sa.isVertical && sb.isVertical)) {
+                            errs.append("\(label) s\(si): non-orthogonal arrow segment between \(i) and \(j)")
+                        }
+                        if sa.isHorizontal && sb.isHorizontal && abs(sa.y1 - sb.y1) < 0.5 {
+                            let overlap = min(sa.maxX, sb.maxX) - max(sa.minX, sb.minX)
+                            if overlap > 0.5 {
+                                errs.append("\(label) s\(si): arrows \(i) and \(j) share horizontal stretch y=\(sa.y1) len=\(overlap)")
+                            }
+                        }
+                        if sa.isVertical && sb.isVertical && abs(sa.x1 - sb.x1) < 0.5 {
+                            let overlap = min(sa.maxY, sb.maxY) - max(sa.minY, sb.minY)
+                            if overlap > 0.5 {
+                                errs.append("\(label) s\(si): arrows \(i) and \(j) share vertical stretch x=\(sa.x1) len=\(overlap)")
+                            }
+                        }
+                    }
+                }
+            }
+            for j in arrows.indices where j != i {
+                for sa in arrows[i].segments {
+                    if segIntersectsTri(sa, arrows[j].headPts) {
+                        errs.append("\(label) s\(si): arrow \(i) line touches arrow \(j) arrowhead")
+                    }
+                }
+            }
+        }
+        // 3. Arrowhead dimensions match FlowMetrics.
+        for (ai, a) in arrows.enumerated() where a.headPts.count == 3 {
+            let tip = a.headPts[0], b1 = a.headPts[1], b2 = a.headPts[2]
+            let midBx = (b1.x + b2.x) / 2, midBy = (b1.y + b2.y) / 2
+            let len = hypot(tip.x - midBx, tip.y - midBy)
+            let half = hypot(b1.x - b2.x, b1.y - b2.y) / 2
+            if abs(len - FlowMetrics.headLength) > 0.3 || abs(half - FlowMetrics.headHalf) > 0.3 {
+                errs.append("\(label) s\(si): arrow \(ai) head size \(String(format: "%.2f", len))x\(String(format: "%.2f", half)) != \(FlowMetrics.headLength)x\(FlowMetrics.headHalf)")
+            }
+        }
+        // 4. Arrow labels touch no line and are nearer to their own arrow than any other.
+        for (ai, a) in arrows.enumerated() {
+            guard let rect = a.labelRect else { continue }
+            var ownDist = Double.infinity
+            for s in a.segments {
+                if segIntersectsRect(s, rect, pad: 0.5) {
+                    errs.append("\(label) s\(si): label `\(a.label)` on arrow \(ai) touches its own line")
+                }
+                ownDist = min(ownDist, rectSegDist(rect, s))
+            }
+            for (aj, other) in arrows.enumerated() where aj != ai {
+                var otherDist = Double.infinity
+                for s in other.segments {
+                    if segIntersectsRect(s, rect, pad: 0.5) {
+                        errs.append("\(label) s\(si): label `\(a.label)` on arrow \(ai) touches arrow \(aj) line")
+                    }
+                    otherDist = min(otherDist, rectSegDist(rect, s))
+                }
+                if otherDist + 0.01 < ownDist {
+                    errs.append("\(label) s\(si): label `\(a.label)` on arrow \(ai) is closer to arrow \(aj) (\(String(format: "%.1f", otherDist)) < \(String(format: "%.1f", ownDist)))")
+                }
+            }
+        }
+    }
+    return errs
 }
 
 @Suite struct CellsTests {
@@ -234,9 +534,9 @@ private func rectFromPath(_ d: String) -> (x: Double, y: Double, w: Double, h: D
             step "Link"
               mem[0] -> mem[3]: next
             """)
-        let lineIdx = scene.marks.enumerated().first { $0.element.role == .line }!.offset
-        #expect(scene.steps[0].marks[lineIdx].on == false)
-        #expect(scene.steps[1].marks[lineIdx].on == true)
+        #expect(scene.edges.count == 1)
+        #expect(scene.steps[0].edges[0].on == false)
+        #expect(scene.steps[1].edges[0].on == true)
     }
 
     @Test func emptyCellWashFollowsValueInBothDirections() throws {
@@ -325,6 +625,140 @@ private func rectFromPath(_ d: String) -> (x: Double, y: Double, w: Double, h: D
     func reportsCellsErrorsByLine(source: String, line: Int, expected: String) {
         let issues = FlowForms.validate(source)
         #expect(issues.contains { $0.line == line && $0.message.contains(expected) }, "\(issues)")
+    }
+
+    @Test func arrowsNeverShareLinesOrTouchHeadsAndLabelsStayClear() throws {
+        let cases: [(String, String)] = [
+            ("probe-colcol", """
+                cells
+                column virt "Virtual": Page 0, Page 1, Page 2, Page 3
+                column phys "Physical": Frame 0, Frame 1, Frame 2, Frame 3, Frame 4
+                virt[0] -> phys[3]
+                virt[1] -> phys[0]
+                virt[3] -> phys[4]
+                mark phys[3]: accent
+                """),
+            ("probe-linked", """
+                cells
+                row heap "Heap": A, B, C, D, E, F
+                index heap = 0
+                heap[0] -> heap[3]: next
+                heap[3] -> heap[1]: next
+                heap[1] -> heap[5]
+                mark heap[0], heap[3], heap[1], heap[5]: accent
+                """),
+            ("probe-rowrow", """
+                cells
+                row dir "Page directory": 0, 1, 2, 3
+                row tab "Page table": 0x10, 0x11, _, 0x13, 0x14
+                row mem "Memory": a, b, c, d, e, f
+                dir[1] -> tab[0]: base
+                tab[3] -> mem[4]: frame
+                """),
+            ("two-level-page-table", """
+                cells
+                row pd "Page dir": p0, p1, p2, p3
+                row pt "Page table": t0, t1, _, t3, t4
+                row mem "Frames": f0, f1, f2, f3, f4, f5
+                index mem = 0x1000 by 0x1000
+                pd[0] -> pt[1]: dir0
+                pd[2] -> pt[3]: dir2
+                pt[1] -> mem[4]: pfn4
+                pt[3] -> mem[2]: pfn2
+                pd[1] -> mem[0]: huge
+                """),
+            ("col-to-col-many", """
+                cells
+                column v "Virtual": V0, V1, V2, V3, V4, V5
+                column p "Physical": F0, F1, F2, F3, F4, F5
+                v[0] -> p[3]: m0
+                v[1] -> p[0]: m1
+                v[2] -> p[5]: m2
+                v[3] -> p[2]: m3
+                v[4] -> p[4]: m4
+                v[5] -> p[1]: m5
+                """),
+            ("col-to-col-nonadj", """
+                cells
+                column a "A": a0, a1, a2
+                column b "B": b0, b1, b2
+                column c "C": c0, c1, c2
+                a[0] -> c[2]: far
+                a[1] -> b[0]: mid
+                b[2] -> c[0]: hop
+                c[1] -> a[2]: back
+                """),
+            ("row-to-col-and-col-to-row", """
+                cells
+                row r "Row": r0, r1, r2, r3
+                column c "Col": c0, c1, c2, c3
+                r[0] -> c[2]: down
+                r[2] -> c[0]: up
+                c[1] -> r[3]: ret
+                c[3] -> r[1]: ret2
+                """),
+            ("same-strip-col", """
+                cells
+                column st "List": N0, N1, N2, N3, N4
+                st[0] -> st[3]: next
+                st[3] -> st[1]: next
+                st[1] -> st[4]: next
+                """),
+            ("multi-arrows-per-cell", """
+                cells
+                row a "Src": x, y, z, w
+                row b "Dst": p, q, r, s
+                a[1] -> b[0]: e0
+                a[1] -> b[1]: e1
+                a[1] -> b[2]: e2
+                a[1] -> b[3]: e3
+                b[1] -> a[1]: back
+                a[0] -> a[0]: self
+                """),
+            ("page-table-existing", Self.pageTable),
+            ("ring-buffer-existing", Self.ringBuffer),
+        ]
+        var allErrs: [String] = []
+        for (name, src) in cases {
+            try assertNoTextOverlapOrClip(source: src, label: name)
+            allErrs.append(contentsOf: try checkArrowGeometry(source: src, label: name))
+        }
+        // Generated stress cases across all strip topologies, multiple arrows per cell, and indices.
+        var rng: UInt64 = 0xA220_5EED_0042
+        func next(_ upper: Int) -> Int {
+            rng = rng &* 6364136223846793005 &+ 1442695040888963407
+            return Int((rng >> 33) % UInt64(max(1, upper)))
+        }
+        for g in 0..<24 {
+            let numRows = g % 3 == 0 ? 3 : (g % 2 == 0 ? 2 : 1)
+            let numCols = g % 3 == 1 ? 3 : (g % 2 == 1 ? 2 : 0)
+            var lines = ["cells"]
+            var refs: [String] = []
+            for r in 0..<numRows {
+                let n = 3 + next(4)
+                let cells = (0..<n).map { "r\(r)_\($0)" }.joined(separator: ", ")
+                lines.append("row r\(r) \"R\(r)\": \(cells)")
+                if next(2) == 0 { lines.append("index r\(r) = 0") }
+                for c in 0..<n { refs.append("r\(r)[\(c)]") }
+            }
+            for k in 0..<numCols {
+                let n = 3 + next(4)
+                let cells = (0..<n).map { "c\(k)_\($0)" }.joined(separator: ", ")
+                lines.append("column c\(k) \"C\(k)\": \(cells)")
+                if next(2) == 0 { lines.append("index c\(k) = 0") }
+                for i in 0..<n { refs.append("c\(k)[\(i)]") }
+            }
+            let numArrows = 3 + next(6)
+            for a in 0..<numArrows {
+                let from = refs[next(refs.count)]
+                let to = refs[next(refs.count)]
+                let lbl = next(2) == 0 ? ": e\(a)" : ""
+                lines.append("\(from) -> \(to)\(lbl)")
+            }
+            let src = lines.joined(separator: "\n")
+            allErrs.append(contentsOf: try checkArrowGeometry(source: src, label: "gen-\(g)"))
+        }
+        #expect(allErrs.isEmpty, "Arrow geometry violations:\n\(allErrs.joined(separator: "\n"))")
     }
 
     @Test func enforcesCellsLimits() {

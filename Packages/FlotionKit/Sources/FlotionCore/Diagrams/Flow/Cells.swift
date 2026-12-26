@@ -35,7 +35,7 @@ public let cellsForm = FlowForm(
     summary: { scene in
         [
             "cells": scene.marks.filter { $0.role == .title }.count,
-            "arrows": scene.marks.filter { $0.role == .dot }.count,
+            "arrows": scene.edges.count,
         ]
     }
 )
@@ -66,17 +66,19 @@ private enum Cells {
     static let ptrArrowLen = 14.0
     static let ptrRowH = 16.0
     static let ptrGap = 5.0
-    static let arcBase = 16.0
-    static let arcStep = 20.0
-    static let arcLabelGap = 11.0
+    static let arcBase = 20.0
+    static let arcStep = 14.0
+    static let laneStep = 14.0
+    static let arcLabeledStep = 26.0
+    static let portSpacing = 12.0
+    static let stubPad = 16.0
+    static let segClearGap = 8.0
     static let rowGap = 24.0
     static let colGap = 32.0
     static let matrixRowGap = 0.0
     static let blockGap = 32.0
     static let minProportionalW = 340.0
     static let maxProportionalW = 580.0
-    static let headLen = 6.0
-    static let headHalf = 2.8
 
     static let reservedKeywords: Set<String> = ["row", "column", "col", "index", "pointer", "move", "at", "to", "by"]
 
@@ -718,10 +720,72 @@ private enum Cells {
         let propRowLabels: [Int: [PlacedLabel]]
     }
 
+    private enum Side: Hashable { case top, bottom, left, right }
+
+    private struct PortKey: Hashable {
+        let cell: CellRef
+        let side: Side
+    }
+
+    private enum ArrowTopology {
+        case sameRow(rowPos: Int)
+        case sameCol(colPos: Int)
+        case adjRowDown(upperPos: Int)
+        case adjRowUp(upperPos: Int)
+        case nonAdjRow(fromPos: Int, toPos: Int)
+        case adjColRight(leftPos: Int)
+        case adjColLeft(leftPos: Int)
+        case nonAdjCol(fromPos: Int, toPos: Int)
+        case rowToCol(rowPos: Int, colPos: Int, enterRight: Bool)
+        case colToRow(colPos: Int, rowPos: Int, exitRight: Bool)
+    }
+
+    private struct ArrowPlan {
+        let topologies: [ArrowTopology]
+        let exitSides: [Side]
+        let enterSides: [Side]
+        let rowPosOfStrip: [Int: Int]
+        let colPosOfStrip: [Int: Int]
+        let portsOnSide: [PortKey: Int]
+        let stripIsMatrixFollower: Set<Int>
+        let rowGapExtra: [Int: Double]       // gap below rowPos (for non-last rows)
+        let rowGapCrossLanes: [Int: [Int]]   // arrows using horizontal corridor below rowPos
+        let rowGapHasLabel: [Int: Bool]
+        let topRowLanes: [Int]               // arrows entering rowPos == 0 from top
+        let topRowHasLabel: Bool
+        let rowColLanes: [Int]               // arrows using horizontal corridor below last row
+        let rowColHasLabel: Bool
+        let rowColGapNeed: Double
+        let rightOuterLanes: [Int]           // arrows using vertical corridor right of all rows
+        let colGapExtra: [Int: Double]       // gap right of colPos (for non-last cols)
+        let colGapLanes: [Int: [Int]]        // arrows using vertical corridor right of colPos
+        let colGapHasLabel: [Int: Bool]
+        let leftColLanes: [Int]              // arrows using vertical corridor left of col 0
+        let leftColHasLabel: Bool
+        let rightColLanes: [Int]             // arrows using vertical corridor right of last col
+        let rightColHasLabel: Bool
+        let bottomOuterLanes: [Int]          // nonAdjCol arrows using bottom gutter
+        let arrowTrack: [Int]
+        let maxArcTracks: [Int]
+        let sameRowHasLabel: [Int: Bool]
+        let sameColHasLabel: [Int: Bool]
+    }
+
     private struct StripPositions {
         let cellBoxes: [[Box]]
         let stripTitlePos: [(x: Double, y: Double, anchor: String)]
         let placedOverflowByRef: [CellRef: PlacedLabel]
+        let topRowGutterTop: Double
+        let rowGapTops: [Int: Double]      // top Y of corridor below rowPos (after indices/arcs)
+        let rowGapBots: [Int: Double]      // bottom Y of corridor below rowPos (before next row's ptrs)
+        let rowColGutterTop: Double
+        let rowColGutterBot: Double
+        let rightOuterStartX: Double
+        let leftColGutterRight: Double
+        let colGapLefts: [Int: Double]
+        let colGapRights: [Int: Double]
+        let rightColGutterLeft: Double
+        let bottomOuterGutterTop: Double
         var minX: Double
         var maxX: Double
         var minY: Double
@@ -744,9 +808,6 @@ private enum Cells {
         var ptrShaftIdx: [Int] = []
         var ptrHeadIdx: [Int] = []
         var ptrLabelIdx: [Int] = []
-        var arrowLineIdx: [Int] = []
-        var arrowHeadIdx: [Int] = []
-        var arrowLabelIdx: [Int?] = []
     }
 
     private static func layout(doc: FlowItemDoc, model: Model) -> FlowScene {
@@ -754,15 +815,18 @@ private enum Cells {
         let states = doc.states()
         let pointerStates = computePointerStates(model: model, stepCount: states.count)
         let sizes = measureStripSizes(doc: doc, model: model, states: states, pointerStates: pointerStates, measurer: &measurer)
-        var positions = placeStrips(model: model, sizes: sizes, measurer: &measurer)
+        let plan = planArrowCorridors(model: model, sizes: sizes, measurer: &measurer)
+        var positions = placeStrips(model: model, sizes: sizes, plan: plan, measurer: &measurer)
         let arrowRoutes = routeArrows(
-            model: model, cellBoxes: positions.cellBoxes, arrowTrack: sizes.arrowTrack,
-            maxPtrStack: sizes.maxPtrStack, maxArcTracks: sizes.maxArcTracks,
+            model: model, sizes: sizes, plan: plan, positions: positions,
+            doc: doc, states: states, pointerStates: pointerStates,
             measurer: &measurer
         )
-        var (marks, slots) = allocateMarks(
+        let (marks, slots) = allocateMarks(
             doc: doc, model: model, states: states, sizes: sizes, positions: positions
         )
+        var edges: [FlowScene.Edge] = []
+        edges.reserveCapacity(arrowRoutes.count)
         for route in arrowRoutes {
             for pt in route.points {
                 positions.minX = min(positions.minX, pt.x); positions.maxX = max(positions.maxX, pt.x)
@@ -775,11 +839,12 @@ private enum Cells {
                 positions.minX = min(positions.minX, lx); positions.maxX = max(positions.maxX, rx)
                 positions.minY = min(positions.minY, route.labelY - 8); positions.maxY = max(positions.maxY, route.labelY + 8)
             }
-        }
-        for (ai, labelMark) in slots.arrowLabelIdx.enumerated() {
-            if let lm = labelMark {
-                marks[lm].anchor = arrowRoutes[ai].labelAnchor
-            }
+            edges.append(FlowScene.Edge(
+                lineHi: route.lineD, lineLo: "", lineBoth: "", lineNone: "",
+                headHi: route.headD, headLo: "",
+                lx: route.labelX, ly: route.labelY, anchor: route.labelAnchor,
+                solid: true, inGroup: false
+            ))
         }
         let steps = buildSteps(
             doc: doc, model: model, states: states, pointerStates: pointerStates,
@@ -796,6 +861,7 @@ private enum Cells {
             x: bx, y: by, w: bw, h: bh,
             stepped: !doc.steps.isEmpty,
             titleWidth: titleWidth,
+            edges: edges,
             marks: marks,
             steps: steps
         )
@@ -1052,34 +1118,320 @@ private enum Cells {
         )
     }
 
-    // Pass 3: compute final cell boxes, strip title anchors, overflow positions, and base bounds.
-    private static func placeStrips(
+    // Pass 3a: classify arrows, plan corridor lanes, and size cells/gaps before placing boxes.
+    private static func planArrowCorridors(
         model: Model,
         sizes: StripSizes,
         measurer: inout WidthCache
-    ) -> StripPositions {
-        let crossStripArrows = model.arrows.indices.filter {
-            model.arrows[$0].from.stripIndex != model.arrows[$0].to.stripIndex
-        }
-        var cellBoxes: [[Box]] = Array(repeating: [], count: model.strips.count)
-        var stripTitlePos: [(x: Double, y: Double, anchor: String)] = Array(repeating: (0, 0, "end"), count: model.strips.count)
-        var stripHasBottomArrow = Array(repeating: false, count: model.strips.count)
-        for ai in crossStripArrows {
-            let a = model.arrows[ai]
-            if model.strips[a.from.stripIndex].kind == .row { stripHasBottomArrow[a.from.stripIndex] = true }
-            if model.strips[a.to.stripIndex].kind == .row { stripHasBottomArrow[a.to.stripIndex] = true }
+    ) -> ArrowPlan {
+        var rowPosOfStrip: [Int: Int] = [:]
+        for (pos, si) in sizes.rowIndices.enumerated() { rowPosOfStrip[si] = pos }
+        var colPosOfStrip: [Int: Int] = [:]
+        for (pos, si) in sizes.colIndices.enumerated() { colPosOfStrip[si] = pos }
+
+        var topologies: [ArrowTopology] = []
+        var exitSides: [Side] = []
+        var enterSides: [Side] = []
+        var portsOnSide: [PortKey: Int] = [:]
+        var stripIsMatrixFollower = sizes.stripIsMatrixFollower
+
+        var rowGapCrossLanes: [Int: [Int]] = [:]
+        var rowGapHasLabel: [Int: Bool] = [:]
+        var topRowLanes: [Int] = []
+        var topRowHasLabel = false
+        var rowColLanes: [Int] = []
+        var rowColHasLabel = false
+        var rightOuterLanes: [Int] = []
+        var colGapLanes: [Int: [Int]] = [:]
+        var colGapHasLabel: [Int: Bool] = [:]
+        var leftColLanes: [Int] = []
+        var leftColHasLabel = false
+        var rightColLanes: [Int] = []
+        var rightColHasLabel = false
+        var bottomOuterLanes: [Int] = []
+        var sameRowHasLabel: [Int: Bool] = [:]
+        var sameColHasLabel: [Int: Bool] = [:]
+
+        let lastRowPos = sizes.rowIndices.count - 1
+        let lastColPos = sizes.colIndices.count - 1
+
+        for (ai, arrow) in model.arrows.enumerated() {
+            let sFrom = model.strips[arrow.from.stripIndex]
+            let sTo = model.strips[arrow.to.stripIndex]
+            let hasLbl = !arrow.label.isEmpty
+            let topo: ArrowTopology
+            let exitSide: Side
+            let enterSide: Side
+
+            if arrow.from.stripIndex == arrow.to.stripIndex {
+                if sFrom.kind == .row {
+                    let rp = rowPosOfStrip[arrow.from.stripIndex] ?? 0
+                    topo = .sameRow(rowPos: rp)
+                    exitSide = .bottom; enterSide = .bottom
+                    if hasLbl { sameRowHasLabel[arrow.from.stripIndex] = true }
+                    if rp < lastRowPos {
+                        stripIsMatrixFollower.remove(sizes.rowIndices[rp + 1])
+                    }
+                } else {
+                    let cp = colPosOfStrip[arrow.from.stripIndex] ?? 0
+                    topo = .sameCol(colPos: cp)
+                    exitSide = .right; enterSide = .right
+                    if hasLbl { sameColHasLabel[arrow.from.stripIndex] = true }
+                }
+            } else if sFrom.kind == .row && sTo.kind == .row {
+                let fp = rowPosOfStrip[arrow.from.stripIndex] ?? 0
+                let tp = rowPosOfStrip[arrow.to.stripIndex] ?? 0
+                if tp == fp + 1 {
+                    topo = .adjRowDown(upperPos: fp)
+                    exitSide = .bottom; enterSide = .top
+                    rowGapCrossLanes[fp, default: []].append(ai)
+                    if hasLbl { rowGapHasLabel[fp] = true }
+                    stripIsMatrixFollower.remove(sizes.rowIndices[tp])
+                } else if fp == tp + 1 {
+                    topo = .adjRowUp(upperPos: tp)
+                    exitSide = .top; enterSide = .bottom
+                    rowGapCrossLanes[tp, default: []].append(ai)
+                    if hasLbl { rowGapHasLabel[tp] = true }
+                    stripIsMatrixFollower.remove(sizes.rowIndices[fp])
+                } else {
+                    topo = .nonAdjRow(fromPos: fp, toPos: tp)
+                    exitSide = .bottom; enterSide = .top
+                    rightOuterLanes.append(ai)
+                    if fp < lastRowPos {
+                        rowGapCrossLanes[fp, default: []].append(ai)
+                        if hasLbl { rowGapHasLabel[fp] = true }
+                        stripIsMatrixFollower.remove(sizes.rowIndices[fp + 1])
+                    } else {
+                        rowColLanes.append(ai)
+                        if hasLbl { rowColHasLabel = true }
+                    }
+                    if tp == 0 {
+                        topRowLanes.append(ai)
+                        if hasLbl { topRowHasLabel = true }
+                    } else {
+                        rowGapCrossLanes[tp - 1, default: []].append(ai)
+                        if hasLbl { rowGapHasLabel[tp - 1] = true }
+                        stripIsMatrixFollower.remove(sizes.rowIndices[tp])
+                    }
+                }
+            } else if sFrom.kind == .column && sTo.kind == .column {
+                let fp = colPosOfStrip[arrow.from.stripIndex] ?? 0
+                let tp = colPosOfStrip[arrow.to.stripIndex] ?? 0
+                if tp == fp + 1 {
+                    topo = .adjColRight(leftPos: fp)
+                    exitSide = .right; enterSide = .left
+                    colGapLanes[fp, default: []].append(ai)
+                    if hasLbl { colGapHasLabel[fp] = true }
+                } else if fp == tp + 1 {
+                    topo = .adjColLeft(leftPos: tp)
+                    exitSide = .left; enterSide = .right
+                    colGapLanes[tp, default: []].append(ai)
+                    if hasLbl { colGapHasLabel[tp] = true }
+                } else {
+                    topo = .nonAdjCol(fromPos: fp, toPos: tp)
+                    exitSide = .right; enterSide = .left
+                    bottomOuterLanes.append(ai)
+                    if fp < lastColPos {
+                        colGapLanes[fp, default: []].append(ai)
+                        if hasLbl { colGapHasLabel[fp] = true }
+                    } else {
+                        rightColLanes.append(ai)
+                        if hasLbl { rightColHasLabel = true }
+                    }
+                    if tp == 0 {
+                        leftColLanes.append(ai)
+                        if hasLbl { leftColHasLabel = true }
+                    } else {
+                        colGapLanes[tp - 1, default: []].append(ai)
+                        if hasLbl { colGapHasLabel[tp - 1] = true }
+                    }
+                }
+            } else if sFrom.kind == .row && sTo.kind == .column {
+                let rp = rowPosOfStrip[arrow.from.stripIndex] ?? 0
+                let cp = colPosOfStrip[arrow.to.stripIndex] ?? 0
+                let enterRight = sTo.indexSpec != nil && sizes.maxPtrStack[arrow.to.stripIndex] == 0
+                topo = .rowToCol(rowPos: rp, colPos: cp, enterRight: enterRight)
+                exitSide = .bottom
+                enterSide = enterRight ? .right : .left
+                rowColLanes.append(ai)
+                if hasLbl { rowColHasLabel = true }
+                if rp < lastRowPos {
+                    rowGapCrossLanes[rp, default: []].append(ai)
+                    rightOuterLanes.append(ai)
+                    stripIsMatrixFollower.remove(sizes.rowIndices[rp + 1])
+                }
+                if enterRight {
+                    if cp < lastColPos {
+                        colGapLanes[cp, default: []].append(ai)
+                        if hasLbl { colGapHasLabel[cp] = true }
+                    } else {
+                        rightColLanes.append(ai)
+                        if hasLbl { rightColHasLabel = true }
+                    }
+                } else {
+                    if cp == 0 {
+                        leftColLanes.append(ai)
+                        if hasLbl { leftColHasLabel = true }
+                    } else {
+                        colGapLanes[cp - 1, default: []].append(ai)
+                        if hasLbl { colGapHasLabel[cp - 1] = true }
+                    }
+                }
+            } else {
+                let cp = colPosOfStrip[arrow.from.stripIndex] ?? 0
+                let rp = rowPosOfStrip[arrow.to.stripIndex] ?? 0
+                let exitRight = sFrom.indexSpec != nil && sizes.maxPtrStack[arrow.from.stripIndex] == 0
+                topo = .colToRow(colPos: cp, rowPos: rp, exitRight: exitRight)
+                exitSide = exitRight ? .right : .left
+                enterSide = .bottom
+                rowColLanes.append(ai)
+                if hasLbl { rowColHasLabel = true }
+                if rp < lastRowPos {
+                    rowGapCrossLanes[rp, default: []].append(ai)
+                    rightOuterLanes.append(ai)
+                    stripIsMatrixFollower.remove(sizes.rowIndices[rp + 1])
+                }
+                if exitRight {
+                    if cp < lastColPos {
+                        colGapLanes[cp, default: []].append(ai)
+                        if hasLbl { colGapHasLabel[cp] = true }
+                    } else {
+                        rightColLanes.append(ai)
+                        if hasLbl { rightColHasLabel = true }
+                    }
+                } else {
+                    if cp == 0 {
+                        leftColLanes.append(ai)
+                        if hasLbl { leftColHasLabel = true }
+                    } else {
+                        colGapLanes[cp - 1, default: []].append(ai)
+                        if hasLbl { colGapHasLabel[cp - 1] = true }
+                    }
+                }
+            }
+
+            topologies.append(topo)
+            exitSides.append(exitSide)
+            enterSides.append(enterSide)
+            portsOnSide[PortKey(cell: arrow.from, side: exitSide), default: 0] += 1
+            portsOnSide[PortKey(cell: arrow.to, side: enterSide), default: 0] += 1
         }
 
-        var cursorY = 0.0
+        // Compute horizontal gap sizes below each non-last row, and between rows and columns.
+        var rowGapExtra: [Int: Double] = [:]
+        for rp in 0..<max(0, lastRowPos) {
+            let count = rowGapCrossLanes[rp]?.count ?? 0
+            if count > 0 {
+                let labeled = rowGapHasLabel[rp] ?? false
+                let step = labeled ? arcLabeledStep : laneStep
+                let labelRoom = labeled ? 14.0 : 0.0
+                rowGapExtra[rp] = max(0, (2 * stubPad + Double(count - 1) * step + labelRoom) - rowGap)
+            }
+        }
+        let rowColCount = rowColLanes.count
+        let rowColGapNeed: Double
+        if rowColCount > 0 {
+            let step = rowColHasLabel ? arcLabeledStep : laneStep
+            let labelRoom = rowColHasLabel ? 14.0 : 0.0
+            rowColGapNeed = 2 * stubPad + Double(rowColCount - 1) * step + labelRoom
+        } else {
+            rowColGapNeed = 0
+        }
+
+        // Compute vertical gap sizes between consecutive columns.
+        var colGapExtra: [Int: Double] = [:]
+        for cp in 0..<max(0, lastColPos) {
+            let count = colGapLanes[cp]?.count ?? 0
+            if count > 0 {
+                let labeled = colGapHasLabel[cp] ?? false
+                let step = labeled ? 20.0 : laneStep
+                let maxLblW = labeled ? (colGapLanes[cp]!.map { measurer.width(model.arrows[$0].label, size: 12, medium: false) }.max() ?? 0) : 0
+                let need = max(2 * stubPad + Double(count - 1) * step, maxLblW + 2 * stubPad)
+                colGapExtra[cp] = max(0, need - colGap)
+            }
+        }
+
+        return ArrowPlan(
+            topologies: topologies,
+            exitSides: exitSides,
+            enterSides: enterSides,
+            rowPosOfStrip: rowPosOfStrip,
+            colPosOfStrip: colPosOfStrip,
+            portsOnSide: portsOnSide,
+            stripIsMatrixFollower: stripIsMatrixFollower,
+            rowGapExtra: rowGapExtra,
+            rowGapCrossLanes: rowGapCrossLanes,
+            rowGapHasLabel: rowGapHasLabel,
+            topRowLanes: topRowLanes,
+            topRowHasLabel: topRowHasLabel,
+            rowColLanes: rowColLanes,
+            rowColHasLabel: rowColHasLabel,
+            rowColGapNeed: rowColGapNeed,
+            rightOuterLanes: rightOuterLanes,
+            colGapExtra: colGapExtra,
+            colGapLanes: colGapLanes,
+            colGapHasLabel: colGapHasLabel,
+            leftColLanes: leftColLanes,
+            leftColHasLabel: leftColHasLabel,
+            rightColLanes: rightColLanes,
+            rightColHasLabel: rightColHasLabel,
+            bottomOuterLanes: bottomOuterLanes,
+            arrowTrack: sizes.arrowTrack,
+            maxArcTracks: sizes.maxArcTracks,
+            sameRowHasLabel: sameRowHasLabel,
+            sameColHasLabel: sameColHasLabel
+        )
+    }
+
+    // Pass 3b: compute final cell boxes, strip title anchors, corridor bounds, and base bounds.
+    private static func placeStrips(
+        model: Model,
+        sizes: StripSizes,
+        plan: ArrowPlan,
+        measurer: inout WidthCache
+    ) -> StripPositions {
+        var cellBoxes: [[Box]] = Array(repeating: [], count: model.strips.count)
+        var stripTitlePos: [(x: Double, y: Double, anchor: String)] = Array(repeating: (0, 0, "end"), count: model.strips.count)
+
+        // Compute minimum row cell width and column cell height to hold all ports cleanly.
+        var minPortCellW: [Int: Double] = [:]
+        var minPortCellH: [Int: Double] = [:]
+        for (key, count) in plan.portsOnSide where count > 1 {
+            let si = key.cell.stripIndex
+            let strip = model.strips[si]
+            if strip.kind == .row && !strip.isProportional {
+                let idxClear = (key.side == .bottom && strip.indexSpec != nil) ? (sizes.stripMaxIndexW[si] + 6) : 0
+                let need = idxClear + Double(count - 1) * portSpacing + 14
+                minPortCellW[si] = max(minPortCellW[si] ?? 0, need)
+            } else if strip.kind == .column && !strip.isProportional {
+                let need = Double(count - 1) * portSpacing + 12
+                minPortCellH[si] = max(minPortCellH[si] ?? 0, need)
+            }
+        }
+
+        // Top gutter above row 0 when non-adjacent row arrows enter row 0's top.
+        let topGutterNeed: Double
+        if !plan.topRowLanes.isEmpty {
+            let step = plan.topRowHasLabel ? arcLabeledStep : laneStep
+            topGutterNeed = 2 * stubPad + Double(plan.topRowLanes.count - 1) * step + (plan.topRowHasLabel ? 14 : 0)
+        } else {
+            topGutterNeed = 0
+        }
+        let topRowGutterTop = 0.0
+        var cursorY = topGutterNeed
+        var rowGapTops: [Int: Double] = [:]
+        var rowGapBots: [Int: Double] = [:]
+
         for (idxPos, si) in sizes.rowIndices.enumerated() {
             let strip = model.strips[si]
             if idxPos > 0 {
-                let prevSi = sizes.rowIndices[idxPos - 1]
-                if sizes.stripIsMatrixFollower.contains(si) {
+                let prevPos = idxPos - 1
+                if plan.stripIsMatrixFollower.contains(si) {
                     cursorY += matrixRowGap
                 } else {
-                    let extraArrowGap = stripHasBottomArrow[prevSi] || stripHasBottomArrow[si] ? 22.0 : 0.0
-                    cursorY += rowGap + extraArrowGap
+                    rowGapTops[prevPos] = cursorY
+                    cursorY += rowGap + (plan.rowGapExtra[prevPos] ?? 0)
+                    rowGapBots[prevPos] = cursorY
                 }
             }
 
@@ -1098,7 +1450,7 @@ private enum Cells {
                     cx += cw
                 }
             } else {
-                let cw = sizes.rowCellW[si] ?? minRowCellW
+                let cw = max(sizes.rowCellW[si] ?? minRowCellW, minPortCellW[si] ?? 0)
                 for ci in strip.cells.indices {
                     boxes.append(Box(x: Double(ci) * cw, y: cursorY, w: cw, h: h))
                 }
@@ -1107,24 +1459,39 @@ private enum Cells {
             stripTitlePos[si] = (-stripTitleGap, cursorY + h / 2, "end")
 
             let idxNeed = strip.indexSpec != nil ? (indexH + indexGap) : 0
-            let arcNeed = sizes.maxArcTracks[si] > 0 ? (arcBase + Double(sizes.maxArcTracks[si] - 1) * arcStep + 18) : 0
+            let arcTracks = plan.maxArcTracks[si]
+            let arcStepNow = (plan.sameRowHasLabel[si] ?? false) ? arcLabeledStep : arcStep
+            let arcNeed = arcTracks > 0 ? (arcBase + Double(arcTracks - 1) * arcStepNow + ((plan.sameRowHasLabel[si] ?? false) ? 20 : 12)) : 0
             let ovBot = sizes.propRowOverflowBottom[si] ?? 0
             cursorY += h + idxNeed + max(arcNeed, ovBot)
         }
 
-        let rowColArrowCount = crossStripArrows.filter {
-            model.strips[model.arrows[$0].from.stripIndex].kind == .row && model.strips[model.arrows[$0].to.stripIndex].kind == .column
-                || model.strips[model.arrows[$0].from.stripIndex].kind == .column && model.strips[model.arrows[$0].to.stripIndex].kind == .row
-        }.count
-        let colsTopY = sizes.rowIndices.isEmpty ? 0.0 : (cursorY + blockGap + (rowColArrowCount > 0 ? Double(rowColArrowCount) * 18.0 + 10 : 0))
+        let rowColGutterTop = cursorY
+        let rowColGutterBot = cursorY + plan.rowColGapNeed
+        let colsTopY = sizes.rowIndices.isEmpty ? 0.0 : (rowColGutterBot + (plan.rowColGapNeed > 0 ? 10 : blockGap))
+
         var colCursorX = 0.0
+        if !plan.leftColLanes.isEmpty {
+            let step = plan.leftColHasLabel ? 20.0 : laneStep
+            colCursorX += 2 * stubPad + Double(plan.leftColLanes.count - 1) * step
+        }
+        let leftColGutterRight = colCursorX
+        var colGapLefts: [Int: Double] = [:]
+        var colGapRights: [Int: Double] = [:]
+        var maxColBottom = colsTopY
+
         for (pos, si) in sizes.colIndices.enumerated() {
             let strip = model.strips[si]
             let idxLeftW = strip.indexSpec != nil ? (sizes.stripMaxIndexW[si] + 10) : 0
-            if pos > 0 { colCursorX += colGap }
+            if pos > 0 {
+                let prevPos = pos - 1
+                colGapLefts[prevPos] = colCursorX
+                colCursorX += colGap + (plan.colGapExtra[prevPos] ?? 0)
+                colGapRights[prevPos] = colCursorX
+            }
             colCursorX += idxLeftW
 
-            let h = strip.isProportional ? colCellSizedH : (sizes.stripHasTag[si] ? colCellTaggedH : colCellH)
+            let h = strip.isProportional ? colCellSizedH : max(sizes.stripHasTag[si] ? colCellTaggedH : colCellH, minPortCellH[si] ?? 0)
             let w = max(minColCellW, sizes.stripMaxTextW[si] + 2 * cellPadX)
             let titleTop = colsTopY + (strip.title.isEmpty ? 0 : colTitleH)
             var boxes: [Box] = []
@@ -1144,11 +1511,30 @@ private enum Cells {
             }
             cellBoxes[si] = boxes
             stripTitlePos[si] = (colCursorX + w / 2, colsTopY + 10, "middle")
+            if let lastB = boxes.last { maxColBottom = max(maxColBottom, lastB.bottom) }
 
             let ptrRightW = sizes.maxPtrStack[si] > 0 ? (ptrArrowLen + sizes.maxPtrLabelW[si] + 14) : 0
-            let arcRightW = sizes.maxArcTracks[si] > 0 ? (arcBase + Double(sizes.maxArcTracks[si] - 1) * arcStep + 34) : 0
+            let arcTracks = plan.maxArcTracks[si]
+            let arcStepNow = (plan.sameColHasLabel[si] ?? false) ? 20.0 : arcStep
+            let arcRightW = arcTracks > 0 ? (arcBase + Double(arcTracks - 1) * arcStepNow + 34) : 0
             colCursorX += w + max(ptrRightW, arcRightW)
         }
+        let rightColGutterLeft = colCursorX
+
+        // Compute right outer gutter X (clear of all rows and columns).
+        var rightEdge = 0.0
+        for (si, boxes) in cellBoxes.enumerated() {
+            if model.strips[si].kind == .row {
+                rightEdge = max(rightEdge, boxes.last?.right ?? 0)
+            } else {
+                let ptrW = sizes.maxPtrStack[si] > 0 ? (ptrArrowLen + sizes.maxPtrLabelW[si] + 14) : 0
+                let arcTracks = plan.maxArcTracks[si]
+                let arcW = arcTracks > 0 ? (arcBase + Double(arcTracks - 1) * 20.0 + 34) : 0
+                rightEdge = max(rightEdge, (boxes.first?.right ?? 0) + max(ptrW, arcW))
+            }
+        }
+        let rightOuterStartX = rightEdge + stubPad
+        let bottomOuterGutterTop = maxColBottom + stubPad
 
         var minX = 0.0, maxX = 0.0, minY = 0.0, maxY = 0.0
         for (si, strip) in model.strips.enumerated() {
@@ -1200,6 +1586,14 @@ private enum Cells {
         return StripPositions(
             cellBoxes: cellBoxes, stripTitlePos: stripTitlePos,
             placedOverflowByRef: placedOverflowByRef,
+            topRowGutterTop: topRowGutterTop,
+            rowGapTops: rowGapTops, rowGapBots: rowGapBots,
+            rowColGutterTop: rowColGutterTop, rowColGutterBot: rowColGutterBot,
+            rightOuterStartX: rightOuterStartX,
+            leftColGutterRight: leftColGutterRight,
+            colGapLefts: colGapLefts, colGapRights: colGapRights,
+            rightColGutterLeft: rightColGutterLeft,
+            bottomOuterGutterTop: bottomOuterGutterTop,
             minX: minX, maxX: maxX, minY: minY, maxY: maxY
         )
     }
@@ -1290,23 +1684,10 @@ private enum Cells {
             marks.append(.init(role: .note, layer: .front, anchor: "middle"))
         }
 
-        for arrow in model.arrows {
-            slots.arrowLineIdx.append(marks.count)
-            marks.append(.init(role: .line, layer: .front, anchor: "start"))
-            slots.arrowHeadIdx.append(marks.count)
-            marks.append(.init(role: .dot, layer: .front, anchor: "start"))
-            if !arrow.label.isEmpty {
-                slots.arrowLabelIdx.append(marks.count)
-                marks.append(.init(role: .note, layer: .front, anchor: "middle"))
-            } else {
-                slots.arrowLabelIdx.append(nil)
-            }
-        }
-
         return (marks, slots)
     }
 
-    // Pass 5: build full MarkState arrays for every step and expand bounds for pointers.
+    // Pass 5: build full MarkState and EdgeState arrays for every step and expand bounds for pointers.
     private static func buildSteps(
         doc: FlowItemDoc,
         model: Model,
@@ -1516,26 +1897,23 @@ private enum Cells {
                 }
             }
 
+            var edgeStates: [FlowScene.EdgeState] = []
+            edgeStates.reserveCapacity(model.arrows.count)
             for (ai, arrow) in model.arrows.enumerated() {
-                guard arrow.enter <= stepIdx else { continue }
                 let fromItem = doc.itemIndex(model.strips[arrow.from.stripIndex].cells[arrow.from.cellIndex].itemId)
                 let toItem = doc.itemIndex(model.strips[arrow.to.stripIndex].cells[arrow.to.cellIndex].itemId)
                 let fromOn = fromItem.map { state.items[$0].visible } ?? false
                 let toOn = toItem.map { state.items[$0].visible } ?? false
-                guard fromOn && toOn else { continue }
+                let on = arrow.enter <= stepIdx && fromOn && toOn
                 let dim = anyFocus && ((fromItem.map { state.items[$0].dim } ?? true) && (toItem.map { state.items[$0].dim } ?? true))
-                let active = arrow.enter == stepIdx || (!anyFocus && stepCount == 1)
                 let route = arrowRoutes[ai]
-                ms[slots.arrowLineIdx[ai]] = FlowScene.MarkState(on: true, dim: dim, d: route.lineD, tone: nil, active: active)
-                ms[slots.arrowHeadIdx[ai]] = FlowScene.MarkState(on: true, dim: dim, d: route.headD, tone: nil, active: active)
-                if let lIdx = slots.arrowLabelIdx[ai] {
-                    ms[lIdx] = FlowScene.MarkState(on: true, dim: dim, text: route.label, x: route.labelX, y: route.labelY, tone: nil, active: active)
-                }
+                edgeStates.append(FlowScene.EdgeState(on: on, dim: dim, live: false, label: route.label, heads: "hi"))
             }
 
             steps.append(FlowScene.Step(
                 title: stepIdx < doc.steps.count ? doc.steps[stepIdx].title : "",
                 caption: stepIdx < doc.steps.count ? doc.steps[stepIdx].caption : "",
+                edges: edgeStates,
                 marks: ms
             ))
         }
@@ -1637,7 +2015,7 @@ private enum Cells {
     }
 
     private struct ArrowRoute {
-        let points: [FlowPoint]
+        var points: [FlowPoint]
         let lineD: String
         let headD: String
         let label: String
@@ -1646,272 +2024,737 @@ private enum Cells {
         let labelAnchor: String
     }
 
-    /// Computes clean orthogonal routes for every arrow, avoiding all cell interiors, index labels, and pointers.
+    private struct Seg {
+        let x1, y1, x2, y2: Double
+        var isH: Bool { abs(y1 - y2) < 0.25 && abs(x1 - x2) > 0.25 }
+        var isV: Bool { abs(x1 - x2) < 0.25 && abs(y1 - y2) > 0.25 }
+        var minX: Double { min(x1, x2) }
+        var maxX: Double { max(x1, x2) }
+        var minY: Double { min(y1, y2) }
+        var maxY: Double { max(y1, y2) }
+    }
+
+    /// Computes clean orthogonal routes with separate ports, unique lanes, crossing-minimizing order,
+    /// FlowMetrics arrowheads, and unambiguous label placement.
     private static func routeArrows(
         model: Model,
-        cellBoxes: [[Box]],
-        arrowTrack: [Int],
-        maxPtrStack: [Int],
-        maxArcTracks: [Int],
+        sizes: StripSizes,
+        plan: ArrowPlan,
+        positions: StripPositions,
+        doc: FlowItemDoc,
+        states: [FlowItemState],
+        pointerStates: PointerStates,
         measurer: inout WidthCache
     ) -> [ArrowRoute] {
-        var rightGutter = 0.0
-        for (si, boxes) in cellBoxes.enumerated() where model.strips[si].kind == .row {
-            rightGutter = max(rightGutter, boxes.last?.right ?? 0)
-        }
-        var colRightMax = 0.0
-        for (si, boxes) in cellBoxes.enumerated() where model.strips[si].kind == .column {
-            let ptrW = maxPtrStack[si] > 0 ? (ptrArrowLen + 80) : 0
-            colRightMax = max(colRightMax, (boxes.first?.right ?? 0) + ptrW)
-        }
-        let outerRightX = max(rightGutter, colRightMax) + 22
-        var crossChannelIndex = 0
-        var routes: [ArrowRoute] = []
+        let count = model.arrows.count
+        guard count > 0 else { return [] }
 
-        // Track horizontal gutter Y below rows (above columns) for row -> column arrows.
-        let maxRowBottom = model.strips.indices
-            .filter { model.strips[$0].kind == .row }
-            .compactMap { si -> Double? in
-                guard let b = cellBoxes[si].first else { return nil }
-                let idxOff = model.strips[si].indexSpec != nil ? (indexH + indexGap) : 0
-                let arcOff = maxArcTracks[si] > 0 ? (arcBase + Double(maxArcTracks[si] - 1) * arcStep + 18) : 0
-                return b.bottom + idxOff + arcOff
-            }.max() ?? 0
-        // Order row->column arrows by target Y so vertical entry lanes on a column never cross unnecessarily,
-        // and by source X for horizontal gutter order.
-        let rowColIndices = model.arrows.indices.filter {
-            model.strips[model.arrows[$0].from.stripIndex].kind == .row
-                && model.strips[model.arrows[$0].to.stripIndex].kind == .column
+        // 1. Order cross-strip lanes in each corridor to reduce crossings.
+        let orderedTopRow = orderCorridor(plan.topRowLanes, model: model, cellBoxes: positions.cellBoxes, horizontal: true)
+        var orderedRowGap: [Int: [Int]] = [:]
+        for (rp, list) in plan.rowGapCrossLanes {
+            orderedRowGap[rp] = orderCorridor(list, model: model, cellBoxes: positions.cellBoxes, horizontal: true)
         }
-        let sortedByTargetY = rowColIndices.sorted { a, b in
-            let ya = cellBoxes[model.arrows[a].to.stripIndex][model.arrows[a].to.cellIndex].midY
-            let yb = cellBoxes[model.arrows[b].to.stripIndex][model.arrows[b].to.cellIndex].midY
-            return ya != yb ? ya < yb : a < b
+        let orderedRowCol = orderCorridor(plan.rowColLanes, model: model, cellBoxes: positions.cellBoxes, horizontal: true)
+        let orderedRightOuter = orderVerticalCorridor(plan.rightOuterLanes, model: model, cellBoxes: positions.cellBoxes)
+        var orderedColGap: [Int: [Int]] = [:]
+        for (cp, list) in plan.colGapLanes {
+            orderedColGap[cp] = orderVerticalCorridor(list, model: model, cellBoxes: positions.cellBoxes)
         }
-        var rowColLaneX: [Int: Int] = [:]
-        for (rank, ai) in sortedByTargetY.enumerated() { rowColLaneX[ai] = rank }
+        let orderedLeftCol = orderVerticalCorridor(plan.leftColLanes, model: model, cellBoxes: positions.cellBoxes)
+        let orderedRightCol = orderVerticalCorridor(plan.rightColLanes, model: model, cellBoxes: positions.cellBoxes)
+        let orderedBottomOuter = orderCorridor(plan.bottomOuterLanes, model: model, cellBoxes: positions.cellBoxes, horizontal: true)
 
-        let sortedBySourceX = rowColIndices.sorted { a, b in
-            let xa = cellBoxes[model.arrows[a].from.stripIndex][model.arrows[a].from.cellIndex].midX
-            let xb = cellBoxes[model.arrows[b].from.stripIndex][model.arrows[b].from.cellIndex].midX
-            return xa != xb ? xa > xb : a < b
+        func laneYMap(_ list: [Int], top: Double, labeled: Bool) -> [Int: Double] {
+            let step = labeled ? arcLabeledStep : laneStep
+            var m: [Int: Double] = [:]
+            for (rank, ai) in list.enumerated() {
+                m[ai] = top + stubPad + Double(rank) * step
+            }
+            return m
         }
-        var rowColLaneY: [Int: Int] = [:]
-        for (rank, ai) in sortedBySourceX.enumerated() { rowColLaneY[ai] = rank }
+        func laneXMap(_ list: [Int], left: Double, labeled: Bool) -> [Int: Double] {
+            let step = labeled ? 20.0 : laneStep
+            var m: [Int: Double] = [:]
+            for (rank, ai) in list.enumerated() {
+                m[ai] = left + stubPad + Double(rank) * step
+            }
+            return m
+        }
 
-        var colRowLaneY = sortedBySourceX.count
+        let topRowY = laneYMap(orderedTopRow, top: positions.topRowGutterTop, labeled: plan.topRowHasLabel)
+        var rowGapY: [Int: [Int: Double]] = [:]
+        for (rp, list) in orderedRowGap {
+            let top = positions.rowGapTops[rp] ?? 0
+            rowGapY[rp] = laneYMap(list, top: top, labeled: plan.rowGapHasLabel[rp] ?? false)
+        }
+        let rowColY = laneYMap(orderedRowCol, top: positions.rowColGutterTop, labeled: plan.rowColHasLabel)
+        var rightOuterX: [Int: Double] = [:]
+        for (rank, ai) in orderedRightOuter.enumerated() {
+            rightOuterX[ai] = positions.rightOuterStartX + Double(rank) * laneStep
+        }
+        var colGapX: [Int: [Int: Double]] = [:]
+        for (cp, list) in orderedColGap {
+            let left = positions.colGapLefts[cp] ?? 0
+            colGapX[cp] = laneXMap(list, left: left, labeled: plan.colGapHasLabel[cp] ?? false)
+        }
+        var leftColX: [Int: Double] = [:]
+        do {
+            let step = plan.leftColHasLabel ? 20.0 : laneStep
+            for (rank, ai) in orderedLeftCol.enumerated() {
+                leftColX[ai] = positions.leftColGutterRight - stubPad - Double(rank) * step
+            }
+        }
+        let rightColX = laneXMap(orderedRightCol, left: positions.rightColGutterLeft, labeled: plan.rightColHasLabel)
+        var bottomOuterY: [Int: Double] = [:]
+        for (rank, ai) in orderedBottomOuter.enumerated() {
+            bottomOuterY[ai] = positions.bottomOuterGutterTop + Double(rank) * laneStep
+        }
+
+        // Helper: rough lane depth for crossing-aware port sorting on a cell edge.
+        func approxDepth(_ ai: Int) -> Double {
+            switch plan.topologies[ai] {
+            case .sameRow: return Double(plan.arrowTrack[ai])
+            case .sameCol: return Double(plan.arrowTrack[ai])
+            case .adjRowDown(let u), .adjRowUp(let u): return rowGapY[u]?[ai] ?? 0
+            case .adjColRight(let l), .adjColLeft(let l): return colGapX[l]?[ai] ?? 0
+            case .nonAdjRow(let fp, _): return (rowGapY[fp]?[ai] ?? rowColY[ai] ?? 0)
+            case .nonAdjCol(let fp, _): return (colGapX[fp]?[ai] ?? rightColX[ai] ?? 0)
+            case .rowToCol: return rowColY[ai] ?? 0
+            case .colToRow: return rowColY[ai] ?? 0
+            }
+        }
+
+        // 2. Assign unique ports on every (cell, side), keeping in and out separate.
+        struct PortReq { let arrowIndex: Int; let isOut: Bool; let otherCoord: Double; let depth: Double }
+        var requests: [PortKey: [PortReq]] = [:]
+        for (ai, arrow) in model.arrows.enumerated() {
+            let bFrom = positions.cellBoxes[arrow.from.stripIndex][arrow.from.cellIndex]
+            let bTo = positions.cellBoxes[arrow.to.stripIndex][arrow.to.cellIndex]
+            let exS = plan.exitSides[ai]
+            let enS = plan.enterSides[ai]
+            let d = approxDepth(ai)
+            let fromOther = (exS == .top || exS == .bottom) ? bTo.midX : bTo.midY
+            let toOther = (enS == .top || enS == .bottom) ? bFrom.midX : bFrom.midY
+            requests[PortKey(cell: arrow.from, side: exS), default: []].append(PortReq(arrowIndex: ai, isOut: true, otherCoord: fromOther, depth: d))
+            requests[PortKey(cell: arrow.to, side: enS), default: []].append(PortReq(arrowIndex: ai, isOut: false, otherCoord: toOther, depth: d))
+        }
+
+        var startPts = Array(repeating: FlowPoint(x: 0, y: 0), count: count)
+        var endPts = Array(repeating: FlowPoint(x: 0, y: 0), count: count)
+
+        for (key, reqs) in requests {
+            let strip = model.strips[key.cell.stripIndex]
+            let box = positions.cellBoxes[key.cell.stripIndex][key.cell.cellIndex]
+            let isHorizEdge = (key.side == .top || key.side == .bottom)
+            let mid = isHorizEdge ? box.midX : box.midY
+            let sorted = reqs.sorted { a, b in
+                let da = a.otherCoord - mid
+                let db = b.otherCoord - mid
+                let sa = abs(da) < 0.5 ? 0 : (da < 0 ? -1 : 1)
+                let sb = abs(db) < 0.5 ? 0 : (db < 0 ? -1 : 1)
+                if sa != sb { return sa < sb }
+                if sa == -1 { return a.depth != b.depth ? a.depth < b.depth : a.arrowIndex < b.arrowIndex }
+                if sa == 1 { return a.depth != b.depth ? a.depth > b.depth : a.arrowIndex < b.arrowIndex }
+                if a.arrowIndex == b.arrowIndex { return a.isOut && !b.isOut }
+                return a.arrowIndex < b.arrowIndex
+            }
+
+            let coords: [Double]
+            if isHorizEdge {
+                let pad = min(6.0, box.w * 0.15)
+                let lo = box.x + pad
+                let hi = box.right - pad
+                if key.side == .bottom, let idxSpec = strip.indexSpec {
+                    let iw = measurer.width(idxSpec.label(at: key.cell.cellIndex), size: 12, medium: false)
+                    let idxL = box.midX - iw / 2 - 3
+                    let idxR = box.midX + iw / 2 + 3
+                    if sorted.count == 1 {
+                        if idxR + 3 <= hi { coords = [min(hi, idxR + 3)] }
+                        else if idxL - 3 >= lo { coords = [max(lo, idxL - 3)] }
+                        else { coords = [box.midX] }
+                    } else {
+                        let leftCount = sorted.count / 2
+                        let rightCount = sorted.count - leftCount
+                        let leftCoords = distribute(lo: lo, hi: max(lo, idxL - 2), n: leftCount)
+                        let rightCoords = distribute(lo: min(hi, idxR + 2), hi: hi, n: rightCount)
+                        coords = leftCoords + rightCoords
+                    }
+                } else {
+                    coords = distribute(lo: lo, hi: hi, n: sorted.count)
+                }
+            } else {
+                let pad = min(5.0, box.h * 0.15)
+                coords = distribute(lo: box.y + pad, hi: box.bottom - pad, n: sorted.count)
+            }
+
+            for (i, req) in sorted.enumerated() {
+                let p: FlowPoint
+                switch key.side {
+                case .top: p = FlowPoint(x: coords[i], y: box.y)
+                case .bottom: p = FlowPoint(x: coords[i], y: box.bottom)
+                case .left: p = FlowPoint(x: box.x, y: coords[i])
+                case .right: p = FlowPoint(x: box.right, y: coords[i])
+                }
+                if req.isOut { startPts[req.arrowIndex] = p } else { endPts[req.arrowIndex] = p }
+            }
+        }
+
+        // 3. Build orthogonal polylines from allocated ports and corridor lanes.
+        var polylines: [[FlowPoint]] = Array(repeating: [], count: count)
+        let lastRowPos = sizes.rowIndices.count - 1
+        let lastColPos = sizes.colIndices.count - 1
 
         for (ai, arrow) in model.arrows.enumerated() {
             let sFrom = model.strips[arrow.from.stripIndex]
-            let sTo = model.strips[arrow.to.stripIndex]
-            let bFrom = cellBoxes[arrow.from.stripIndex][arrow.from.cellIndex]
-            let bTo = cellBoxes[arrow.to.stripIndex][arrow.to.cellIndex]
-            let track = arrowTrack[ai]
-            let pts: [FlowPoint]
-            let lx: Double
-            let ly: Double
-            var anchor = "middle"
+            let sp = startPts[ai]
+            let ep = endPts[ai]
+            let track = plan.arrowTrack[ai]
+            var pts: [FlowPoint]
 
-            if arrow.from.stripIndex == arrow.to.stripIndex {
-                if sFrom.kind == .row {
-                    let idxOff = sFrom.indexSpec != nil ? (indexH + indexGap) : 0
-                    let arcY = bFrom.bottom + idxOff + arcBase + Double(track) * arcStep
-                    if arrow.from.cellIndex == arrow.to.cellIndex {
-                        let x1 = bFrom.midX - 8
-                        let x2 = bFrom.midX + 8
-                        pts = [
-                            FlowPoint(x: x1, y: bFrom.bottom),
-                            FlowPoint(x: x1, y: arcY),
-                            FlowPoint(x: x2, y: arcY),
-                            FlowPoint(x: x2, y: bTo.bottom),
-                        ]
-                        lx = bFrom.midX
-                        ly = arcY + arcLabelGap
-                    } else {
-                        let sx = clearBottomStubX(box: bFrom, strip: sFrom, cellIndex: arrow.from.cellIndex, measurer: &measurer)
-                        let tx = clearBottomStubX(box: bTo, strip: sTo, cellIndex: arrow.to.cellIndex, measurer: &measurer)
-                        pts = [
-                            FlowPoint(x: sx, y: bFrom.bottom),
-                            FlowPoint(x: sx, y: arcY),
-                            FlowPoint(x: tx, y: arcY),
-                            FlowPoint(x: tx, y: bTo.bottom),
-                        ]
-                        lx = (sx + tx) / 2
-                        ly = arcY + arcLabelGap
-                    }
+            switch plan.topologies[ai] {
+            case .sameRow:
+                let idxOff = sFrom.indexSpec != nil ? (indexH + indexGap) : 0
+                let stepNow = (plan.sameRowHasLabel[arrow.from.stripIndex] ?? false) ? arcLabeledStep : arcStep
+                let arcY = sp.y + idxOff + arcBase + Double(track) * stepNow
+                pts = [sp, FlowPoint(x: sp.x, y: arcY), FlowPoint(x: ep.x, y: arcY), ep]
+
+            case .sameCol:
+                let ptrOff = sizes.maxPtrStack[arrow.from.stripIndex] > 0 ? (ptrArrowLen + sizes.maxPtrLabelW[arrow.from.stripIndex] + 14) : 0
+                let stepNow = (plan.sameColHasLabel[arrow.from.stripIndex] ?? false) ? 20.0 : arcStep
+                let arcX = sp.x + ptrOff + arcBase + Double(track) * stepNow
+                pts = [sp, FlowPoint(x: arcX, y: sp.y), FlowPoint(x: arcX, y: ep.y), ep]
+
+            case .adjRowDown(let u), .adjRowUp(let u):
+                let ly = rowGapY[u]?[ai] ?? ((sp.y + ep.y) / 2)
+                pts = [sp, FlowPoint(x: sp.x, y: ly), FlowPoint(x: ep.x, y: ly), ep]
+
+            case .nonAdjRow(let fp, let tp):
+                let sy = fp < lastRowPos ? (rowGapY[fp]?[ai] ?? sp.y + stubPad) : (rowColY[ai] ?? sp.y + stubPad)
+                let rx = rightOuterX[ai] ?? (positions.rightOuterStartX)
+                let ty = tp == 0 ? (topRowY[ai] ?? ep.y - stubPad) : (rowGapY[tp - 1]?[ai] ?? ep.y - stubPad)
+                pts = [
+                    sp,
+                    FlowPoint(x: sp.x, y: sy),
+                    FlowPoint(x: rx, y: sy),
+                    FlowPoint(x: rx, y: ty),
+                    FlowPoint(x: ep.x, y: ty),
+                    ep,
+                ]
+
+            case .adjColRight(let l), .adjColLeft(let l):
+                let lx = colGapX[l]?[ai] ?? ((sp.x + ep.x) / 2)
+                pts = [sp, FlowPoint(x: lx, y: sp.y), FlowPoint(x: lx, y: ep.y), ep]
+
+            case .nonAdjCol(let fp, let tp):
+                let sx = fp < lastColPos ? (colGapX[fp]?[ai] ?? sp.x + stubPad) : (rightColX[ai] ?? sp.x + stubPad)
+                let by = bottomOuterY[ai] ?? positions.bottomOuterGutterTop
+                let tx = tp == 0 ? (leftColX[ai] ?? ep.x - stubPad) : (colGapX[tp - 1]?[ai] ?? ep.x - stubPad)
+                pts = [
+                    sp,
+                    FlowPoint(x: sx, y: sp.y),
+                    FlowPoint(x: sx, y: by),
+                    FlowPoint(x: tx, y: by),
+                    FlowPoint(x: tx, y: ep.y),
+                    ep,
+                ]
+
+            case .rowToCol(let rp, let cp, let enterRight):
+                let gy = rowColY[ai] ?? positions.rowColGutterTop + stubPad
+                let ex: Double
+                if enterRight {
+                    ex = cp < lastColPos ? (colGapX[cp]?[ai] ?? ep.x + stubPad) : (rightColX[ai] ?? ep.x + stubPad)
                 } else {
-                    let ptrOff = maxPtrStack[arrow.from.stripIndex] > 0 ? 50.0 : 0.0
-                    let arcX = bFrom.right + ptrOff + arcBase + Double(track) * arcStep
-                    if arrow.from.cellIndex == arrow.to.cellIndex {
-                        pts = [
-                            FlowPoint(x: bFrom.right, y: bFrom.midY - 6),
-                            FlowPoint(x: arcX, y: bFrom.midY - 6),
-                            FlowPoint(x: arcX, y: bTo.midY + 6),
-                            FlowPoint(x: bTo.right, y: bTo.midY + 6),
-                        ]
-                    } else {
-                        pts = [
-                            FlowPoint(x: bFrom.right, y: bFrom.midY),
-                            FlowPoint(x: arcX, y: bFrom.midY),
-                            FlowPoint(x: arcX, y: bTo.midY),
-                            FlowPoint(x: bTo.right, y: bTo.midY),
-                        ]
-                    }
-                    lx = arcX + 6
-                    ly = (bFrom.midY + bTo.midY) / 2
-                    anchor = "start"
+                    ex = cp == 0 ? (leftColX[ai] ?? ep.x - stubPad) : (colGapX[cp - 1]?[ai] ?? ep.x - stubPad)
                 }
-            } else {
-                // Cross-strip routing along outer channels to avoid crossing any cell or label.
-                let chOffset = Double(crossChannelIndex) * 14.0
-                crossChannelIndex += 1
-
-                if sFrom.kind == .row && sTo.kind == .column {
-                    let sx = clearBottomStubX(box: bFrom, strip: sFrom, cellIndex: arrow.from.cellIndex, measurer: &measurer)
-                    let laneY = rowColLaneY[ai] ?? 0
-                    let laneX = rowColLaneX[ai] ?? 0
-                    let gy = maxRowBottom + 14 + Double(laneY) * 18
-                    let colHasPtrs = maxPtrStack[arrow.to.stripIndex] > 0
-                    let colHasIdx = sTo.indexSpec != nil
-                    if !colHasPtrs && colHasIdx {
-                        // Enter target column from its clean right edge.
-                        let ex = bTo.right + 16 + Double(laneX) * 14
-                        pts = [
-                            FlowPoint(x: sx, y: bFrom.bottom),
-                            FlowPoint(x: sx, y: gy),
-                            FlowPoint(x: ex, y: gy),
-                            FlowPoint(x: ex, y: bTo.midY),
-                            FlowPoint(x: bTo.right, y: bTo.midY),
-                        ]
-                        // Place label just left of the departure stub (or above horizontal run before other drops).
-                        lx = sx - 6
-                        ly = gy - 8
-                        anchor = "end"
-                    } else {
-                        // Enter target column from its left edge gutter.
-                        let ex = bTo.x - 16 - Double(laneX) * 14
-                        pts = [
-                            FlowPoint(x: sx, y: bFrom.bottom),
-                            FlowPoint(x: sx, y: gy),
-                            FlowPoint(x: ex, y: gy),
-                            FlowPoint(x: ex, y: bTo.midY),
-                            FlowPoint(x: bTo.x, y: bTo.midY),
-                        ]
-                        lx = sx + 6
-                        ly = gy - 8
-                        anchor = "start"
-                    }
-                } else if sFrom.kind == .column && sTo.kind == .row {
-                    let gy = maxRowBottom + 14 + Double(colRowLaneY) * 18
-                    colRowLaneY += 1
-                    let tx = clearBottomStubX(box: bTo, strip: sTo, cellIndex: arrow.to.cellIndex, measurer: &measurer)
-                    let ex = bFrom.right + 16 + chOffset * 0.5
+                if rp < lastRowPos {
+                    let sy = rowGapY[rp]?[ai] ?? sp.y + stubPad
+                    let rx = rightOuterX[ai] ?? positions.rightOuterStartX
                     pts = [
-                        FlowPoint(x: bFrom.right, y: bFrom.midY),
-                        FlowPoint(x: ex, y: bFrom.midY),
+                        sp,
+                        FlowPoint(x: sp.x, y: sy),
+                        FlowPoint(x: rx, y: sy),
+                        FlowPoint(x: rx, y: gy),
                         FlowPoint(x: ex, y: gy),
-                        FlowPoint(x: tx, y: gy),
-                        FlowPoint(x: tx, y: bTo.bottom),
+                        FlowPoint(x: ex, y: ep.y),
+                        ep,
                     ]
-                    lx = (ex + tx) / 2
-                    ly = gy - 8
-                } else if sFrom.kind == .column && sTo.kind == .column {
-                    let goRight = bTo.x >= bFrom.x
-                    let startX = goRight ? bFrom.right : bFrom.x
-                    let endX = goRight ? bTo.x : bTo.right
-                    let midX = (startX + endX) / 2 + (chOffset * 0.35 - 4)
-                    pts = [
-                        FlowPoint(x: startX, y: bFrom.midY),
-                        FlowPoint(x: midX, y: bFrom.midY),
-                        FlowPoint(x: midX, y: bTo.midY),
-                        FlowPoint(x: endX, y: bTo.midY),
-                    ]
-                    lx = midX + (goRight ? 6 : -6)
-                    ly = (bFrom.midY + bTo.midY) / 2
-                    anchor = goRight ? "start" : "end"
                 } else {
-                    // Row -> Row: drop out of source bottom into inter-row gutter, detour right if non-adjacent.
-                    let rx = outerRightX + chOffset
-                    let syGap = bFrom.bottom + (sFrom.indexSpec != nil ? indexH + indexGap : 0) + 10
-                    let tyGap = bTo.y - (maxPtrStack[arrow.to.stripIndex] > 0 ? ptrArrowLen + 6 : 10)
-                    let sx = clearBottomStubX(box: bFrom, strip: sFrom, cellIndex: arrow.from.cellIndex, measurer: &measurer)
-                    if abs(arrow.to.stripIndex - arrow.from.stripIndex) == 1 && bTo.y > bFrom.bottom {
-                        let midY = (syGap + tyGap) / 2
-                        pts = [
-                            FlowPoint(x: sx, y: bFrom.bottom),
-                            FlowPoint(x: sx, y: midY),
-                            FlowPoint(x: bTo.midX, y: midY),
-                            FlowPoint(x: bTo.midX, y: bTo.y),
-                        ]
-                        lx = (sx + bTo.midX) / 2
-                        ly = midY - 8
-                    } else {
-                        pts = [
-                            FlowPoint(x: sx, y: bFrom.bottom),
-                            FlowPoint(x: sx, y: syGap),
-                            FlowPoint(x: rx, y: syGap),
-                            FlowPoint(x: rx, y: bTo.midY),
-                            FlowPoint(x: bTo.right, y: bTo.midY),
-                        ]
-                        lx = rx + 6
-                        ly = (syGap + bTo.midY) / 2
-                        anchor = "start"
-                    }
+                    pts = [
+                        sp,
+                        FlowPoint(x: sp.x, y: gy),
+                        FlowPoint(x: ex, y: gy),
+                        FlowPoint(x: ex, y: ep.y),
+                        ep,
+                    ]
+                }
+
+            case .colToRow(let cp, let rp, let exitRight):
+                let gy = rowColY[ai] ?? positions.rowColGutterTop + stubPad
+                let ex: Double
+                if exitRight {
+                    ex = cp < lastColPos ? (colGapX[cp]?[ai] ?? sp.x + stubPad) : (rightColX[ai] ?? sp.x + stubPad)
+                } else {
+                    ex = cp == 0 ? (leftColX[ai] ?? sp.x - stubPad) : (colGapX[cp - 1]?[ai] ?? sp.x - stubPad)
+                }
+                if rp < lastRowPos {
+                    let rx = rightOuterX[ai] ?? positions.rightOuterStartX
+                    let ty = rowGapY[rp]?[ai] ?? ep.y + stubPad
+                    pts = [
+                        sp,
+                        FlowPoint(x: ex, y: sp.y),
+                        FlowPoint(x: ex, y: gy),
+                        FlowPoint(x: rx, y: gy),
+                        FlowPoint(x: rx, y: ty),
+                        FlowPoint(x: ep.x, y: ty),
+                        ep,
+                    ]
+                } else {
+                    pts = [
+                        sp,
+                        FlowPoint(x: ex, y: sp.y),
+                        FlowPoint(x: ex, y: gy),
+                        FlowPoint(x: ep.x, y: gy),
+                        ep,
+                    ]
                 }
             }
+            polylines[ai] = simplifyOrthogonal(pts)
+        }
 
-            let lineD = roundedLine(pts, trimEnd: true)
-            let headD = arrowHead(pts)
-            routes.append(ArrowRoute(points: pts, lineD: lineD, headD: headD, label: arrow.label, labelX: lx, labelY: ly, labelAnchor: anchor))
+        // 4. Separate any remaining collinear overlapping stubs between different arrows
+        //    (e.g. colcol.flow where Page 3 and Frame 3 share the same midY).
+        separateOverlappingStubs(polylines: &polylines, model: model, cellBoxes: positions.cellBoxes)
+
+        // 5. Place arrow labels directly beside their own line, clear of cells/lines/heads/text,
+        //    and nearer to their own arrow than to any other.
+        let labels = placeArrowLabels(
+            model: model, polylines: polylines, positions: positions,
+            doc: doc, states: states, pointerStates: pointerStates,
+            measurer: &measurer
+        )
+
+        // 6. Emit final paths using FlowScene.line and FlowScene.head (standard FlowMetrics size).
+        var routes: [ArrowRoute] = []
+        routes.reserveCapacity(count)
+        for ai in 0..<count {
+            let pts = polylines[ai]
+            let lineD = FlowScene.line(pts, trimStart: false, trimEnd: true)
+            let headD = FlowScene.head(pts, atEnd: true)
+            let lbl = labels[ai]
+            routes.append(ArrowRoute(
+                points: pts, lineD: lineD, headD: headD,
+                label: model.arrows[ai].label,
+                labelX: lbl.x, labelY: lbl.y, labelAnchor: lbl.anchor
+            ))
         }
         return routes
     }
 
-    /// Shifts a bottom-edge departure stub off the centered index label when a row has indices.
-    private static func clearBottomStubX(box: Box, strip: Strip, cellIndex: Int, measurer: inout WidthCache) -> Double {
-        guard let idxSpec = strip.indexSpec else { return box.midX }
-        let iw = measurer.width(idxSpec.label(at: cellIndex), size: 12, medium: false)
-        let candidate = box.midX + iw / 2 + 5
-        if candidate <= box.right - 5 { return candidate }
-        let leftCand = box.midX - iw / 2 - 5
-        if leftCand >= box.x + 5 { return leftCand }
-        return box.right - 4
+    private static func distribute(lo: Double, hi: Double, n: Int) -> [Double] {
+        guard n > 0 else { return [] }
+        if n == 1 || hi <= lo + 0.01 { return [(lo + hi) / 2] }
+        let step = (hi - lo) / Double(n - 1)
+        return (0..<n).map { lo + Double($0) * step }
     }
 
-    private static func roundedLine(_ points: [FlowPoint], trimEnd: Bool) -> String {
-        guard points.count >= 2 else { return "" }
-        func dist(_ a: FlowPoint, _ b: FlowPoint) -> Double {
-            ((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)).squareRoot()
+    private static func simplifyOrthogonal(_ pts: [FlowPoint]) -> [FlowPoint] {
+        guard pts.count > 2 else { return pts }
+        var out: [FlowPoint] = [pts[0]]
+        for i in 1..<pts.count {
+            let p = pts[i]
+            let last = out[out.count - 1]
+            if abs(p.x - last.x) < 0.05 && abs(p.y - last.y) < 0.05 { continue }
+            if out.count >= 2 {
+                let prev = out[out.count - 2]
+                let sameX = abs(prev.x - last.x) < 0.05 && abs(last.x - p.x) < 0.05
+                let sameY = abs(prev.y - last.y) < 0.05 && abs(last.y - p.y) < 0.05
+                if sameX || sameY {
+                    out[out.count - 1] = p
+                    continue
+                }
+            }
+            out.append(p)
         }
-        func toward(_ a: FlowPoint, _ b: FlowPoint, _ d: Double) -> FlowPoint {
-            let l = dist(a, b)
-            return l > 0 ? FlowPoint(x: a.x + (b.x - a.x) / l * d, y: a.y + (b.y - a.y) / l * d) : a
-        }
-        var p = points
-        if trimEnd {
-            let cut = headLen + 1.0
-            p[p.count - 1] = toward(p[p.count - 1], p[p.count - 2], cut)
-        }
-        var d = "M\(FlowScene.n(p[0].x)),\(FlowScene.n(p[0].y))"
-        for i in 1..<(p.count - 1) {
-            let r = min(6.0, dist(p[i - 1], p[i]) / 2, dist(p[i], p[i + 1]) / 2)
-            let a = toward(p[i], p[i - 1], r)
-            let b = toward(p[i], p[i + 1], r)
-            d += "L\(FlowScene.n(a.x)),\(FlowScene.n(a.y))Q\(FlowScene.n(p[i].x)),\(FlowScene.n(p[i].y)) \(FlowScene.n(b.x)),\(FlowScene.n(b.y))"
-        }
-        let last = p[p.count - 1]
-        return d + "L\(FlowScene.n(last.x)),\(FlowScene.n(last.y))"
+        return out
     }
 
-    private static func arrowHead(_ points: [FlowPoint]) -> String {
-        guard points.count >= 2 else { return "" }
-        let q = points[points.count - 1]
-        let from = points[points.count - 2]
-        let dx = q.x - from.x, dy = q.y - from.y
-        let len = max((dx * dx + dy * dy).squareRoot(), 0.001)
-        let ux = dx / len, uy = dy / len
-        let tip = FlowPoint(x: q.x - ux * 2.0, y: q.y - uy * 2.0)
-        let base = FlowPoint(x: tip.x - ux * headLen, y: tip.y - uy * headLen)
-        return "M\(FlowScene.n(tip.x)),\(FlowScene.n(tip.y))L\(FlowScene.n(base.x - uy * headHalf)),\(FlowScene.n(base.y + ux * headHalf))L\(FlowScene.n(base.x + uy * headHalf)),\(FlowScene.n(base.y - ux * headHalf))Z"
+    /// Orders arrows in a horizontal corridor to minimize crossings using span sort + adjacent swaps.
+    private static func orderCorridor(_ indices: [Int], model: Model, cellBoxes: [[Box]], horizontal: Bool) -> [Int] {
+        guard indices.count > 1 else { return indices }
+        var order = indices.sorted { a, b in
+            let ba1 = cellBoxes[model.arrows[a].from.stripIndex][model.arrows[a].from.cellIndex]
+            let ba2 = cellBoxes[model.arrows[a].to.stripIndex][model.arrows[a].to.cellIndex]
+            let bb1 = cellBoxes[model.arrows[b].from.stripIndex][model.arrows[b].from.cellIndex]
+            let bb2 = cellBoxes[model.arrows[b].to.stripIndex][model.arrows[b].to.cellIndex]
+            let sa = horizontal ? abs(ba2.midX - ba1.midX) : abs(ba2.midY - ba1.midY)
+            let sb = horizontal ? abs(bb2.midX - bb1.midX) : abs(bb2.midY - bb1.midY)
+            if abs(sa - sb) > 0.5 { return sa < sb }
+            return a < b
+        }
+        // 2 passes of adjacent swaps to cut crossings further.
+        func pairCost(_ a: Int, _ b: Int) -> Int {
+            let ax1 = cellBoxes[model.arrows[a].from.stripIndex][model.arrows[a].from.cellIndex].midX
+            let ax2 = cellBoxes[model.arrows[a].to.stripIndex][model.arrows[a].to.cellIndex].midX
+            let bx1 = cellBoxes[model.arrows[b].from.stripIndex][model.arrows[b].from.cellIndex].midX
+            let bx2 = cellBoxes[model.arrows[b].to.stripIndex][model.arrows[b].to.cellIndex].midX
+            let alo = min(ax1, ax2), ahi = max(ax1, ax2)
+            var cross = 0
+            if bx1 > alo && bx1 < ahi { cross += 1 }
+            if bx2 > alo && bx2 < ahi { cross += 1 }
+            return cross
+        }
+        for _ in 0..<2 {
+            for i in 0..<(order.count - 1) {
+                if pairCost(order[i + 1], order[i]) < pairCost(order[i], order[i + 1]) {
+                    order.swapAt(i, i + 1)
+                }
+            }
+        }
+        return order
+    }
+
+    /// Orders arrows in a vertical corridor (such as between two columns) to keep crossings low.
+    private static func orderVerticalCorridor(_ indices: [Int], model: Model, cellBoxes: [[Box]]) -> [Int] {
+        guard indices.count > 1 else { return indices }
+        func yPair(_ ai: Int) -> (Double, Double) {
+            let a = model.arrows[ai]
+            return (cellBoxes[a.from.stripIndex][a.from.cellIndex].midY,
+                    cellBoxes[a.to.stripIndex][a.to.cellIndex].midY)
+        }
+        var order = indices.sorted { a, b in
+            let (af, at) = yPair(a), (bf, bt) = yPair(b)
+            let adir = at >= af ? 1 : -1
+            let bdir = bt >= bf ? 1 : -1
+            if adir != bdir { return adir < bdir }
+            if adir > 0 { return af != bf ? af > bf : at < bt }
+            return af != bf ? af < bf : at > bt
+        }
+        func crossings(_ ord: [Int]) -> Int {
+            var c = 0
+            for i in ord.indices {
+                let (yf1, yt1) = yPair(ord[i])
+                let lo1 = min(yf1, yt1), hi1 = max(yf1, yt1)
+                for j in (i + 1)..<ord.count {
+                    let (yf2, yt2) = yPair(ord[j])
+                    let lo2 = min(yf2, yt2), hi2 = max(yf2, yt2)
+                    // ord[i] is left of ord[j]: ord[i]'s target horizontal crosses ord[j]'s vertical if yt1 in (lo2, hi2);
+                    // ord[j]'s source horizontal crosses ord[i]'s vertical if yf2 in (lo1, hi1).
+                    if yt1 > lo2 && yt1 < hi2 { c += 1 }
+                    if yf2 > lo1 && yf2 < hi1 { c += 1 }
+                }
+            }
+            return c
+        }
+        var best = crossings(order)
+        for _ in 0..<2 {
+            var improved = false
+            for i in 0..<(order.count - 1) {
+                order.swapAt(i, i + 1)
+                let cur = crossings(order)
+                if cur < best { best = cur; improved = true }
+                else { order.swapAt(i, i + 1) }
+            }
+            if !improved { break }
+        }
+        return order
+    }
+
+    /// Nudges endpoint stubs within their cell edges if two different arrows share a collinear Y (or X).
+    private static func separateOverlappingStubs(polylines: inout [[FlowPoint]], model: Model, cellBoxes: [[Box]]) {
+        guard polylines.count > 1 else { return }
+        struct StubRef { let arrow: Int; let isStart: Bool; let minC: Double; let maxC: Double; let pos: Double; let lo: Double; let hi: Double }
+
+        for _ in 0..<4 {
+            var changed = false
+            // Horizontal end-stubs (at index 0->1 and last-1->last).
+            var hStubs: [StubRef] = []
+            var vStubs: [StubRef] = []
+            for ai in polylines.indices {
+                let pts = polylines[ai]
+                guard pts.count >= 3 else { continue }
+                let bf = cellBoxes[model.arrows[ai].from.stripIndex][model.arrows[ai].from.cellIndex]
+                let bt = cellBoxes[model.arrows[ai].to.stripIndex][model.arrows[ai].to.cellIndex]
+                let s0 = pts[0], s1 = pts[1]
+                if abs(s0.y - s1.y) < 0.25 {
+                    hStubs.append(StubRef(arrow: ai, isStart: true, minC: min(s0.x, s1.x), maxC: max(s0.x, s1.x), pos: s0.y, lo: bf.y + 4, hi: bf.bottom - 4))
+                } else if abs(s0.x - s1.x) < 0.25 {
+                    vStubs.append(StubRef(arrow: ai, isStart: true, minC: min(s0.y, s1.y), maxC: max(s0.y, s1.y), pos: s0.x, lo: bf.x + 4, hi: bf.right - 4))
+                }
+                let e0 = pts[pts.count - 2], e1 = pts[pts.count - 1]
+                if abs(e0.y - e1.y) < 0.25 {
+                    hStubs.append(StubRef(arrow: ai, isStart: false, minC: min(e0.x, e1.x), maxC: max(e0.x, e1.x), pos: e1.y, lo: bt.y + 4, hi: bt.bottom - 4))
+                } else if abs(e0.x - e1.x) < 0.25 {
+                    vStubs.append(StubRef(arrow: ai, isStart: false, minC: min(e0.y, e1.y), maxC: max(e0.y, e1.y), pos: e1.x, lo: bt.x + 4, hi: bt.right - 4))
+                }
+            }
+
+            func resolve(_ stubs: [StubRef], isHoriz: Bool) {
+                let sorted = stubs.sorted { $0.pos < $1.pos }
+                for i in sorted.indices {
+                    for j in (i + 1)..<sorted.count {
+                        let a = sorted[i], b = sorted[j]
+                        if a.arrow == b.arrow { continue }
+                        if b.pos - a.pos >= segClearGap { break }
+                        let overlap = min(a.maxC, b.maxC) - max(a.minC, b.minC)
+                        if overlap <= -0.5 { continue }
+                        // Push a toward its lo, b toward its hi within their cell edges.
+                        let need = segClearGap - (b.pos - a.pos)
+                        let slackA = max(0, a.pos - a.lo)
+                        let slackB = max(0, b.hi - b.pos)
+                        let shiftA = min(slackA, need / 2)
+                        let shiftB = min(slackB, need - shiftA)
+                        let extraA = min(slackA - shiftA, need - shiftA - shiftB)
+                        let finalA = a.pos - shiftA - extraA
+                        let finalB = b.pos + shiftB
+                        if abs(finalA - a.pos) > 0.1 {
+                            if isHoriz {
+                                if a.isStart { polylines[a.arrow][0].y = finalA; polylines[a.arrow][1].y = finalA }
+                                else { let k = polylines[a.arrow].count; polylines[a.arrow][k - 1].y = finalA; polylines[a.arrow][k - 2].y = finalA }
+                            } else {
+                                if a.isStart { polylines[a.arrow][0].x = finalA; polylines[a.arrow][1].x = finalA }
+                                else { let k = polylines[a.arrow].count; polylines[a.arrow][k - 1].x = finalA; polylines[a.arrow][k - 2].x = finalA }
+                            }
+                            changed = true
+                        }
+                        if abs(finalB - b.pos) > 0.1 {
+                            if isHoriz {
+                                if b.isStart { polylines[b.arrow][0].y = finalB; polylines[b.arrow][1].y = finalB }
+                                else { let k = polylines[b.arrow].count; polylines[b.arrow][k - 1].y = finalB; polylines[b.arrow][k - 2].y = finalB }
+                            } else {
+                                if b.isStart { polylines[b.arrow][0].x = finalB; polylines[b.arrow][1].x = finalB }
+                                else { let k = polylines[b.arrow].count; polylines[b.arrow][k - 1].x = finalB; polylines[b.arrow][k - 2].x = finalB }
+                            }
+                            changed = true
+                        }
+                    }
+                }
+            }
+            resolve(hStubs, isHoriz: true)
+            resolve(vStubs, isHoriz: false)
+            if !changed { break }
+        }
+    }
+
+    private struct PlacedText { let lx, rx, ty, by: Double }
+
+    private static func placeArrowLabels(
+        model: Model,
+        polylines: [[FlowPoint]],
+        positions: StripPositions,
+        doc: FlowItemDoc,
+        states: [FlowItemState],
+        pointerStates: PointerStates,
+        measurer: inout WidthCache
+    ) -> [(x: Double, y: Double, anchor: String)] {
+        let count = model.arrows.count
+        var result = Array(repeating: (x: 0.0, y: 0.0, anchor: "middle"), count: count)
+        let labeledIndices = model.arrows.indices.filter { !model.arrows[$0].label.isEmpty }
+        guard !labeledIndices.isEmpty else { return result }
+
+        // Build per-arrow segment lists and arrowhead bboxes.
+        var arrowSegs: [[Seg]] = []
+        var arrowHeadBoxes: [PlacedText] = []
+        var arrowLengths: [Double] = []
+        for pts in polylines {
+            var segs: [Seg] = []
+            var total = 0.0
+            for i in 0..<(pts.count - 1) {
+                let s = Seg(x1: pts[i].x, y1: pts[i].y, x2: pts[i + 1].x, y2: pts[i + 1].y)
+                segs.append(s)
+                total += hypot(s.x2 - s.x1, s.y2 - s.y1)
+            }
+            arrowSegs.append(segs)
+            arrowLengths.append(total)
+            if pts.count >= 2 {
+                let q = pts[pts.count - 1], f = pts[pts.count - 2]
+                let len = max(hypot(q.x - f.x, q.y - f.y), 0.001)
+                let ux = (q.x - f.x) / len, uy = (q.y - f.y) / len
+                let tipX = q.x - ux * FlowMetrics.tipGap
+                let tipY = q.y - uy * FlowMetrics.tipGap
+                let baseX = tipX - ux * FlowMetrics.headLength
+                let baseY = tipY - uy * FlowMetrics.headLength
+                let h = FlowMetrics.headHalf
+                let xs = [tipX, baseX - uy * h, baseX + uy * h]
+                let ys = [tipY, baseY + ux * h, baseY - ux * h]
+                arrowHeadBoxes.append(PlacedText(lx: xs.min()!, rx: xs.max()!, ty: ys.min()!, by: ys.max()!))
+            } else {
+                arrowHeadBoxes.append(PlacedText(lx: 0, rx: 0, ty: 0, by: 0))
+            }
+        }
+
+        // Fixed obstacles: all cells + strip titles + indices + overflow labels + pointer labels.
+        var obstacles: [PlacedText] = []
+        for (si, strip) in model.strips.enumerated() {
+            for b in positions.cellBoxes[si] {
+                obstacles.append(PlacedText(lx: b.x, rx: b.right, ty: b.y, by: b.bottom))
+            }
+            if !strip.title.isEmpty {
+                let tw = measurer.width(strip.title, size: 12, medium: false)
+                let pos = positions.stripTitlePos[si]
+                let lx = pos.anchor == "end" ? pos.x - tw : pos.x - tw / 2
+                obstacles.append(PlacedText(lx: lx, rx: lx + tw, ty: pos.y - 7, by: pos.y + 7))
+            }
+            if let idxSpec = strip.indexSpec {
+                for ci in strip.cells.indices {
+                    let iw = measurer.width(idxSpec.label(at: ci), size: 12, medium: false)
+                    let b = positions.cellBoxes[si][ci]
+                    if strip.kind == .row {
+                        let iy = b.bottom + indexGap + 7
+                        obstacles.append(PlacedText(lx: b.midX - iw / 2, rx: b.midX + iw / 2, ty: iy - 7, by: iy + 7))
+                    } else {
+                        obstacles.append(PlacedText(lx: b.x - 8 - iw, rx: b.x - 8, ty: b.midY - 7, by: b.midY + 7))
+                    }
+                }
+            }
+        }
+        for ov in positions.placedOverflowByRef.values {
+            let bottom = ov.y + (ov.subtext.isEmpty ? 7 : 21)
+            obstacles.append(PlacedText(lx: ov.x - ov.w / 2, rx: ov.x + ov.w / 2, ty: ov.y - 7, by: bottom))
+        }
+        for (stepIdx, state) in states.enumerated() {
+            var stackByCell: [CellRef: [Int]] = [:]
+            for pIdx in model.pointers.indices {
+                guard let itemIdx = doc.itemIndex(model.pointers[pIdx].itemId), state.items[itemIdx].visible else { continue }
+                stackByCell[pointerStates.positionsByStep[stepIdx][pIdx], default: []].append(pIdx)
+            }
+            for (ref, pIndices) in stackByCell {
+                let strip = model.strips[ref.stripIndex]
+                let box = positions.cellBoxes[ref.stripIndex][ref.cellIndex]
+                let ovTop = positions.placedOverflowByRef[ref].flatMap { $0.isAbove ? ($0.h + 14) : nil } ?? 0
+                for (slot, pIdx) in pIndices.enumerated() {
+                    let lw = measurer.width(state.items[doc.itemIndex(model.pointers[pIdx].itemId)!].label, size: 12, medium: true)
+                    if strip.kind == .row {
+                        let ly = box.y - 2 - ovTop - ptrArrowLen - 6 - Double(slot) * ptrRowH
+                        obstacles.append(PlacedText(lx: box.midX - lw / 2, rx: box.midX + lw / 2, ty: ly - 7, by: ly + 7))
+                    } else {
+                        let lx = box.right + 2 + ptrArrowLen + 5 + lw / 2
+                        obstacles.append(PlacedText(lx: lx - lw / 2, rx: lx + lw / 2, ty: box.midY - 7, by: box.midY + 7))
+                    }
+                }
+            }
+        }
+
+        func rectsOverlap(_ a: PlacedText, _ b: PlacedText, pad: Double) -> Bool {
+            !(a.rx + pad <= b.lx || b.rx + pad <= a.lx || a.by + pad <= b.ty || b.by + pad <= a.ty)
+        }
+        func segHitsRect(_ s: Seg, _ r: PlacedText, pad: Double) -> Bool {
+            let lx = r.lx - pad, rx = r.rx + pad, ty = r.ty - pad, by = r.by + pad
+            if s.isH { return s.y1 >= ty && s.y1 <= by && s.maxX >= lx && s.minX <= rx }
+            if s.isV { return s.x1 >= lx && s.x1 <= rx && s.maxY >= ty && s.minY <= by }
+            return false
+        }
+        func rectSegDist(_ r: PlacedText, _ s: Seg) -> Double {
+            if segHitsRect(s, r, pad: 0) { return 0 }
+            let dx: Double
+            if s.maxX < r.lx { dx = r.lx - s.maxX }
+            else if s.minX > r.rx { dx = s.minX - r.rx }
+            else { dx = 0 }
+            let dy: Double
+            if s.maxY < r.ty { dy = r.ty - s.maxY }
+            else if s.minY > r.by { dy = s.minY - r.by }
+            else { dy = 0 }
+            return hypot(dx, dy)
+        }
+
+        let order = labeledIndices.sorted { arrowLengths[$0] < arrowLengths[$1] }
+        let labelH = 10.8
+
+        for ai in order {
+            let text = model.arrows[ai].label
+            let lw = measurer.width(text, size: 12, medium: false)
+            let segs = arrowSegs[ai]
+            var candidates: [(x: Double, y: Double, anchor: String, pref: Int)] = []
+
+            for seg in segs {
+                if seg.isH {
+                    let len = seg.maxX - seg.minX
+                    let midX = (seg.minX + seg.maxX) / 2
+                    let yAbove = seg.y1 - 9.0
+                    let yBelow = seg.y1 + 9.0
+                    if len >= 10 {
+                        candidates.append((midX, yAbove, "middle", 0))
+                        candidates.append((midX, yBelow, "middle", 1))
+                        candidates.append((seg.minX + 4, yAbove, "start", 2))
+                        candidates.append((seg.maxX - 4, yAbove, "end", 2))
+                        candidates.append((seg.minX + 4, yBelow, "start", 3))
+                        candidates.append((seg.maxX - 4, yBelow, "end", 3))
+                        if len >= 40 {
+                            for frac in [0.15, 0.3, 0.7, 0.85] {
+                                let fx = seg.minX + len * frac
+                                candidates.append((fx, yAbove, "middle", 2))
+                                candidates.append((fx, yBelow, "middle", 3))
+                            }
+                        }
+                    }
+                    // Off-corner candidates for short runs (like probe/rowrow.flow "frame").
+                    candidates.append((seg.maxX + 6, seg.y1, "start", 4))
+                    candidates.append((seg.minX - 6, seg.y1, "end", 4))
+                    candidates.append((seg.maxX + 6, yAbove, "start", 5))
+                    candidates.append((seg.minX - 6, yAbove, "end", 5))
+                    candidates.append((seg.maxX + 6, yBelow, "start", 5))
+                    candidates.append((seg.minX - 6, yBelow, "end", 5))
+                } else if seg.isV {
+                    let len = seg.maxY - seg.minY
+                    let midY = (seg.minY + seg.maxY) / 2
+                    if len >= 12 {
+                        candidates.append((seg.x1 + 6, midY, "start", 1))
+                        candidates.append((seg.x1 - 6, midY, "end", 1))
+                        if len >= 36 {
+                            for frac in [0.18, 0.35, 0.65, 0.82] {
+                                let fy = seg.minY + len * frac
+                                candidates.append((seg.x1 + 6, fy, "start", 3))
+                                candidates.append((seg.x1 - 6, fy, "end", 3))
+                            }
+                        }
+                    }
+                }
+            }
+
+            var bestChoice: (x: Double, y: Double, anchor: String, rect: PlacedText)?
+            var bestKey = (clean: -1, nearer: -1, negOwn: -Double.infinity, margin: -Double.infinity, negPref: -999)
+
+            for cand in candidates {
+                let lx: Double = cand.anchor == "middle" ? cand.x - lw / 2 : (cand.anchor == "end" ? cand.x - lw : cand.x)
+                let rect = PlacedText(lx: lx, rx: lx + lw, ty: cand.y - labelH / 2, by: cand.y + labelH / 2)
+
+                var hitObstacle = false
+                for obs in obstacles where rectsOverlap(rect, obs, pad: 1.0) { hitObstacle = true; break }
+                var hitLine = false
+                var ownDist = Double.infinity
+                var otherDist = Double.infinity
+                for (aj, sList) in arrowSegs.enumerated() {
+                    if aj == ai {
+                        for s in sList {
+                            if segHitsRect(s, rect, pad: 0.8) { hitLine = true }
+                            ownDist = min(ownDist, rectSegDist(rect, s))
+                        }
+                    } else {
+                        for s in sList {
+                            if segHitsRect(s, rect, pad: 0.8) { hitLine = true }
+                            otherDist = min(otherDist, rectSegDist(rect, s))
+                        }
+                        if rectsOverlap(rect, arrowHeadBoxes[aj], pad: 1.0) { hitLine = true }
+                    }
+                }
+                if rectsOverlap(rect, arrowHeadBoxes[ai], pad: 0.8) { hitLine = true }
+
+                let clean = (!hitObstacle && !hitLine) ? 1 : 0
+                let nearer = (ownDist + 0.1 < otherDist) ? 1 : 0
+                let key = (clean: clean, nearer: nearer, negOwn: -ownDist, margin: otherDist - ownDist, negPref: -cand.pref)
+                if key > bestKey {
+                    bestKey = key
+                    bestChoice = (cand.x, cand.y, cand.anchor, rect)
+                }
+            }
+
+            if let chosen = bestChoice {
+                result[ai] = (chosen.x, chosen.y, chosen.anchor)
+                obstacles.append(chosen.rect)
+            } else if let mid = polylines[ai].dropFirst().first {
+                result[ai] = (mid.x, mid.y - 9, "middle")
+            }
+        }
+        return result
     }
 }
