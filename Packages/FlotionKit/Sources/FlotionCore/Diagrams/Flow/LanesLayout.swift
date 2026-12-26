@@ -8,6 +8,9 @@ enum LanesLayout {
     static let barHeight = 24.0
     static let barRowGap = 8.0
     static let laneGap = 16.0
+    /// Row and lane gaps when arrows are drawn: room for several tracks between bars.
+    static let depRowGap = 24.0
+    static let depLaneGap = 28.0
     static let barRadius = 3.0
     static let barTextPad = 10.0
     static let outsideLabelGap = 6.0
@@ -81,7 +84,8 @@ enum LanesLayout {
         var plotBottom: Double = 0
         var axisY: Double = 0
     }
-    static func build(_ model: LanesModel) -> FlowScene {
+    /// The scene, or nil with an issue per arrow that cannot be drawn clear of other bars.
+    static func build(_ model: LanesModel) -> (scene: FlowScene?, issues: [FlowIssue]) {
         let states = model.doc.states()
         var widthCache: [String: Double] = [:]
         func measure(_ text: String, size: Double, medium: Bool) -> Double {
@@ -135,7 +139,13 @@ enum LanesLayout {
         let unitWidth = axis.unitText.map { measure($0, size: 12, medium: false) } ?? 0
         let maxContentX = max(axis.right, barLabelMaxX, markerMaxX, lastTickRight)
 
-        let placedDeps = routeDependencies(model, placedBars: placedBars, geo: geo, axis: axis)
+        let routed = routeDependencies(model, placedBars: placedBars, markerXs: placedMarkers.map(\.x), axis: axis)
+        let placedDeps = routed.routes
+        let unroutable = routed.failed.map { index -> FlowIssue in
+            let dep = model.dependencies[index]
+            return FlowIssue(line: dep.line, message: "cannot draw `\(dep.fromID) -> \(dep.toID)` without crossing another bar; put one of the bars on another lane or leave a gap")
+        }
+        guard unroutable.isEmpty else { return (nil, unroutable) }
         let depMaxX = placedDeps.flatMap { $0 }.map(\.x).max() ?? axis.right
         let depMaxY = placedDeps.flatMap { $0 }.map(\.y).max() ?? geo.plotBottom
         let depMinY = placedDeps.flatMap { $0 }.map(\.y).min() ?? geo.plotTop
@@ -168,14 +178,14 @@ enum LanesLayout {
             )
         }
         let titleWidth = model.doc.steps.map { measure($0.title, size: 12, medium: true) }.max() ?? 0
-        return FlowScene(
+        return (FlowScene(
             x: bx, y: by, w: boundsW, h: bh,
             stepped: !model.doc.steps.isEmpty,
             titleWidth: titleWidth,
             edges: edges,
             marks: marks,
             steps: steps
-        )
+        ), [])
     }
     // MARK: Domain & Sizing
 
@@ -266,8 +276,8 @@ enum LanesLayout {
             laneSubRows[laneIdx] = max(1, rowEnds.count)
         }
 
-        let rowGap = model.dependencies.isEmpty ? barRowGap : 14.0
-        let laneGapNow = model.dependencies.isEmpty ? laneGap : 22.0
+        let rowGap = model.dependencies.isEmpty ? barRowGap : depRowGap
+        let laneGapNow = model.dependencies.isEmpty ? laneGap : depLaneGap
         var y = geo.plotTop + 4
         var laneY: [Double] = []
         var laneHeights: [Double] = []
@@ -360,7 +370,7 @@ enum LanesLayout {
         _ model: LanesModel, geo: RowGeometry, axis: Axis, states: [FlowItemState],
         marks: inout [FlowScene.Mark], stepMarks: inout [[FlowScene.MarkState]]
     ) {
-        let laneGapNow = model.dependencies.isEmpty ? laneGap : 22.0
+        let laneGapNow = model.dependencies.isEmpty ? laneGap : depLaneGap
         for (i, lane) in model.lanes.enumerated() {
             let y = geo.laneY[i]
             let h = geo.laneHeights[i]

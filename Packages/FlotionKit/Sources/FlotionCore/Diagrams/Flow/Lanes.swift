@@ -110,6 +110,8 @@ enum LanesLimits {
     static let maxDependencies = 40
     static let maxMarkers = 12
     static let maxBusLabelChars = 24
+    /// Each bar edge takes three arrow heads spaced so they stay apart.
+    static let maxArrowsPerEnd = 3
 }
 
 enum LanesParser {
@@ -259,6 +261,9 @@ enum LanesParser {
             return .init(fromID: dep.fromID, toID: dep.toID, fromBar: pair.0, toBar: pair.1, enter: dep.enter, line: dep.line)
         }
 
+        let crowded = arrowsOverLimit(resolvedDeps, bars: bars)
+        guard crowded.isEmpty else { return (nil, crowded) }
+
         let model = LanesModel(
             doc: doc,
             axisKind: axisKind ?? .number,
@@ -268,7 +273,7 @@ enum LanesParser {
             markers: resolvedMarkers,
             dependencies: resolvedDeps
         )
-        return (LanesLayout.build(model), [])
+        return LanesLayout.build(model)
     }
 
     /// Bars named by a dependency end: `id` (every bar with that id) or `lane.id` (that lane's bars only).
@@ -333,6 +338,24 @@ enum LanesParser {
         let names = doc.items.map { $0.id.split(separator: ".").last.map(String.init) ?? $0.id }
         let guess = FlowSyntax.closest(token, in: names)
         return ([], [FlowIssue(line: line, message: "unknown item `\(token)`" + FlowSyntax.didYouMean(guess))])
+    }
+
+    /// Reports the first arrow that would be the fourth into or out of one bar.
+    static func arrowsOverLimit(_ deps: [LanesModel.Dependency], bars: [LanesModel.Bar]) -> [FlowIssue] {
+        var outCount: [Int: Int] = [:]
+        var inCount: [Int: Int] = [:]
+        var issues: [FlowIssue] = []
+        for dep in deps {
+            outCount[dep.fromBar, default: 0] += 1
+            inCount[dep.toBar, default: 0] += 1
+            if outCount[dep.fromBar, default: 0] > LanesLimits.maxArrowsPerEnd {
+                issues.append(FlowIssue(line: dep.line, message: "bar `\(bars[dep.fromBar].id)` can have at most \(LanesLimits.maxArrowsPerEnd) arrows out"))
+            }
+            if inCount[dep.toBar, default: 0] > LanesLimits.maxArrowsPerEnd {
+                issues.append(FlowIssue(line: dep.line, message: "bar `\(bars[dep.toBar].id)` can have at most \(LanesLimits.maxArrowsPerEnd) arrows in"))
+            }
+        }
+        return issues
     }
 
     /// Picks the pair `(a, b)` nearest in time from `a.end` to `b.start`.

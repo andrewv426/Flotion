@@ -7,7 +7,7 @@ extension LanesLayout {
         var placed: [PlacedBar] = []
         placed.reserveCapacity(model.bars.count)
         var allBarBoxes: [LanesGeo.Box] = []
-        let rowGap = model.dependencies.isEmpty ? barRowGap : 14.0
+        let rowGap = model.dependencies.isEmpty ? barRowGap : depRowGap
 
         for (i, bar) in model.bars.enumerated() {
             let sub = geo.barSubRow[i]

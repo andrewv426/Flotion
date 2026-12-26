@@ -110,6 +110,42 @@ private enum LanesTestGeo {
         }
     }
 
+    /// Arrows never share a stretch, never run through a bar that is not their end, and never run along an `at` line.
+    static func assertArrowsClear(_ scene: FlowScene, label: String) {
+        let edgeSegs = scene.edges.map { parseSegments($0.lineHi) }
+        for i in edgeSegs.indices {
+            for j in (i + 1)..<edgeSegs.count {
+                for s1 in edgeSegs[i] {
+                    for s2 in edgeSegs[j] {
+                        let shared = sharedStretchLength(s1, s2)
+                        #expect(shared < 3.0, "\(label): dependency arrows \(i) and \(j) share a \(shared) pt stretch")
+                    }
+                }
+            }
+        }
+        let barBoxes: [LanesGeo.Box] = scene.marks.indices.compactMap { bi in
+            guard scene.marks[bi].role == .frame else { return nil }
+            let bSegs = parseSegments(scene.steps.last!.marks[bi].d)
+            let xs = bSegs.map(\.a.x), ys = bSegs.map(\.a.y)
+            guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return nil }
+            return LanesGeo.Box(x0: x0 + 1, y0: y0 + 1, x1: x1 - 1, y1: y1 - 1)
+        }
+        let markerXs = scene.marks.filter { $0.role == .leader }.map(\.x)
+        for (ei, segs) in edgeSegs.enumerated() {
+            for seg in segs {
+                for bar in barBoxes {
+                    #expect(!bar.intersectsSegment(seg.a, seg.b),
+                            "\(label): dependency arrow \(ei) segment \(seg.a)->\(seg.b) passes through bar \(bar)")
+                }
+                if abs(seg.a.x - seg.b.x) < 0.5 {
+                    for x in markerXs {
+                        #expect(abs(seg.a.x - x) >= 1.5, "\(label): dependency arrow \(ei) runs along an at line at x \(x)")
+                    }
+                }
+            }
+        }
+    }
+
     static func sharedStretchLength(_ s1: Seg, _ s2: Seg) -> Double {
         let dx1 = s1.b.x - s1.a.x, dy1 = s1.b.y - s1.a.y
         let dx2 = s2.b.x - s2.a.x, dy2 = s2.b.y - s2.a.y
@@ -139,7 +175,7 @@ private enum LanesTestGeo {
         cpu: CPU
         disk: Disk
         on cpu: P1 = 0..4, P2 = 4..7, P1 = 7..9
-        on disk: Read = 2..5
+        on disk: Read = 5..7
         P1 -> Read
         signal clk: Clock = 0, 1, 0, 1, 0, 1, 0, 1, 0
         at 5: Deadline
@@ -246,34 +282,7 @@ private enum LanesTestGeo {
             let scene = try FlowScene(source: source)
             LanesTestGeo.assertTextInBoundsAndNoOverlap(scene, label: name)
 
-            // Verify dependency edges never share a collinear stretch and never pass through any bar.
-            let edgeSegs = scene.edges.map { LanesTestGeo.parseSegments($0.lineHi) }
-            for i in edgeSegs.indices {
-                for j in (i + 1)..<edgeSegs.count {
-                    for s1 in edgeSegs[i] {
-                        for s2 in edgeSegs[j] {
-                            let shared = LanesTestGeo.sharedStretchLength(s1, s2)
-                            #expect(shared < 3.0, "\(name): dependency arrows \(i) and \(j) share a \(shared) pt stretch")
-                        }
-                    }
-                }
-            }
-            // Check no interior point of any dependency arrow enters a bar box.
-            let barBoxes: [LanesGeo.Box] = scene.marks.indices.compactMap { bi in
-                guard scene.marks[bi].role == .frame else { return nil }
-                let bSegs = LanesTestGeo.parseSegments(scene.steps.last!.marks[bi].d)
-                let xs = bSegs.map(\.a.x), ys = bSegs.map(\.a.y)
-                guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return nil }
-                return LanesGeo.Box(x0: x0 + 1, y0: y0 + 1, x1: x1 - 1, y1: y1 - 1)
-            }
-            for (ei, segs) in edgeSegs.enumerated() {
-                for seg in segs {
-                    for bar in barBoxes {
-                        #expect(!bar.intersectsSegment(seg.a, seg.b),
-                                "\(name): dependency arrow \(ei) segment \(seg.a)->\(seg.b) passes through bar \(bar)")
-                    }
-                }
-            }
+            LanesTestGeo.assertArrowsClear(scene, label: name)
 
             // Verify grid and leader lines never pass through non-inside text boxes.
             for (stepIdx, step) in scene.steps.enumerated() {
@@ -361,7 +370,9 @@ private enum LanesTestGeo {
         let scene = try FlowScene(source: """
             lanes
             cpu: CPU
-            on cpu: unit = 0..2, at = 2..4
+            disk: Disk
+            on cpu: unit = 0..2
+            on disk: at = 2..4
             unit -> at
             mark at: accent
             """)
@@ -406,6 +417,7 @@ private enum LanesTestGeo {
         ("lanes\ncpu: CPU\non cpu: A = 0..2\nmark dsk.A: good", 4, "unknown lane `dsk`"),
         ("lanes\ncpu: CPU\non cpu: A = 0..2\ncpu.A -> cpu.Z", 4, "no bar `Z` on lane `cpu`"),
         ("lanes\ncpu: CPU\non cpu: A = 0..2\ncpu.A -> A.B", 4, "unknown lane `A`"),
+        ("lanes\ncpu: CPU\non cpu: A = 0..1, B = 1..2, C = 2..3, D = 3..4, E = 4..5\nA -> B\nA -> C\nA -> D\nA -> E", 7, "at most 3 arrows out"),
         ("lanes\ncpu: CPU\non cpu: A = NaN..2", 3, "NaN"),
         ("lanes\ncpu: CPU\non cpu: A = 0..1e15", 3, "too large"),
         ("lanes\ncpu: CPU\non cpu: A = 0..2\nstep \"S\"\n  send A -> A: hi", 5, "only works in `flow` and `sequence`"),
@@ -457,6 +469,58 @@ private enum LanesTestGeo {
         #expect(verticals.count >= 4)
         for d in verticals {
             #expect(d.filter { $0 == "M" }.count == 1, "\(d)")
+        }
+    }
+
+    /// Random but repeatable schedules: touching and overlapping bars, several arrows in and out, and `at` lines.
+    static func randomSchedule(seed: UInt64) -> String {
+        var state = seed &* 6364136223846793005 &+ 1442695040888963407
+        func next(_ n: Int) -> Int {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Int((state >> 33) % UInt64(n))
+        }
+        var lines = ["lanes", "unit ms"]
+        let laneCount = 2 + next(4)
+        for l in 0..<laneCount { lines.append("l\(l): Lane \(l)") }
+        var bars: [(id: String, start: Int, end: Int)] = []
+        for l in 0..<laneCount {
+            var t = next(3)
+            var parts: [String] = []
+            for _ in 0..<(1 + next(4)) {
+                let len = 1 + next(5)
+                let id = "b\(bars.count)"
+                bars.append((id, t, t + len))
+                parts.append("\(id) = \(t)..\(t + len)")
+                t += len + next(2)
+            }
+            lines.append("on l\(l): " + parts.joined(separator: ", "))
+        }
+        var outs = Array(repeating: 0, count: bars.count)
+        var ins = Array(repeating: 0, count: bars.count)
+        for _ in 0..<(3 + next(10)) {
+            let a = next(bars.count), b = next(bars.count)
+            guard a != b, bars[b].start >= bars[a].end, outs[a] < 3, ins[b] < 3 else { continue }
+            outs[a] += 1
+            ins[b] += 1
+            lines.append("\(bars[a].id) -> \(bars[b].id)")
+        }
+        for _ in 0..<next(3) { lines.append("at \(next(30)): M") }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Generated schedules keep every arrow clear of other bars, of each other, and of `at` lines.
+    @Test func generatedSchedulesKeepArrowsClear() {
+        var refused: [Int] = []
+        for seed in 0..<300 {
+            let source = Self.randomSchedule(seed: UInt64(seed))
+            do {
+                let scene = try FlowScene(source: source)
+                LanesTestGeo.assertArrowsClear(scene, label: "seed \(seed)")
+            } catch {
+                // Refusals are allowed only when an arrow cannot be drawn clear, and they say so.
+                refused.append(seed)
+                #expect("\(error)".contains("cannot draw"), "seed \(seed): \(error)")
+            }
         }
     }
 
