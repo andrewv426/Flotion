@@ -352,6 +352,18 @@ private func checkArrowGeometry(source: String, label: String) throws -> [String
                 errs.append("\(label) s\(si): arrow \(ai) head size \(String(format: "%.2f", len))x\(String(format: "%.2f", half)) != \(FlowMetrics.headLength)x\(FlowMetrics.headHalf)")
             }
         }
+        // 5. No S-shaped jog shorter than 8 pt: a short step between two parallel legs reads as a kink.
+        for (ai, a) in arrows.enumerated() where a.segments.count >= 3 {
+            let segs = a.segments
+            for k in 1..<(segs.count - 1) {
+                let s = segs[k], before = segs[k - 1], after = segs[k + 1]
+                let len = hypot(s.x2 - s.x1, s.y2 - s.y1)
+                let parallel = (before.isVertical && after.isVertical) || (before.isHorizontal && after.isHorizontal)
+                if parallel && len < 8 {
+                    errs.append("\(label) s\(si): arrow \(ai) `\(a.label)` has a \(String(format: "%.1f", len)) pt jog")
+                }
+            }
+        }
         // 4. Arrow labels, with their halo, touch no line and are nearer to their own arrow than any other.
         for (ai, a) in arrows.enumerated() {
             guard let rect = a.labelRect else { continue }

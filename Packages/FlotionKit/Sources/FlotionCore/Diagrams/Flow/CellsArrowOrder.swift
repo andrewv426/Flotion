@@ -29,6 +29,64 @@ extension Cells {
         return out
     }
 
+    /// An S-shaped jog: a short step between two parallel legs. Moving the far leg onto the near
+    /// leg's line removes the step, so the arrow runs straight. When the far leg ends at the arrow's
+    /// tip, the start port slides along its cell edge instead.
+    static func straightenShortJogs(_ polylines: inout [[FlowPoint]], model: Model, cellBoxes: [[Box]]) {
+        for ai in polylines.indices {
+            var pts = polylines[ai]
+            guard pts.count >= 4 else { continue }
+            let startBox = cellBoxes[model.arrows[ai].from.stripIndex][model.arrows[ai].from.cellIndex]
+            for k in 1..<(pts.count - 2) {
+                let a = pts[k - 1], b = pts[k], c = pts[k + 1], d = pts[k + 2]
+                let lastLeg = k + 2 == pts.count - 1
+                if abs(a.x - b.x) < 0.05 && abs(a.y - b.y) > 0.05 && abs(b.y - c.y) < 0.05
+                    && abs(b.x - c.x) > 0.05 && abs(b.x - c.x) < 8 && abs(c.x - d.x) < 0.05 && abs(c.y - d.y) > 0.05 {
+                    if k >= 2 && keepsDirection(pts[k - 2].x, pts[k - 1].x, c.x) {
+                        pts[k - 1].x = c.x
+                        pts[k].x = c.x
+                    } else if !lastLeg {
+                        pts[k + 1].x = a.x
+                        pts[k + 2].x = a.x
+                    } else if k == 1 && onHorizontalEdge(pts[0], startBox, x: d.x) {
+                        pts[0].x = d.x
+                        pts[1].x = d.x
+                    }
+                } else if abs(a.y - b.y) < 0.05 && abs(a.x - b.x) > 0.05 && abs(b.x - c.x) < 0.05
+                    && abs(b.y - c.y) > 0.05 && abs(b.y - c.y) < 8 && abs(c.y - d.y) < 0.05 && abs(c.x - d.x) > 0.05 {
+                    if k >= 2 && keepsDirection(pts[k - 2].y, pts[k - 1].y, c.y) {
+                        pts[k - 1].y = c.y
+                        pts[k].y = c.y
+                    } else if !lastLeg {
+                        pts[k + 1].y = a.y
+                        pts[k + 2].y = a.y
+                    } else if k == 1 && onVerticalEdge(pts[0], startBox, y: d.y) {
+                        pts[0].y = d.y
+                        pts[1].y = d.y
+                    }
+                }
+            }
+            polylines[ai] = simplifyOrthogonal(pts)
+        }
+    }
+
+    /// True when moving a corner from `old` to `new` keeps the leg that starts at `prev` pointing the same way.
+    private static func keepsDirection(_ prev: Double, _ old: Double, _ new: Double) -> Bool {
+        (old - prev) * (new - prev) > 0
+    }
+
+    /// True when a port sits on the top or bottom edge of its cell and `x` leaves room for a port there.
+    private static func onHorizontalEdge(_ p: FlowPoint, _ box: Box, x: Double) -> Bool {
+        let onEdge = abs(p.y - box.y) < 0.05 || abs(p.y - box.bottom) < 0.05
+        return onEdge && x >= box.x + 6 && x <= box.right - 6
+    }
+
+    /// True when a port sits on the left or right edge of its cell and `y` leaves room for a port there.
+    private static func onVerticalEdge(_ p: FlowPoint, _ box: Box, y: Double) -> Bool {
+        let onEdge = abs(p.x - box.x) < 0.05 || abs(p.x - box.right) < 0.05
+        return onEdge && y >= box.y + 6 && y <= box.bottom - 6
+    }
+
     /// Orders arrows in a horizontal corridor to minimize crossings using span sort + adjacent swaps.
     static func orderCorridor(_ indices: [Int], model: Model, cellBoxes: [[Box]], horizontal: Bool) -> [Int] {
         guard indices.count > 1 else { return indices }

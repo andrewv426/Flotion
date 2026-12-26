@@ -311,6 +311,7 @@ extension Cells {
             model: model, sizes: sizes, plan: plan, positions: positions,
             lanes: lanes, startPts: startPts, endPts: endPts
         )
+        straightenShortJogs(&polylines, model: model, cellBoxes: positions.cellBoxes)
         separateOverlappingStubs(polylines: &polylines, model: model, cellBoxes: positions.cellBoxes)
 
         let labels = placeArrowLabels(
