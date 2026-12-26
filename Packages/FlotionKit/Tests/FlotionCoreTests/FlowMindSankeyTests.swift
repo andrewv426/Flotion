@@ -208,6 +208,50 @@ import Testing
         }
     }
 
+    @Test func branchesLeaveTheirLabelAtTheSameGapInEveryStep() throws {
+        // A branch starts beside the label line at its height, 6 pt from that line's real edge.
+        // The wrapped three-line label and the step that changes a label's width are the cases that drift.
+        let wrapped = """
+            flow mind
+            core: Modern Operating System Design Principles
+            core -> sched, mem
+            sched: Preemptive Multilevel Feedback Queue Scheduler
+            mem: Copy on Write Virtual Memory Management
+            sched -> quantum
+            quantum: Short interactive time slices with priority decay
+            step "Full": The long label.
+            step "Shrink": Shorter labels.
+              set sched: Queue
+            """
+        let cited = [("long-labels", Self.longLabels), ("steps", Self.stepped), ("wrapped", wrapped)]
+        for (name, source) in Self.examples + cited {
+            let scene = try FlowScene(source: source)
+            for stepIdx in scene.steps.indices {
+                let ms = scene.steps[stepIdx].marks
+                let texts = textMarks(in: scene, step: stepIdx).filter { $0.x != 0 }
+                for i in scene.marks.indices where scene.marks[i].role == .line && ms[i].on {
+                    let nums = parsePathNumbers(ms[i].d)
+                    guard nums.count >= 2 else { continue }
+                    let x1 = nums[0], y1 = nums[1]
+                    let lineHalf = 9.0
+                    if x1 > 0 {
+                        let gaps = texts
+                            .filter { abs($0.y - y1) <= lineHalf && $0.right <= x1 + 0.5 && x1 - $0.right <= 30 }
+                            .map { x1 - $0.right }
+                        guard !gaps.isEmpty else { continue }
+                        #expect(gaps.contains { abs($0 - 6) <= 1 }, "\(name) step \(stepIdx): branch at y=\(y1) leaves \(gaps) pt from its label")
+                    } else if x1 < 0 {
+                        let gaps = texts
+                            .filter { abs($0.y - y1) <= lineHalf && $0.left >= x1 - 0.5 && $0.left - x1 <= 30 }
+                            .map { $0.left - x1 }
+                        guard !gaps.isEmpty else { continue }
+                        #expect(gaps.contains { abs($0 - 6) <= 1 }, "\(name) step \(stepIdx): branch at y=\(y1) leaves \(gaps) pt from its label")
+                    }
+                }
+            }
+        }
+    }
+
     @Test func singleUseCloseNameIsAllowedButUnknownVerbTargetErrors() {
         let ok = FlowForms.validate("""
             flow mind
@@ -379,6 +423,7 @@ import Testing
             try assertTextClean(scene, name: "sankey/\(name)")
             try assertBandsClearOfBars(scene, name: "sankey/\(name)")
             try assertInnerLabelsClearOfBandsAndBars(scene, name: "sankey/\(name)")
+            try assertBandsLeavingBarDoNotCross(scene, name: "sankey/\(name)")
             let encoded = try JSONEncoder().encode(scene)
             let decoded = try JSONDecoder().decode(FlowScene.self, from: encoded)
             #expect(decoded == scene)
@@ -467,6 +512,7 @@ import Testing
             let scene = try FlowScene(source: lines.joined(separator: "\n"))
             try assertBandsClearOfBars(scene, name: "sankey/gen-\(g)")
             try assertInnerLabelsClearOfBandsAndBars(scene, name: "sankey/gen-\(g)")
+            try assertBandsLeavingBarDoNotCross(scene, name: "sankey/gen-\(g)")
             // Also verify identical SVG path command signatures across steps for every band.
             for bi in scene.marks.indices where scene.marks[bi].role == .band {
                 let sigs = scene.steps.map { pathSignature($0.marks[bi].d) }
@@ -874,6 +920,47 @@ private func assertBandsClearOfBars(_ scene: FlowScene, name: String) throws {
                     let overlapsY = yb > bar.rect.top - 0.1 && yt < bar.rect.bottom + 0.1
                     #expect(!overlapsY,
                             "\(name) step \(stepIdx): band \(bi) hits bar \(bar.idx) at x=\(x) (band \(yt)...\(yb) vs bar \(bar.rect.top)...\(bar.rect.bottom))")
+                }
+            }
+        }
+    }
+}
+
+/// Bands that leave the same bar keep their order from the bar until they reach the next column.
+private func assertBandsLeavingBarDoNotCross(_ scene: FlowScene, name: String) throws {
+    let bandIndices = scene.marks.indices.filter { scene.marks[$0].role == .band }
+    let barIndices = scene.marks.indices.filter { scene.marks[$0].role == .dot }
+    for stepIdx in scene.steps.indices {
+        let ms = scene.steps[stepIdx].marks
+        let bars: [(idx: Int, rect: RectBox)] = barIndices.compactMap { i in
+            guard ms[i].on, let r = parseRect(ms[i].d), r.bottom > r.top else { return nil }
+            return (i, r)
+        }
+        var leaving: [Int: [(bi: Int, top: [Point], bottom: [Point])]] = [:]
+        for bi in bandIndices {
+            guard ms[bi].on, let poly = parseBandPolylines(ms[bi].d),
+                  let t0 = poly.top.first, let b0 = poly.bottom.first else { continue }
+            guard let src = bars.first(where: { abs($0.rect.right - t0.x) < 0.5 && $0.rect.top <= t0.y + 0.5 && $0.rect.bottom >= b0.y - 0.5 })
+            else { continue }
+            leaving[src.idx, default: []].append((bi, poly.top, poly.bottom))
+        }
+        for (src, group) in leaving where group.count > 1 {
+            let bar = bars.first { $0.idx == src }!.rect
+            let nearestTarget = group.compactMap { $0.top.last?.x }.min() ?? bar.right
+            let x0 = bar.right + 0.5
+            let x1 = bar.right + 0.25 * (nearestTarget - bar.right)
+            func center(_ b: (bi: Int, top: [Point], bottom: [Point]), _ x: Double) -> Double? {
+                guard let yt = sampleY(b.top, at: x), let yb = sampleY(b.bottom, at: x) else { return nil }
+                return (yt + yb) / 2
+            }
+            for i in group.indices {
+                for j in group.indices where j > i {
+                    let a = group[i], b = group[j]
+                    guard let a0 = center(a, x0), let b0 = center(b, x0),
+                          let a1 = center(a, x1), let b1 = center(b, x1) else { continue }
+                    let before = a0 - b0, after = a1 - b1
+                    #expect(!(before * after < 0 && abs(after) > 0.5 && abs(before) > 0.5),
+                            "\(name) step \(stepIdx): bands \(a.bi) and \(b.bi) leaving bar \(src) cross just after it (\(before) then \(after))")
                 }
             }
         }
