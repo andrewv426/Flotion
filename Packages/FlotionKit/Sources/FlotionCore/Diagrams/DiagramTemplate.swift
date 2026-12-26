@@ -249,8 +249,9 @@ public enum DiagramTemplate {
         .edge.solid .line { stroke-dasharray: 1; stroke-dashoffset: 0; }
         .edge.solid.off .line { stroke-dashoffset: 1; }
         .edge.dashed .line { stroke-dasharray: 4 4; }
+        .edge.solid.off .head { opacity: 0; transition: opacity .1s ease; }
         .head { fill: var(--fl-line); stroke: var(--fl-line); stroke-width: 1; stroke-linejoin: round;
-                transition: fill .25s ease, stroke .25s ease; }
+                transition: fill .25s ease, stroke .25s ease, opacity .14s ease .2s; } /* A new line reaches its head first. */
         .direction { opacity: 0; transition: opacity .26s var(--motion-ease); }
         .edge.at-hi .direction.hi, .edge.at-lo .direction.lo, .edge.at-both .direction.both, .edge.at-none .direction.none { opacity: 1; }
         .edge.live .line { stroke: var(--fl-accent); stroke-width: 1.75; }
@@ -268,6 +269,7 @@ public enum DiagramTemplate {
         .mark.dim.m-dot path { fill: color-mix(in srgb, var(--fl-bg) 72%, var(--tone, var(--fl-text))); }
         .mark.off { opacity: 0; }
         .mark path, .mark text { transition: fill .24s ease, stroke .24s ease; }
+        .mark.enter path, .mark.enter text { transition: none; }
         .mark[data-tone="accent"] { --tone: var(--fl-accent); --area: var(--fl-area-accent); }
         .mark[data-tone="good"] { --tone: var(--fl-good); --area: var(--fl-area-good); }
         .mark[data-tone="warn"] { --tone: var(--fl-warn); --area: var(--fl-area-warn); }
@@ -308,7 +310,7 @@ public enum DiagramTemplate {
         .m-value text { fill: var(--tone, var(--fl-muted)); font-size: 12px; font-variant-numeric: tabular-nums; }
         .m-note text { fill: var(--tone, var(--fl-muted)); font-size: 12px; font-variant-numeric: tabular-nums; }
         .mark.halo text { paint-order: stroke; stroke: var(--fl-bg); stroke-width: 5px; stroke-linejoin: round; }
-        .m-ghost { pointer-events: none; }
+        .ghost { pointer-events: none; }
 
         .strip { flex: 1; min-height: 0; display: flex; flex-direction: column; }
         .static .strip { display: none; }
@@ -347,7 +349,7 @@ public enum DiagramTemplate {
         .controls button[disabled] { opacity: .35; cursor: default; background: none; color: var(--fl-muted); }
         .controls svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
         .controls .play svg { fill: currentColor; stroke: none; }
-        @media (prefers-reduced-motion: reduce) { .mark, .mark *, .group, .node, .edge, .elabel, .fill, .controls button { transition: none !important; } }
+        @media (prefers-reduced-motion: reduce) { .fill, .controls button { transition: none; } }
         """#
 
     /// Draws a persistent scene and animates its changes as the player moves between steps.
@@ -377,14 +379,17 @@ public enum DiagramTemplate {
             travel: bezier(.3, .1, .25, 1), // launches briskly, settles gently into the receiver
             // A damped spring's impulse: up to the peak, a small undershoot, back to rest.
             spring: 'linear(' + Array.from({ length: 17 }, (_, k) => (Math.exp(-k / 4) * Math.sin(Math.PI * k / 8) / .4453).toFixed(3)) + ')',
-            leadIn: 180, travelMin: 600, travelMax: 1000, travelPerPx: 2.8,
+            leadIn: 240, travelMin: 600, travelMax: 1000, travelPerPx: 2.8,
             dot: 4.5, grow: .1, absorb: .12, absorbR: 2,
             trailWindow: 90, trailMax: 36, trailShare: .3,
             trail: [[1.5, .2, 1], [2.5, .4, .62], [3.5, .65, .3]], // width, opacity, share of the tail
             pulse: 440, pulseScale: 1.12, arriveOpacity: .55, changeOpacity: .28,
             emit: 300, emitOpacity: .25, emitScale: 1.05,
             bump: 360, bumpScale: 1.035,
-            text: 260, captionOut: 180, captionIn: 260, tokenFade: 90,
+            glide: bezier(.35, 0, .15, 1), // a shape changing in place: eases out of rest and back into it
+            morph: 480, draw: 420, edgeDraw: 360,
+            enterAfterMorph: 240, enterAfterDraw: 200,
+            text: 260, textOut: 160, captionOut: 180, captionIn: 260, tokenFade: 90,
             autoplay: 2300, afterJourney: 1000,
           };
           stage.setAttribute('viewBox', [S.x, S.y, S.w, S.h].join(' '));
@@ -393,14 +398,14 @@ public enum DiagramTemplate {
           const layer = () => stage.appendChild(el('g', {}));
           // A live arrow is drawn again in its own layer, so it paints over resting arrows it crosses.
           const gBack = layer(), gGroups = layer(), gEdges = layer(), gLift = layer(), gLabels = layer(), gNodes = layer(), gFront = layer(), gTokens = layer();
-          const isReduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
 
           const marks = (S.marks || []).map(d => {
             const host = d.layer === 'front' ? gFront : gBack;
             const e = host.appendChild(el('g', { class: 'mark m-' + d.role + (d.halo ? ' halo' : '') }));
             const path = e.appendChild(el('path', { d: '' }));
             const text = e.appendChild(el('text', { x: d.x, y: d.y, dy: '.35em', 'text-anchor': d.anchor || 'start' }));
-            return { e, path, text, x: d.x, y: d.y, d: '', ghost: null, ghostAnim: null, fadeAnim: null };
+            // `placed` is false while the mark holds no position of its own, so it appears in place instead of travelling there.
+            return { e, path, text, x: d.x, y: d.y, d: '', on: false, placed: false, ghosts: [], motions: [] };
           });
 
           const groups = S.groups.map(g => {
@@ -532,87 +537,142 @@ public enum DiagramTemplate {
             }
             return out;
           }
-          function stopMarkGhost(m) {
-            m.fadeAnim?.cancel(); m.fadeAnim = null;
-            m.ghostAnim?.cancel(); m.ghostAnim = null;
-            m.ghost?.remove(); m.ghost = null;
-            m.path.style.opacity = '';
+          // A pie slice turns about its center. Moving its corners in straight lines would pull it off the circle.
+          const WEDGE = /^M([-\d.]+),([-\d.]+)L([-\d.]+),([-\d.]+)A([-\d.]+),[-\d.]+ 0 ([01]) 1 ([-\d.]+),([-\d.]+)Z$/;
+          function parseWedge(d) {
+            const found = WEDGE.exec(d);
+            if (!found) return null;
+            const [cx, cy, x1, y1, r, large, x2, y2] = found.slice(1).map(Number);
+            const turn = 2 * Math.PI, angle = (x, y) => (Math.atan2(x - cx, cy - y) + turn) % turn;
+            const start = angle(x1, y1);
+            let sweep = (angle(x2, y2) - start + turn) % turn;
+            if (!large && sweep > Math.PI + .1) sweep = 0; // an empty slice whose two corners round apart
+            return { cx, cy, r, start, sweep };
           }
-          function updateMarks(states, animate, direction) {
+          function buildWedge(w) {
+            const at = a => (w.cx + w.r * Math.sin(a)).toFixed(3) + ',' + (w.cy - w.r * Math.cos(a)).toFixed(3);
+            return 'M' + w.cx + ',' + w.cy + 'L' + at(w.start) + 'A' + w.r + ',' + w.r + ' 0 ' + (w.sweep > Math.PI ? 1 : 0) + ' 1 ' +
+                   at(w.start + w.sweep) + 'Z';
+          }
+          const mix = (a, b, u) => a + (b - a) * u;
+
+          // A function from progress to path, or null when the two paths have no points in common to move.
+          function pathBetween(from, to) {
+            const a = parseWedge(from), b = parseWedge(to);
+            if (a && b) {
+              // An empty slice at the very end of the circle reads as angle 0.
+              for (const [w, other] of [[a, b], [b, a]]) if (w.sweep < .001 && other.start - w.start > Math.PI) w.start += 2 * Math.PI;
+              return u => buildWedge({ cx: b.cx, cy: b.cy, r: b.r, start: mix(a.start, b.start, u), sweep: mix(a.sweep, b.sweep, u) });
+            }
+            const p = parsePath(from), q = parsePath(to);
+            if (!p || !q || p.key !== q.key || p.fixed.some((v, j) => v !== q.fixed[j])) return null;
+            return u => buildPath(q, p.nums.map((v, j) => mix(v, q.nums[j], u)));
+          }
+
+          function placeText(m, x, y) {
+            m.x = x; m.y = y;
+            for (const t of [m.text, ...m.ghosts.filter(g => g.tagName === 'text')]) { t.setAttribute('x', x); t.setAttribute('y', y); }
+          }
+
+          // Leaves a fading copy of what an element showed, so a change is a cross-fade and never a blink.
+          function leaveGhost(m, e, duration) {
+            const ghost = e.cloneNode(true);
+            ghost.classList.add('ghost');
+            e.after(ghost);
+            m.ghosts.push(ghost);
+            ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration, easing: M.ease, fill: 'forwards' }).onfinish = () => ghost.remove();
+          }
+
+          function stopMark(m) {
+            m.ghosts.forEach(g => g.remove());
+            m.motions.forEach(a => a.cancel());
+            m.ghosts = []; m.motions = [];
+          }
+
+          // Marks that stay move first. New lines then draw themselves, and other new marks appear after what they belong to.
+          function updateMarks(states, animate) {
             markTween = null;
-            const morphs = [];
-            const canAnim = animate && !isReduced() && !stage.classList.contains('no-anim');
+            const morphs = [], entering = [], newText = [];
             states.forEach((s, k) => {
               const m = marks[k];
               if (!m) return;
-              stopMarkGhost(m);
+              stopMark(m);
+              const enters = s.on && !m.on;
+              m.on = s.on;
+              m.e.style.transitionDelay = '';
+              m.e.classList.toggle('enter', animate && enters);
               m.e.classList.toggle('off', !s.on);
-              m.e.classList.toggle('dim', s.dim);
-              m.e.classList.toggle('active', s.active);
-              if (s.tone) m.e.dataset.tone = s.tone; else delete m.e.dataset.tone;
-              updateText(m.text, s.text, canAnim, direction * 4);
-              const targetX = s.x ?? m.x, targetY = s.y ?? m.y;
-              const targetD = s.d || '';
-              if (!canAnim) {
-                m.d = targetD; m.x = targetX; m.y = targetY;
-                m.path.setAttribute('d', targetD);
-                m.text.setAttribute('x', targetX);
-                m.text.setAttribute('y', targetY);
-                return;
+              const moves = animate && m.placed;
+              m.placed = s.on || !!s.d;
+              // A mark that leaves keeps its look while it fades.
+              const leaves = animate && !s.on;
+              if (leaves && !s.d) return;
+              if (!leaves) {
+                m.e.classList.toggle('dim', s.dim);
+                m.e.classList.toggle('active', s.active);
+                if (s.tone) m.e.dataset.tone = s.tone; else delete m.e.dataset.tone;
               }
-              const posMoved = targetX !== m.x || targetY !== m.y;
-              let pathJob = null;
-              if (targetD !== m.d) {
-                const fromP = parsePath(m.d), toP = parsePath(targetD);
-                if (fromP && toP && fromP.key === toP.key && fromP.fixed.every((v, j) => v === toP.fixed[j]) && fromP.nums.length === toP.nums.length) {
-                  pathJob = { fromP, toP };
-                } else {
-                  if (m.d) {
-                    const ghost = m.ghost = el('path', { class: 'm-ghost', d: m.d });
-                    m.path.before(ghost);
-                    m.ghostAnim = ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: M.text, easing: M.ease, fill: 'forwards' });
-                    m.ghostAnim.onfinish = () => { ghost.remove(); if (m.ghost === ghost) { m.ghost = null; m.ghostAnim = null; } };
-                  }
-                  m.d = targetD;
-                  m.path.setAttribute('d', targetD);
-                  if (targetD) {
-                    m.fadeAnim = m.path.animate([{ opacity: 0 }, { opacity: 1 }], { duration: M.text, easing: M.ease });
-                  }
-                }
+              const x = s.x ?? m.x, y = s.y ?? m.y, d = s.d || '';
+              if (!leaves && m.text.textContent !== s.text) {
+                if (moves && m.text.textContent) leaveGhost(m, m.text, M.textOut);
+                if (moves && !enters && s.text) newText.push([m, !m.text.textContent]);
+                m.text.textContent = s.text;
               }
-              if (pathJob || posMoved) {
-                morphs.push({ m, pathJob, fromX: m.x, fromY: m.y, toX: targetX, toY: targetY, targetD });
+              const path = moves && d !== m.d ? pathBetween(m.d, d) : null;
+              const slides = moves && (x !== m.x || y !== m.y);
+              if (enters && !path && !slides) entering.push([m, moves]);
+              if (d !== m.d && !path) {
+                if (moves && m.d) leaveGhost(m, m.path, M.text);
+                m.d = d;
+                m.path.setAttribute('d', d);
+                if (moves && d) m.motions.push(m.path.animate([{ opacity: 0 }, { opacity: 1 }], { duration: M.text, easing: M.ease }));
               }
+              if (path || slides) morphs.push({ m, path, d, fromX: m.x, fromY: m.y, x, y });
+              if (!slides) placeText(m, x, y);
             });
-            if (morphs.length) {
-              const job = {};
-              markTween = job;
-              const startAt = performance.now(), ease = bezier(.2, .7, .2, 1);
-              const tick = now => {
-                if (markTween !== job) return;
-                const raw = Math.min(1, Math.max(0, (now - startAt) / M.text));
-                const u = ease(raw);
-                for (const item of morphs) {
-                  if (item.pathJob) {
-                    const { fromP, toP } = item.pathJob;
-                    const vals = fromP.nums.map((a, j) => a + (toP.nums[j] - a) * u);
-                    const d = raw >= 1 ? item.targetD : buildPath(toP, vals);
-                    item.m.d = d;
-                    item.m.path.setAttribute('d', d);
-                  }
-                  if (item.fromX !== item.toX || item.fromY !== item.toY) {
-                    const x = item.fromX + (item.toX - item.fromX) * u;
-                    const y = item.fromY + (item.toY - item.fromY) * u;
-                    item.m.x = x; item.m.y = y;
-                    item.m.text.setAttribute('x', x);
-                    item.m.text.setAttribute('y', y);
-                  }
-                }
-                if (raw < 1) requestAnimationFrame(tick);
-                else markTween = null;
-              };
-              requestAnimationFrame(tick);
+            if (!animate) return;
+            const wait = morphs.length ? M.enterAfterMorph : 0;
+            // Changed text cross-fades at once. Text where there was none waits like any other new mark.
+            for (const [m, wasEmpty] of newText) {
+              m.motions.push(m.text.animate([{ fillOpacity: 0, strokeOpacity: 0 }, { fillOpacity: 1, strokeOpacity: 1 }],
+                                            { duration: M.text, delay: wasEmpty ? wait : 0, easing: M.ease, fill: 'backwards' }));
             }
+            const drawn = entering.filter(([m]) => m.d && m.e.classList.contains('m-line'));
+            // A mark that already had its place, such as the tint of a cell, has no layout to wait for.
+            const waitFor = known => known ? 0 : wait;
+            for (const [m, known] of entering) {
+              const first = /\bm-(line|bar|band|frame)\b/.test(m.e.getAttribute('class'));
+              m.e.style.transitionDelay = waitFor(known) + (drawn.length && !first ? M.enterAfterDraw : 0) + 'ms';
+            }
+            // Measuring a line starts the pending transitions, so every delay is set by now.
+            const lines = drawn.map(([m, known]) => {
+              const length = m.path.getTotalLength();
+              return { m, known, length, from: m.path.getPointAtLength(0), to: m.path.getPointAtLength(length) };
+            });
+            let last = 0;
+            for (const line of lines) {
+              // A line that starts where another new line ends waits for that one to arrive.
+              let turn = 0;
+              for (let at = line, before; turn < lines.length && (before = lines.find(l => l !== at && Math.hypot(l.to.x - at.from.x, l.to.y - at.from.y) < 1)); at = before) turn++;
+              const delay = waitFor(line.known) + turn * M.enterAfterDraw, dash = line.length + ' ' + line.length;
+              last = Math.max(last, delay + M.draw);
+              line.m.motions.push(line.m.path.animate([{ strokeDasharray: dash, strokeDashoffset: line.length }, { strokeDasharray: dash, strokeDashoffset: 0 }],
+                                                      { duration: M.draw, delay, easing: M.ease, fill: 'backwards' }));
+            }
+            if (morphs.length || drawn.length) transitionDuration = Math.max(M.morph, last, wait + M.enterAfterDraw + M.text);
+            if (!morphs.length) return;
+            const job = markTween = {}, startAt = performance.now();
+            const tick = now => {
+              if (markTween !== job) return;
+              const raw = Math.min(1, Math.max(0, (now - startAt) / M.morph)), u = M.glide(raw);
+              for (const item of morphs) {
+                const m = item.m;
+                if (item.path) m.path.setAttribute('d', m.d = raw < 1 ? item.path(u) : item.d);
+                if (item.x !== item.fromX || item.y !== item.fromY) placeText(m, mix(item.fromX, item.x, u), mix(item.fromY, item.y, u));
+              }
+              if (raw < 1) requestAnimationFrame(tick); else markTween = null;
+            };
+            requestAnimationFrame(tick);
           }
 
           function updateText(e, text, animate, offset) {
@@ -664,10 +724,14 @@ public enum DiagramTemplate {
             pulses.set(n.inner, n.inner.animate([{ scale: '1' }, { scale: String(M.bumpScale) }], { duration: M.bump, easing: M.spring }));
           }
 
-          function setLive(edge, on) {
+          function setLive(edge, on, isNew = false) {
             edge.e.classList.toggle('live', on);
             edge.label.classList.toggle('live', on);
-            if (on && !edge.lift) edge.lift = gLift.appendChild(el('use', { href: '#' + edge.e.id }));
+            if (on && !edge.lift) {
+              edge.lift = gLift.appendChild(el('use', { href: '#' + edge.e.id }));
+              // The copy shows a finished arrow, so it stays clear while a new arrow below it draws itself.
+              if (isNew) edge.lift.animate([{ opacity: 0 }, { opacity: 0, offset: .99 }, { opacity: 1 }], { duration: M.edgeDraw });
+            }
             if (!on && edge.lift) { edge.lift.remove(); edge.lift = null; }
           }
 
@@ -750,6 +814,7 @@ public enum DiagramTemplate {
             });
             step.edges.forEach((s, k) => {
               const e = edges[k];
+              const isNew = animate && s.on && e.e.classList.contains('off');
               e.e.classList.toggle('off', !s.on);
               e.e.classList.toggle('dim', s.dim);
               e.e.classList.toggle('at-hi', s.heads === 'hi');
@@ -760,10 +825,10 @@ public enum DiagramTemplate {
               e.label.classList.toggle('dim', s.dim);
               e.ends.forEach(et => { et.classList.toggle('off', !s.on); et.classList.toggle('dim', s.dim); });
               // An arrow carrying a message lights up as the message leaves, not before.
-              setLive(e, s.live && !carriers.has(k));
+              setLive(e, s.on && s.live && !carriers.has(k), isNew);
               updateText(e.label, s.label, animate, direction * 4);
             });
-            if (marks.length) updateMarks(step.marks || [], animate, direction);
+            if (marks.length) updateMarks(step.marks || [], animate);
             dots.forEach((dot, k) => {
               dot.classList.toggle('past', k < index);
               dot.classList.toggle('now', k === index);

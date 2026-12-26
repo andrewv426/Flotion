@@ -159,9 +159,12 @@ private enum PlotPie {
 
             if total > 0 {
                 var angle = 0.0
-                for idx in visibleIndices {
-                    let item = state.items[idx]
-                    let value = max(0, item.numbers.first ?? 0)
+                for (idx, item) in state.items.enumerated() {
+                    guard item.visible, let value = item.numbers.first, value > 0 else {
+                        // A hidden slice keeps its place as an empty one, so it opens and closes between its neighbours.
+                        sliceStates[idx].d = wedgePath(cx: 0, cy: 0, r: radius, start: angle, end: angle, full: false)
+                        continue
+                    }
                     let fraction = value / total
                     let start = angle
                     let end = angle + fraction * 2 * .pi

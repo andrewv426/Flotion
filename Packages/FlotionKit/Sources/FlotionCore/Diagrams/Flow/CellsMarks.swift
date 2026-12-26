@@ -211,14 +211,14 @@ extension Cells {
         let isEmptyNow = st.label == "_" || st.label.isEmpty
         let tone = st.tone?.rawValue
 
-        if let bIdx = slots.cellBandIdx[ref] {
+        // Tint and frame keep the cell's box even while they do not show, so they turn on with the cell's text.
+        if let bIdx = slots.cellBandIdx[ref], st.visible {
             let fillTone = tone ?? (isEmptyNow ? "n3" : nil)
-            if st.visible, let fillTone {
-                ms[bIdx] = FlowScene.MarkState(on: true, dim: st.dim, d: rectPath(box), tone: fillTone, active: st.active)
-            }
+            ms[bIdx] = FlowScene.MarkState(on: fillTone != nil, dim: st.dim, d: rectPath(box), tone: fillTone, active: st.active)
         }
-        if let fIdx = slots.cellFrameIdx[ref], st.visible, (tone != nil || (anyFocus && !st.dim)) {
-            ms[fIdx] = FlowScene.MarkState(on: true, dim: st.dim, d: rectPath(box), tone: tone, active: st.active)
+        if let fIdx = slots.cellFrameIdx[ref], st.visible {
+            let on = tone != nil || (anyFocus && !st.dim)
+            ms[fIdx] = FlowScene.MarkState(on: on, dim: st.dim, d: rectPath(box), tone: tone, active: st.active)
         }
 
         if let ov = positions.placedOverflowByRef[ref] {

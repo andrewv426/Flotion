@@ -308,9 +308,10 @@ private enum CellsTreemap {
                 ms[iAreaStart + i] = FlowScene.MarkState(
                     on: on, dim: st.dim, d: rectPath(r), tone: fillTone, active: st.active
                 )
-                if let t = st.tone?.rawValue, gTone == nil, on {
+                // An unmarked block still places its frame, so a frame that a later step turns on moves with the block.
+                if gTone == nil, on {
                     ms[iFrameStart + i] = FlowScene.MarkState(
-                        on: true, dim: st.dim, d: rectPath(r), tone: t, active: st.active
+                        on: st.tone != nil, dim: st.dim, d: rectPath(r), tone: st.tone?.rawValue, active: st.active
                     )
                 }
 

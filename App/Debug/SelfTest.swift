@@ -381,7 +381,7 @@ enum SelfTest {
               "Space on a station is left to the button, and elsewhere toggles play, got \(String(describing: result?["space"]))")
     }
 
-    /// Verifies mark layers draw, morph/change across steps, survive rapid seeks, obey reduced motion,
+    /// Verifies mark layers draw, morph/change across steps, survive rapid seeks, play with Reduce Motion on,
     /// and never interpret untrusted text as markup.
     private static func checkFlowMarks(web: WKWebView, check: (Bool, String) -> Void) async {
         let source = """
@@ -425,11 +425,23 @@ enum SelfTest {
                   const d0 = areas[1].querySelector('path').getAttribute('d');
                   const drawn = areas.length === 3 && titles.length === 3 && !!d0;
 
-                  // Advance to step 1 and check morph / reduced motion.
+                  // Advance to step 1 and check the morph.
                   window.flotion.go(1);
                   const d1Immediate = areas[1].querySelector('path').getAttribute('d');
                   const changedImmediately = d1Immediate !== d0;
-                  for (let i = 0; i < 30; i++) window.flowClock.step();
+                  // Every slice stays on the circle at every moment of the change.
+                  const onCircle = d => {
+                    const [cx, cy, x1, y1, r, , , , , x2, y2] = d.split(/[^-.0-9]+/).filter(Boolean).map(Number);
+                    return Math.abs(Math.hypot(x1 - cx, y1 - cy) - r) < .02 && Math.abs(Math.hypot(x2 - cx, y2 - cy) - r) < .02;
+                  };
+                  let round = true, between = 0;
+                  for (let i = 0; i < 30; i++) {
+                    window.flowClock.step();
+                    const ds = areas.map(a => a.querySelector('path').getAttribute('d'));
+                    round &&= ds.every(onCircle);
+                    if (ds[1] !== d0) between++;
+                  }
+                  round &&= between > 15;
                   const d1 = areas[1].querySelector('path').getAttribute('d');
                   const step1OK = d1 !== d0 &&
                     areas[1].dataset.tone === 'accent' &&
@@ -440,19 +452,19 @@ enum SelfTest {
                   window.flotion.go(2);
                   window.flowClock.step();
                   window.flotion.go(0);
-                  const priorGhosts = [...document.querySelectorAll('.m-ghost')];
+                  const priorGhosts = [...document.querySelectorAll('.ghost')];
                   window.flowClock.step();
                   window.flotion.go(2);
                   const priorCleared = priorGhosts.every(g => !g.isConnected);
                   for (let i = 0; i < 30; i++) window.flowClock.step();
                   document.getAnimations().forEach(a => a.finish());
-                  const runningGhosts = [...document.querySelectorAll('.m-ghost')]
+                  const runningGhosts = [...document.querySelectorAll('.ghost')]
                     .filter(g => g.getAnimations().some(a => a.playState === 'running')).length;
                   const rapidOK = priorCleared && runningGhosts === 0 &&
                     areas[2].classList.contains('off') &&
                     !areas[0].classList.contains('off') &&
                     !areas[1].classList.contains('off');
-                  return { drawn, safeText, changedImmediately, step1OK, rapidOK, priorCleared, runningGhosts };
+                  return { drawn, safeText, round, changedImmediately, step1OK, rapidOK, priorCleared, runningGhosts };
                 })()
                 """) as? [String: Any]
             let suffix = reduced ? " (with Reduce Motion)" : ""
@@ -462,10 +474,9 @@ enum SelfTest {
                   "marks update path, tone, text and tag between steps" + suffix)
             check(result?["rapidOK"] as? Bool == true,
                   "marks survive a rapid seek without lingering ghost paths" + suffix + ", got \(String(describing: result))")
-            if reduced {
-                check(result?["changedImmediately"] as? Bool == true,
-                      "marks jump straight to the target path under Reduce Motion")
-            }
+            check(result?["round"] as? Bool == true, "pie slices stay on their circle while they change" + suffix)
+            check(result?["changedImmediately"] as? Bool == false,
+                  "marks move to the target path instead of jumping" + suffix)
         }
     }
 
@@ -729,7 +740,11 @@ enum SelfTest {
                 check(captions == "1:SYN-ACK|2:ACK|1:SYN-ACK|0:SYN|1:SYN-ACK|2:ACK",
                       "rapid diagram clicks update the step and caption together, got \(String(describing: captions))")
                 check(sequence?["motion"] as? Bool == true, "caption motion stays animated and keeps outgoing text out of accessibility")
-                await pause(900)
+                // Wait for the last journey and caption to finish instead of guessing how long a busy Mac needs.
+                for _ in 0..<60 {
+                    await pause(50)
+                    if (try? await web.evaluateJavaScript("!document.querySelector('.token') && document.querySelectorAll('.cap-copy').length === 1") as? Bool) == true { break }
+                }
                 let settled = try? await web.evaluateJavaScript("document.querySelectorAll('.cap-copy').length === 1") as? Bool
                 check(settled == true, "interrupted caption animations clean up after settling")
                 let last = try? await web.evaluateJavaScript("[...document.querySelectorAll('.node')].map(n => n.dataset.tone + ':' + n.querySelector('.tag').textContent).join(' ')") as? String
