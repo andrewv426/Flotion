@@ -1,0 +1,637 @@
+import Foundation
+import Testing
+@testable import FlotionCore
+
+private enum LanesTestGeo {
+    struct Seg {
+        var a: FlowPoint
+        var b: FlowPoint
+    }
+
+    static func parseSegments(_ d: String) -> [Seg] {
+        var segs: [Seg] = []
+        var cur = FlowPoint(x: 0, y: 0)
+        var start = cur
+        let pattern = /[MLHVQAZ]|-?(?:\d+\.?\d*|\.\d+)/
+        let tokens = d.matches(of: pattern).map { String($0.0) }
+        var i = 0
+        var cmd = ""
+        func num() -> Double? {
+            guard i < tokens.count, let v = Double(tokens[i]) else { return nil }
+            i += 1
+            return v
+        }
+        while i < tokens.count {
+            let t = tokens[i]
+            if t.count == 1, let c = t.first, c.isLetter {
+                cmd = t
+                i += 1
+                if cmd == "Z" {
+                    if cur != start { segs.append(Seg(a: cur, b: start)) }
+                    cur = start
+                }
+                continue
+            }
+            switch cmd {
+            case "M":
+                guard let x = num(), let y = num() else { return segs }
+                cur = FlowPoint(x: x, y: y)
+                start = cur
+                cmd = "L"
+            case "L":
+                guard let x = num(), let y = num() else { return segs }
+                let nxt = FlowPoint(x: x, y: y)
+                segs.append(Seg(a: cur, b: nxt))
+                cur = nxt
+            case "H":
+                guard let x = num() else { return segs }
+                let nxt = FlowPoint(x: x, y: cur.y)
+                segs.append(Seg(a: cur, b: nxt))
+                cur = nxt
+            case "V":
+                guard let y = num() else { return segs }
+                let nxt = FlowPoint(x: cur.x, y: y)
+                segs.append(Seg(a: cur, b: nxt))
+                cur = nxt
+            case "A":
+                guard let _ = num(), let _ = num(), let _ = num(), let _ = num(), let _ = num(),
+                      let x = num(), let y = num() else { return segs }
+                let nxt = FlowPoint(x: x, y: y)
+                segs.append(Seg(a: cur, b: nxt))
+                cur = nxt
+            case "Q":
+                guard let cx = num(), let cy = num(), let x = num(), let y = num() else { return segs }
+                let p0 = cur, p1 = FlowPoint(x: cx, y: cy), p2 = FlowPoint(x: x, y: y)
+                var prev = p0
+                for s in 1...6 {
+                    let u = Double(s) / 6.0
+                    let inv = 1 - u
+                    let pt = FlowPoint(
+                        x: inv * inv * p0.x + 2 * inv * u * p1.x + u * u * p2.x,
+                        y: inv * inv * p0.y + 2 * inv * u * p1.y + u * u * p2.y
+                    )
+                    segs.append(Seg(a: prev, b: pt))
+                    prev = pt
+                }
+                cur = p2
+            default:
+                i += 1
+            }
+        }
+        return segs
+    }
+
+    static func boxForMark(_ mark: FlowScene.Mark, _ state: FlowScene.MarkState) -> LanesGeo.Box {
+        let size: Double = mark.role == .title ? 14 : 12
+        let medium = mark.role == .title || mark.role == .value
+        let w = FlowText.width(state.text, size: size, medium: medium)
+        return LanesGeo.textBox(x: state.x, y: state.y, width: w, size: size, anchor: mark.anchor)
+    }
+
+    static func assertTextInBoundsAndNoOverlap(_ scene: FlowScene, label: String) {
+        for (stepIdx, step) in scene.steps.enumerated() {
+            var boxes: [(text: String, box: LanesGeo.Box)] = []
+            for (mi, mark) in scene.marks.enumerated() {
+                let st = step.marks[mi]
+                guard st.on, !st.text.isEmpty else { continue }
+                let box = boxForMark(mark, st)
+                #expect(box.x0 >= scene.x - 1 && box.x1 <= scene.x + scene.w + 1,
+                        "\(label) step \(stepIdx): `\(st.text)` leaves bounds horizontally (\(box.x0)..\(box.x1) vs \(scene.x)..\(scene.x + scene.w))")
+                #expect(box.y0 >= scene.y - 1 && box.y1 <= scene.y + scene.h + 1,
+                        "\(label) step \(stepIdx): `\(st.text)` leaves bounds vertically (\(box.y0)..\(box.y1) vs \(scene.y)..\(scene.y + scene.h))")
+                boxes.append((st.text, box))
+            }
+            for i in boxes.indices {
+                for j in (i + 1)..<boxes.count {
+                    #expect(!boxes[i].box.intersects(boxes[j].box, pad: -0.5),
+                            "\(label) step \(stepIdx): text `\(boxes[i].text)` overlaps `\(boxes[j].text)`")
+                }
+            }
+        }
+    }
+
+    static func sharedStretchLength(_ s1: Seg, _ s2: Seg) -> Double {
+        let dx1 = s1.b.x - s1.a.x, dy1 = s1.b.y - s1.a.y
+        let dx2 = s2.b.x - s2.a.x, dy2 = s2.b.y - s2.a.y
+        let l1 = (dx1 * dx1 + dy1 * dy1).squareRoot()
+        let l2 = (dx2 * dx2 + dy2 * dy2).squareRoot()
+        if l1 < 0.5 || l2 < 0.5 { return 0 }
+        // Check both horizontal.
+        if abs(dy1) < 0.5 && abs(dy2) < 0.5 && abs(s1.a.y - s2.a.y) < 1.5 {
+            let lo = max(min(s1.a.x, s1.b.x), min(s2.a.x, s2.b.x))
+            let hi = min(max(s1.a.x, s1.b.x), max(s2.a.x, s2.b.x))
+            return max(0, hi - lo)
+        }
+        // Check both vertical.
+        if abs(dx1) < 0.5 && abs(dx2) < 0.5 && abs(s1.a.x - s2.a.x) < 1.5 {
+            let lo = max(min(s1.a.y, s1.b.y), min(s2.a.y, s2.b.y))
+            let hi = min(max(s1.a.y, s1.b.y), max(s2.a.y, s2.b.y))
+            return max(0, hi - lo)
+        }
+        return 0
+    }
+}
+
+@Suite struct LanesTests {
+    static let roundRobin = """
+        lanes
+        unit ms
+        cpu: CPU
+        disk: Disk
+        on cpu: P1 = 0..4, P2 = 4..7, P1 = 7..9
+        on disk: Read = 2..5
+        P1 -> Read
+        signal clk: Clock = 0, 1, 0, 1, 0, 1, 0, 1, 0
+        at 5: Deadline
+        mark P1: accent
+        """
+
+    static let ganttDates = """
+        lanes
+        design: Design
+        build: Engineering
+        launch: Launch
+        on design: Spec = 2026-01-05..2026-01-12, Mockups = 2026-01-10..2026-01-18
+        on build: Backend = 2026-01-13..2026-01-29, Frontend = 2026-01-19..2026-02-04
+        on launch: QA = 2026-02-05..2026-02-12, Release = 2026-02-13..2026-02-15
+        Spec -> Backend
+        Mockups -> Frontend
+        Backend -> QA
+        Frontend -> QA
+        QA -> Release
+        at 2026-02-15: Ship day
+        mark Release: good
+        """
+
+    static let pipeline = """
+        lanes
+        unit cycle
+        i1: Instr 1
+        i2: Instr 2
+        i3: Instr 3
+        i4: Instr 4
+        on i1: IF = 0..1, ID = 1..2, EX = 2..3, MEM = 3..4, WB = 4..5
+        on i2: IF = 1..2, ID = 2..3, EX = 3..4, MEM = 4..5, WB = 5..6
+        on i3: IF = 2..3, ID = 3..4, EX = 4..5, MEM = 5..6, WB = 6..7
+        on i4: IF = 3..4, ID = 4..5, EX = 5..6, MEM = 6..7, WB = 7..8
+        mark EX: accent
+        """
+
+    static let signals = """
+        lanes
+        unit ns
+        signal clk: Clock = 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1
+        signal en: Enable = 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1
+        signal data: Data = IDLE, IDLE, A0, A0, D1, D1, D2, D2, IDLE, IDLE, A1, A1
+        mark en: good
+        mark data: accent
+        """
+
+    static let stepped = """
+        lanes
+        unit ms
+        cpu: CPU
+        io: I/O
+        on cpu: Init = 0..2
+        step "Dispatch": Start P1 on the CPU.
+          on cpu: P1 = 2..5
+          mark P1: accent
+        step "Wait": P1 triggers disk read.
+          on io: Read = 5..8
+          P1 -> Read
+          at 5: I/O wait
+        step "Resume": P1 finishes after read.
+          on cpu: P1 = 8..10
+          focus P1
+        """
+
+    static let manyShortBars = """
+        lanes
+        unit ms
+        w: Workers
+        on w: T1 = 0..1, T2 = 1..2, T3 = 2..3, T4 = 3..4, T5 = 4..5, T6 = 5..6, T7 = 6..7, T8 = 7..8
+        """
+
+    static let longNames = """
+        lanes
+        unit min
+        eng: Platform Engineering Team
+        ops: Site Reliability Operations
+        on eng: migration: Database Schema Migration = 0..40, audit: Security Compliance Audit = 30..70
+        on ops: rollout: Production Traffic Cutover = 50..90
+        migration -> rollout
+        at 70: Freeze Window
+        """
+
+    static let overlapping = """
+        lanes
+        unit ms
+        pool: Thread Pool
+        on pool: A = 0..6, B = 2..8, C = 4..10, D = 6..12
+        mark B: warn
+        """
+
+    @Test func allExamplesSatisfyLayoutInvariants() throws {
+        let cases: [(String, String)] = [
+            ("roundRobin", Self.roundRobin),
+            ("ganttDates", Self.ganttDates),
+            ("pipeline", Self.pipeline),
+            ("signals", Self.signals),
+            ("stepped", Self.stepped),
+            ("manyShortBars", Self.manyShortBars),
+            ("longNames", Self.longNames),
+            ("overlapping", Self.overlapping),
+        ]
+        for (name, source) in cases {
+            let scene = try FlowScene(source: source)
+            LanesTestGeo.assertTextInBoundsAndNoOverlap(scene, label: name)
+
+            // Verify dependency edges never share a collinear stretch and never pass through any bar.
+            let edgeSegs = scene.edges.map { LanesTestGeo.parseSegments($0.lineHi) }
+            for i in edgeSegs.indices {
+                for j in (i + 1)..<edgeSegs.count {
+                    for s1 in edgeSegs[i] {
+                        for s2 in edgeSegs[j] {
+                            let shared = LanesTestGeo.sharedStretchLength(s1, s2)
+                            #expect(shared < 3.0, "\(name): dependency arrows \(i) and \(j) share a \(shared) pt stretch")
+                        }
+                    }
+                }
+            }
+            // Check no interior point of any dependency arrow enters a bar box.
+            let barBoxes: [LanesGeo.Box] = scene.marks.indices.compactMap { bi in
+                guard scene.marks[bi].role == .frame else { return nil }
+                let bSegs = LanesTestGeo.parseSegments(scene.steps.last!.marks[bi].d)
+                let xs = bSegs.map(\.a.x), ys = bSegs.map(\.a.y)
+                guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return nil }
+                return LanesGeo.Box(x0: x0 + 1, y0: y0 + 1, x1: x1 - 1, y1: y1 - 1)
+            }
+            for (ei, segs) in edgeSegs.enumerated() {
+                for seg in segs {
+                    for bar in barBoxes {
+                        #expect(!bar.intersectsSegment(seg.a, seg.b),
+                                "\(name): dependency arrow \(ei) segment \(seg.a)->\(seg.b) passes through bar \(bar)")
+                    }
+                }
+            }
+
+            // Verify grid and leader lines never pass through non-inside text boxes.
+            for (stepIdx, step) in scene.steps.enumerated() {
+                let textBoxes = scene.marks.enumerated().compactMap { mi, mark -> (String, LanesGeo.Box)? in
+                    let st = step.marks[mi]
+                    guard st.on, !st.text.isEmpty, mark.role != .tick else { return nil }
+                    return (st.text, LanesTestGeo.boxForMark(mark, st))
+                }
+                for (mi, mark) in scene.marks.enumerated() where mark.role == .grid || mark.role == .leader {
+                    let st = step.marks[mi]
+                    guard st.on, !st.d.isEmpty else { continue }
+                    for seg in LanesTestGeo.parseSegments(st.d) where abs(seg.a.x - seg.b.x) < 0.5 {
+                        for (txt, box) in textBoxes {
+                            // Allow horizontal lane separators and inside bar text (bars are opaque).
+                            if box.intersectsSegment(seg.a, seg.b) {
+                                // Only skip if this text is strictly inside a bar rectangle.
+                                let insideBar = scene.marks.enumerated().contains { bi, bm in
+                                    guard bm.role == .frame, step.marks[bi].on else { return false }
+                                    let bSegs = LanesTestGeo.parseSegments(step.marks[bi].d)
+                                    let xs = bSegs.map(\.a.x), ys = bSegs.map(\.a.y)
+                                    guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return false }
+                                    return box.x0 >= x0 && box.x1 <= x1 && box.y0 >= y0 && box.y1 <= y1
+                                }
+                                #expect(insideBar, "\(name) step \(stepIdx): vertical line passes through text `\(txt)`")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func dateAxisTicksAdaptToSpanAndValidateDates() throws {
+        let week = LanesAxisMath.dateTicks(min: Double(LanesDate.parse("2026-01-01")!.days),
+                                           max: Double(LanesDate.parse("2026-01-06")!.days))
+        #expect(week.count >= 5 && week.first?.label == "Jan 1")
+
+        let months = LanesAxisMath.dateTicks(min: Double(LanesDate.parse("2026-01-01")!.days),
+                                             max: Double(LanesDate.parse("2026-06-30")!.days))
+        #expect(months.contains { $0.label == "Feb" } && months.contains { $0.label == "Jun" })
+
+        let years = LanesAxisMath.dateTicks(min: Double(LanesDate.parse("2024-01-01")!.days),
+                                            max: Double(LanesDate.parse("2028-12-31")!.days))
+        #expect(years.contains { $0.label == "2025" } && years.contains { $0.label == "2027" })
+
+        // Leap year handling.
+        #expect(LanesDate.parse("2024-02-29") != nil)
+        #expect(LanesDate.parse("2025-02-29") == nil)
+        #expect(LanesDate.parse("2026-02-30") == nil)
+        #expect(LanesDate.parse("2026-13-01") == nil)
+    }
+
+    @Test func sameBarNameAppliesVerbsToAllOccurrences() throws {
+        let scene = try FlowScene(source: Self.roundRobin)
+        let p1LabelMarks = scene.marks.indices.filter {
+            scene.marks[$0].role == .value && scene.steps[0].marks[$0].text == "P1"
+        }
+        #expect(p1LabelMarks.count == 2)
+        for idx in p1LabelMarks {
+            #expect(scene.steps[0].marks[idx].tone == "accent")
+        }
+    }
+
+    @Test func nearestPairSelectsCausallyClosestBars() {
+        let bars: [LanesModel.Bar] = [
+            .init(id: "P1", itemIndex: 0, laneIndex: 0, customLabel: nil, start: 0, end: 2, enter: -1, line: 1),
+            .init(id: "P1", itemIndex: 0, laneIndex: 0, customLabel: nil, start: 5, end: 8, enter: -1, line: 1),
+            .init(id: "Read", itemIndex: 1, laneIndex: 1, customLabel: nil, start: 6, end: 8, enter: -1, line: 2),
+        ]
+        // Prefers non-negative gap (P1[0..2] -> Read[6..8], gap +4) over negative overlap (P1[5..8] -> Read[6..8], gap -2).
+        let picked = LanesParser.pickNearestPair(from: [0, 1], to: [2], bars: bars)
+        #expect(picked?.0 == 0 && picked?.1 == 2)
+
+        // When no non-negative gap exists, picks smallest absolute gap.
+        let barsOverlap: [LanesModel.Bar] = [
+            .init(id: "P1", itemIndex: 0, laneIndex: 0, customLabel: nil, start: 0, end: 4, enter: -1, line: 1),
+            .init(id: "P1", itemIndex: 0, laneIndex: 0, customLabel: nil, start: 7, end: 9, enter: -1, line: 1),
+            .init(id: "Read", itemIndex: 1, laneIndex: 1, customLabel: nil, start: 2, end: 5, enter: -1, line: 2),
+        ]
+        let overlapPicked = LanesParser.pickNearestPair(from: [0, 1], to: [2], bars: barsOverlap)
+        #expect(overlapPicked?.0 == 0 && overlapPicked?.1 == 2)
+    }
+
+    @Test func keywordWordsAsBarIDsWorkAndLaneIDsGiveOneClearError() throws {
+        let scene = try FlowScene(source: """
+            lanes
+            cpu: CPU
+            on cpu: unit = 0..2, at = 2..4
+            unit -> at
+            mark at: accent
+            """)
+        #expect(scene.edges.count == 1)
+
+        let badLane = FlowForms.validate("""
+            lanes
+            unit: Unit
+            on unit: A = 0..2
+            """)
+        #expect(badLane.contains { $0.line == 2 && $0.message.contains("reserved word") })
+    }
+
+    @Test func decimalRangesAndStepAdditionsWorkWithFixedAxis() throws {
+        let scene = try FlowScene(source: Self.stepped)
+        #expect(scene.stepped && scene.steps.count == 3)
+        let depOn0 = scene.steps[0].edges[0].on
+        let depOn1 = scene.steps[1].edges[0].on
+        #expect(!depOn0 && depOn1)
+
+        let dec = try FlowScene(source: """
+            lanes
+            unit s
+            a: Timer
+            on a: T1 = 0.25..1.5, T2 = 1.75..3.5
+            """)
+        #expect(dec.w > 0)
+    }
+
+    @Test(arguments: [
+        ("lanes", 1, "at least one bar or signal"),
+        ("lanes extra\ncpu: CPU\non cpu: A = 0..1", 1, "takes no extra words"),
+        ("lanes gti\non main: a", 1, "did you mean"),
+        ("lanes\non cpu: A = 0..2", 2, "unknown lane"),
+        ("lanes\ncpu: CPU\non cpu: A = 4..2", 3, "a < b"),
+        ("lanes\ncpu: CPU\non cpu: A = 2026-01-01..2026-01-10\non cpu: B = 2..5", 4, "cannot mix"),
+        ("lanes\ncpu: CPU\non cpu: A = 2026-02-30..2026-03-01", 3, "invalid date"),
+        ("lanes\ncpu: CPU\non cpu: A = 2026-01-01..2026-01-10\nsignal clk = 0, 1", 4, "numeric axis"),
+        ("lanes\ncpu: CPU\non cpu: A = 0..2\nA -> B", 4, "unknown bar"),
+        ("lanes\ncpu: CPU\non cpu: A = 0..2\nA -> A", 4, "itself"),
+        ("lanes\ncpu: CPU\non cpu: A = NaN..2", 3, "NaN"),
+        ("lanes\ncpu: CPU\non cpu: A = 0..1e15", 3, "too large"),
+        ("lanes\ncpu: CPU\non cpu: A = 0..2\nstep \"S\"\n  send A -> A: hi", 5, "only works in `flow` and `sequence`"),
+    ] as [(String, Int, String)])
+    func reportsLanesErrorsByLine(source: String, line: Int, expected: String) {
+        let issues = FlowForms.validate(source)
+        #expect(issues.contains { $0.line == line && $0.message.contains(expected) }, "\(issues)")
+    }
+}
+
+@Suite struct LanesGitTests {
+    static let featureBranch = """
+        lanes git
+        on main: a, b
+        branch feature from b: c, d
+        on main: merge feature, e
+        mark feature: accent
+        mark merge-feature: good
+        """
+
+    static let twoBranches = """
+        lanes git
+        on main: a, b
+        branch feat1 from b: c, d
+        branch feat2 from b: e, f
+        on main: merge feat2, g, merge feat1, h
+        mark feat1: accent
+        mark feat2: warn
+        """
+
+    static let branchFromBranch = """
+        lanes git
+        on main: a, b
+        branch feature from b: c, d
+        branch subfix from c: e, f
+        on feature: merge subfix, g
+        on main: merge feature, h
+        mark subfix: bad
+        """
+
+    static let stepped = """
+        lanes git
+        on main: a, b
+        step "Branch": Start feature work.
+          branch feature from b: c
+          mark feature: accent
+        step "Continue": Add another commit.
+          on feature: d
+        step "Merge": Land feature on main.
+          on main: merge feature as m1, e
+          mark m1: good
+        """
+
+    static let longHistory: String = {
+        var lines = ["lanes git", "on main: c1, c2, c3"]
+        lines.append("branch feat-a from c2: a1, a2, a3, a4")
+        lines.append("on main: c4, c5, merge feat-a, c6, c7")
+        lines.append("branch feat-b from c5: b1, b2, b3")
+        lines.append("on main: c8, merge feat-b, c9, c10, c11, c12")
+        lines.append("mark feat-a: accent")
+        return lines.joined(separator: "\n")
+    }()
+
+    @Test func allGitExamplesSatisfyLayoutInvariants() throws {
+        let cases: [(String, String)] = [
+            ("featureBranch", Self.featureBranch),
+            ("twoBranches", Self.twoBranches),
+            ("branchFromBranch", Self.branchFromBranch),
+            ("stepped", Self.stepped),
+            ("longHistory", Self.longHistory),
+        ]
+        for (name, source) in cases {
+            let scene = try FlowScene(source: source)
+            LanesTestGeo.assertTextInBoundsAndNoOverlap(scene, label: name)
+
+            // Verify no two branch/fork/merge line segments share a collinear stretch.
+            let lineMarks = scene.marks.indices.filter { scene.marks[$0].role == .line }
+            let segGroups = lineMarks.map { LanesTestGeo.parseSegments(scene.steps.last!.marks[$0].d) }
+            for i in segGroups.indices {
+                for j in (i + 1)..<segGroups.count {
+                    for s1 in segGroups[i] {
+                        for s2 in segGroups[j] {
+                            let shared = LanesTestGeo.sharedStretchLength(s1, s2)
+                            #expect(shared < 3.0, "\(name): git lines \(i) and \(j) share a \(shared) pt stretch")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func mergeNamingAndExplicitOverrideWork() throws {
+        let scene = try FlowScene(source: """
+            lanes git
+            on main: a, b
+            branch feat from b: c
+            on main: merge feat, d
+            on feat: e
+            on main: merge feat as m2
+            mark merge-feat: accent
+            mark m2: good
+            """)
+        let dots = scene.marks.indices.filter { scene.marks[$0].role == .dot }
+        #expect(dots.count == 7)
+        let texts = scene.steps[0].marks.filter { !$0.text.isEmpty }.map(\.text)
+        #expect(texts.contains("merge"))
+        #expect(texts.contains("m2"))
+    }
+
+    @Test func commitToneOverridesBranchToneAndFocusWorks() throws {
+        let scene = try FlowScene(source: """
+            lanes git
+            on main: a, b
+            branch feat from b: c, d
+            mark feat: accent
+            mark c: good
+            focus feat
+            """)
+        let dotMarks = scene.marks.indices.filter { scene.marks[$0].role == .dot }
+        #expect(scene.steps[0].marks[dotMarks[0]].dim == true) // a on main
+        #expect(scene.steps[0].marks[dotMarks[2]].tone == "good" && scene.steps[0].marks[dotMarks[2]].dim == false) // c overridden
+        #expect(scene.steps[0].marks[dotMarks[3]].tone == "accent" && scene.steps[0].marks[dotMarks[3]].dim == false) // d inherits feat
+    }
+
+    @Test(arguments: [
+        ("lanes git", 1, "at least one commit"),
+        ("lanes git extra\non main: a", 1, "takes no extra words"),
+        ("lanes git\nbranch f from nope: a", 2, "unknown commit"),
+        ("lanes git\non main: merge main", 2, "into itself"),
+        ("lanes git\non main: merge missing", 2, "unknown branch"),
+        ("lanes git\non main: a, a", 2, "already declared"),
+        ("lanes git\non main: a\nbranch main from a: b", 3, "already declared"),
+    ] as [(String, Int, String)])
+    func reportsGitErrorsByLine(source: String, line: Int, expected: String) {
+        let issues = FlowForms.validate(source)
+        #expect(issues.contains { $0.line == line && $0.message.contains(expected) }, "\(issues)")
+    }
+}
+
+@Suite struct LanesSecurityAndFuzzTests {
+    @Test func fuzzTruncatedAndShuffledInputsNeverCrash() {
+        let seeds = [LanesTests.roundRobin, LanesTests.ganttDates, LanesTests.stepped, LanesGitTests.twoBranches, LanesGitTests.stepped]
+        var rng: UInt64 = 0xCAFE_BABE_1234
+        func next() -> Int {
+            rng = rng &* 6364136223846793005 &+ 1442695040888963407
+            return Int((rng >> 33) & 0x7FFF_FFFF)
+        }
+        for seed in seeds {
+            let lines = seed.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            for end in 0...lines.count {
+                let (scene, _, _) = FlowForms.parse(lines.prefix(end).joined(separator: "\n"))
+                if let scene {
+                    #expect(scene.x.isFinite && scene.y.isFinite && scene.w.isFinite && scene.h.isFinite)
+                }
+            }
+            for _ in 0..<20 {
+                let prefix = String(seed.prefix(next() % max(1, seed.count)))
+                _ = FlowForms.parse(prefix)
+                var shuffled = lines
+                for i in shuffled.indices.reversed() where i > 0 {
+                    shuffled.swapAt(i, next() % (i + 1))
+                }
+                let (scene, _, _) = FlowForms.parse(shuffled.joined(separator: "\n"))
+                if let scene {
+                    #expect(scene.x.isFinite && scene.y.isFinite && scene.w.isFinite && scene.h.isFinite)
+                }
+            }
+        }
+    }
+
+    @Test func untrustedLabelsAreEscapedInHTML() throws {
+        let payload = "</script><img src=x onerror=alert(1)>"
+        let scene = try FlowScene(source: """
+            lanes
+            cpu: "\(payload)"
+            on cpu: a: "\(payload)" = 0..5
+            at 2: "\(payload)"
+            """)
+        let html = DiagramTemplate.flowDocument(scene)
+        #expect(!html.contains("</script><img"))
+        #expect(html.contains(#"\u003c\/script>"#))
+    }
+
+    @Test func largestScenesStayUnder2MB() throws {
+        let lanesScene = try FlowScene(source: LanesBudgetsFixture.largestLanes())
+        let lanesBytes = try JSONEncoder().encode(lanesScene).count
+        #expect(lanesBytes < 2_000_000, "largest lanes JSON was \(lanesBytes) bytes")
+
+        let gitScene = try FlowScene(source: LanesBudgetsFixture.largestGit())
+        let gitBytes = try JSONEncoder().encode(gitScene).count
+        #expect(gitBytes < 2_000_000, "largest lanes git JSON was \(gitBytes) bytes")
+    }
+}
+
+enum LanesBudgetsFixture {
+    static func largestLanes() -> String {
+        var lines = ["lanes", "unit ms"]
+        for i in 0..<16 { lines.append("l\(i): Lane \(i)") }
+        for i in 0..<80 {
+            let lane = i % 16
+            let start = (i / 16) * 10
+            lines.append("on l\(lane): b\(i) = \(start)..\(start + 6)")
+        }
+        for i in 0..<40 {
+            lines.append("b\(i) -> b\((i + 17) % 80)")
+        }
+        for i in 0..<12 {
+            let samples = (0..<32).map { ($0 + i) % 2 == 0 ? "0" : "1" }.joined(separator: ", ")
+            lines.append("signal s\(i): Sig \(i) = \(samples)")
+        }
+        for i in 0..<12 {
+            lines.append("at \(i * 4): M\(i)")
+        }
+        for s in 0..<30 {
+            lines.append("step \"S\(s)\": Step \(s).")
+            lines.append("  mark b\(s % 80): accent")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func largestGit() -> String {
+        var lines = ["lanes git", "on main: c0, c1, c2"]
+        for b in 1..<12 {
+            lines.append("branch br\(b) from c\((b - 1) % 3): f\(b)a, f\(b)b, f\(b)c, f\(b)d")
+        }
+        lines.append("on main: merge br1, merge br2, merge br3")
+        for s in 0..<40 {
+            lines.append("step \"S\(s)\": Step \(s).")
+            lines.append("  mark br\((s % 11) + 1): accent")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
