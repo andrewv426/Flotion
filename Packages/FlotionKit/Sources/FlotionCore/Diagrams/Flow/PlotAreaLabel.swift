@@ -10,10 +10,77 @@ extension Plot2D {
         var end: Point?
     }
 
+    /// Which 2 pt cells of the plot hold a curve, rule, gridline or dot. Built once per step, so a label
+    /// is checked in constant time. A query grows the rect by its pad, so a clear answer keeps that pad.
+    struct Occupancy {
+        static let cell = 2.0
+        let originX: Double
+        let originY: Double
+        let cols: Int
+        let rows: Int
+        /// Prefix sums over the marked cells, one extra row and column of zeros.
+        let sums: [Int32]
+
+        init(segs: [OwnedSegment], grid: [Segment], dots: [DotObstacle], plot: PlotAxes.Rect) {
+            let ox = plot.left, oy = plot.top
+            let nc = Int((plot.w / Occupancy.cell).rounded(.up)) + 1
+            let nr = Int((plot.h / Occupancy.cell).rounded(.up)) + 1
+            originX = ox
+            originY = oy
+            cols = nc
+            rows = nr
+            var marks = [UInt8](repeating: 0, count: nc * nr)
+            // Cells covering the box from (x0, y0) to (x1, y1), clamped to the plot.
+            func fill(_ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double) {
+                let c0 = max(0, Int(((x0 - ox) / Occupancy.cell).rounded(.down)))
+                let c1 = min(nc - 1, Int(((x1 - ox) / Occupancy.cell).rounded(.down)))
+                let r0 = max(0, Int(((y0 - oy) / Occupancy.cell).rounded(.down)))
+                let r1 = min(nr - 1, Int(((y1 - oy) / Occupancy.cell).rounded(.down)))
+                guard c0 <= c1, r0 <= r1 else { return }
+                for r in r0...r1 { for c in c0...c1 { marks[r * nc + c] = 1 } }
+            }
+            // Sampled every half point, so no cell a line crosses is skipped.
+            func line(_ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double) {
+                let steps = max(1, Int(2 * ((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)).squareRoot()))
+                for k in 0...steps {
+                    let t = Double(k) / Double(steps)
+                    let x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t
+                    fill(x, y, x, y)
+                }
+            }
+            for s in segs { line(s.x0, s.y0, s.x1, s.y1) }
+            for g in grid { line(g.x0, g.y0, g.x1, g.y1) }
+            for d in dots { fill(d.x - d.r - 1, d.y - d.r - 1, d.x + d.r + 1, d.y + d.r + 1) }
+            var table = [Int32](repeating: 0, count: (nc + 1) * (nr + 1))
+            for r in 0..<nr {
+                var rowSum: Int32 = 0
+                for c in 0..<nc {
+                    rowSum += Int32(marks[r * nc + c])
+                    table[(r + 1) * (nc + 1) + c + 1] = table[r * (nc + 1) + c + 1] + rowSum
+                }
+            }
+            sums = table
+        }
+
+        /// True when any marked cell touches the rect, grown by `pad`.
+        func isOccupied(_ r: PlotAxes.Rect, pad: Double) -> Bool {
+            let c0 = Int(((r.left - pad - originX) / Occupancy.cell).rounded(.down))
+            let c1 = Int(((r.right + pad - originX) / Occupancy.cell).rounded(.down))
+            let r0 = Int(((r.top - pad - originY) / Occupancy.cell).rounded(.down))
+            let r1 = Int(((r.bottom + pad - originY) / Occupancy.cell).rounded(.down))
+            if c1 < 0 || r1 < 0 || c0 >= cols || r0 >= rows { return false }
+            let a = max(0, c0), b = min(cols - 1, c1), top = max(0, r0), bottom = min(rows - 1, r1)
+            let stride = cols + 1
+            let total = sums[(bottom + 1) * stride + b + 1] - sums[top * stride + b + 1]
+                - sums[(bottom + 1) * stride + a] + sums[top * stride + a]
+            return total > 0
+        }
+    }
+
     /// What a label or leader must avoid in one step. Owners below 0 are rules.
     struct AreaObstacles {
         var segs: [OwnedSegment]
-        var gridSegs: [Segment]
+        var occupancy: Occupancy
         var dots: [DotObstacle]
         var placed: [PlotAxes.Rect]
         var plot: PlotAxes.Rect
@@ -180,7 +247,8 @@ extension Plot2D {
         }
         guard !targets.isEmpty else { return nil }
 
-        var cands: [(rect: PlotAxes.Rect, dist: Double)] = []
+        var best: AreaPlacement?
+        var bestLen = maxLen
         let bbox = region.bbox
         var x = plot.left + 3
         while x <= plot.right - 3 - a.width + 0.01 {
@@ -189,26 +257,21 @@ extension Plot2D {
                 let r = PlotAxes.Rect(x: x, y: y, w: a.width, h: a.height)
                 let dx = max(0, max(bbox.left - r.right, r.left - bbox.right))
                 let dy = max(0, max(bbox.top - r.bottom, r.top - bbox.bottom))
-                let d = (dx * dx + dy * dy).squareRoot()
-                if d <= maxLen { cands.append((r, d)) }
-                y += 4
+                // No leader from this spot can be shorter than its distance to the region.
+                if (dx * dx + dy * dy).squareRoot() < bestLen, labelClear(r, obs, insidePlot: true) {
+                    for t in targets {
+                        let e = nearestPoint(t, on: r)
+                        let len = ((e.x - t.x) * (e.x - t.x) + (e.y - t.y) * (e.y - t.y)).squareRoot()
+                        guard len < bestLen, leaderOK(from: t, to: e, region: region, obs: obs, strict: true) else { continue }
+                        // Checked only for a spot that would win, since it is the costly test.
+                        guard allowFill || !region.overlaps(r) else { break }
+                        bestLen = len
+                        best = AreaPlacement(rect: r, anchor: t, end: e)
+                    }
+                }
+                y += 5
             }
-            x += 4
-        }
-        cands.sort { $0.dist < $1.dist }
-
-        var best: AreaPlacement?
-        var bestLen = maxLen
-        for c in cands {
-            if c.dist >= bestLen { break }
-            guard allowFill || !region.overlaps(c.rect), labelClear(c.rect, obs, insidePlot: true) else { continue }
-            for t in targets {
-                let e = nearestPoint(t, on: c.rect)
-                let len = ((e.x - t.x) * (e.x - t.x) + (e.y - t.y) * (e.y - t.y)).squareRoot()
-                guard len < bestLen, leaderOK(from: t, to: e, region: region, obs: obs, strict: true) else { continue }
-                bestLen = len
-                best = AreaPlacement(rect: c.rect, anchor: t, end: e)
-            }
+            x += 5
         }
         return best
     }
@@ -265,18 +328,7 @@ extension Plot2D {
             if r.left < p.left + 3 || r.right > p.right - 3 || r.top < p.top + 3 || r.bottom > p.bottom - 3 { return false }
         }
         if obs.placed.contains(where: { $0.intersects(r, pad: 2) }) { return false }
-        if obs.segs.contains(where: { PlotAxes.segmentIntersectsRect(x0: $0.x0, y0: $0.y0, x1: $0.x1, y1: $0.y1, rect: r, pad: 2) }) {
-            return false
-        }
-        if obs.gridSegs.contains(where: { PlotAxes.segmentIntersectsRect(x0: $0.x0, y0: $0.y0, x1: $0.x1, y1: $0.y1, rect: r, pad: 1.5) }) {
-            return false
-        }
-        for d in obs.dots {
-            let cx = max(r.left, min(r.right, d.x))
-            let cy = max(r.top, min(r.bottom, d.y))
-            if ((d.x - cx) * (d.x - cx) + (d.y - cy) * (d.y - cy)).squareRoot() < d.r + 1.0 { return false }
-        }
-        return true
+        return !obs.occupancy.isOccupied(r, pad: 2)
     }
 
     /// True when a leader is short enough, and does not cross a curve, rule, dot or text. Its own area's
@@ -286,7 +338,11 @@ extension Plot2D {
         let len = (dx * dx + dy * dy).squareRoot()
         guard len >= 6 else { return false }
         if strict && abs(dx) < 0.4 * abs(dy) { return false }
+        let minX = min(p.x, q.x) - 1, maxX = max(p.x, q.x) + 1
+        let minY = min(p.y, q.y) - 1, maxY = max(p.y, q.y) + 1
         for s in obs.segs {
+            // Most segments are nowhere near the leader; a bounding-box test rejects them cheaply.
+            if max(s.x0, s.x1) < minX || min(s.x0, s.x1) > maxX || max(s.y0, s.y1) < minY || min(s.y0, s.y1) > maxY { continue }
             if region.boundary.contains(s.owner) {
                 let mx = (s.x0 + s.x1) / 2
                 if mx >= region.loPx - 1 && mx <= region.hiPx + 1 { continue }

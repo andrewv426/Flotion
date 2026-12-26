@@ -147,6 +147,7 @@ extension Plot2D {
 
         var stepMarkLists: [[FlowScene.MarkState]] = []
         var prevAreaPlacements: [Int: AreaPlacement] = [:]
+        var seriesCache: [Int: (state: FlowItemState.Item, output: SeriesOutput)] = [:]
         stepMarkLists.reserveCapacity(allStates.count)
 
         for stepState in allStates {
@@ -163,7 +164,7 @@ extension Plot2D {
             let seriesPass = layoutSeries(
                 model: model, itemStates: itemStates, firstStrokeIdx: firstStrokeIdx,
                 xScale: xScale, yScale: yScale, plotRect: plotRect, mapX: mapX, mapY: mapY,
-                slots: slots, dyn: &dyn
+                slots: slots, dyn: &dyn, cache: &seriesCache
             )
             placeRightLabels(
                 seriesPass.rightLabels, plotRect: plotRect,
@@ -175,7 +176,7 @@ extension Plot2D {
             )
             placeAreaLabels(
                 areaLabels, plotRect: plotRect, mapX: mapX, mapY: mapY,
-                strokeSegs: seriesPass.obstacleSegs, gridSegs: staticPass.gridSegs, dots: seriesPass.obstacleDots,
+                strokeSegs: seriesPass.segs, gridSegs: staticPass.gridSegs, dots: seriesPass.dots,
                 slots: slots, marks: &marks, dyn: &dyn, placedRects: &placedRects, bounds: &bounds,
                 previous: &prevAreaPlacements
             )
@@ -406,6 +407,15 @@ extension Plot2D {
         return areaLabels
     }
 
+    /// What one series draws in one step. A series whose state did not change since the last step reuses it.
+    struct SeriesOutput {
+        var marks: [(slot: Int, state: FlowScene.MarkState)] = []
+        var rightLabels: [CandidateLabel] = []
+        var ruleLabels: [CandidateLabel] = []
+        var segs: [OwnedSegment] = []
+        var dots: [DotObstacle] = []
+    }
+
     private static func layoutSeries(
         model: PlotModel,
         itemStates: [FlowItemState.Item],
@@ -416,15 +426,52 @@ extension Plot2D {
         mapX: (Double) -> Double,
         mapY: (Double) -> Double,
         slots: DynamicSlots,
-        dyn: inout [FlowScene.MarkState]
-    ) -> (rightLabels: [CandidateLabel], ruleLabels: [CandidateLabel], obstacleSegs: [OwnedSegment], obstacleDots: [DotObstacle]) {
-        let doc = model.doc
-        var rightLabels: [CandidateLabel] = []
-        var ruleLabels: [CandidateLabel] = []
-        var obstacleSegs: [OwnedSegment] = []
-        var obstacleDots: [DotObstacle] = []
+        dyn: inout [FlowScene.MarkState],
+        cache: inout [Int: (state: FlowItemState.Item, output: SeriesOutput)]
+    ) -> SeriesOutput {
+        var all = SeriesOutput()
+        for (i, item) in model.doc.items.enumerated() where model.kinds[item.id] != .area {
+            let rs = itemStates[i]
+            let out: SeriesOutput
+            if let hit = cache[i], hit.state == rs {
+                out = hit.output
+            } else {
+                out = layoutItem(
+                    i, kind: model.kinds[item.id]!, rs: rs, model: model, firstStrokeIdx: firstStrokeIdx,
+                    xScale: xScale, yScale: yScale, plotRect: plotRect, mapX: mapX, mapY: mapY, slots: slots
+                )
+                cache[i] = (rs, out)
+            }
+            for m in out.marks { dyn[m.slot - slots.primaryStart] = m.state }
+            all.rightLabels += out.rightLabels
+            all.ruleLabels += out.ruleLabels
+            all.segs += out.segs
+            all.dots += out.dots
+        }
+        return all
+    }
 
-        func setDyn(_ slot: Int, _ st: FlowScene.MarkState) { dyn[slot - slots.primaryStart] = st }
+    private static func layoutItem(
+        _ i: Int,
+        kind: Kind,
+        rs: FlowItemState.Item,
+        model: PlotModel,
+        firstStrokeIdx: Int?,
+        xScale: PlotAxes.Scale,
+        yScale: PlotAxes.Scale,
+        plotRect: PlotAxes.Rect,
+        mapX: (Double) -> Double,
+        mapY: (Double) -> Double,
+        slots: DynamicSlots
+    ) -> SeriesOutput {
+        var out = SeriesOutput()
+        guard rs.visible, let slot = slots.primarySlot[i],
+              let p = payload(for: rs.numbers, in: model.payloads) else { return out }
+        let tone = rs.tone?.rawValue
+        // Keep first untoned stroke series in ink so multiple series stay readable.
+        let strokeActive = rs.active && (tone != nil || model.doc.steps.isEmpty ? (i == firstStrokeIdx || model.doc.items.count <= 2) : true)
+
+        func setMark(_ s: Int, _ st: FlowScene.MarkState) { out.marks.append((s, st)) }
         func makeLabel(index i: Int, rs: FlowItemState.Item, idealX: Double, idealY: Double, isRightEdge: Bool) -> CandidateLabel {
             let w = max(FlowText.width(rs.label, size: 14, medium: true),
                         rs.tag.isEmpty ? 0 : FlowText.width(rs.tag, size: 12, medium: false))
@@ -436,95 +483,85 @@ extension Plot2D {
             )
         }
 
-        for (i, item) in doc.items.enumerated() where model.kinds[item.id] != .area {
-            let kind = model.kinds[item.id]!
-            let rs = itemStates[i]
-            guard rs.visible, let slot = slots.primarySlot[i],
-                  let p = payload(for: rs.numbers, in: model.payloads) else { continue }
-            let tone = rs.tone?.rawValue
-            // Keep first untoned stroke series in ink so multiple series stay readable.
-            let strokeActive = rs.active && (tone != nil || doc.steps.isEmpty ? (i == firstStrokeIdx || doc.items.count <= 2) : true)
+        switch p {
+        case .expr(let expr):
+            let raw = (0..<curveSamples).map { k -> (x: Double, y: Double) in
+                let x = xScale.min + (xScale.max - xScale.min) * Double(k) / Double(curveSamples - 1)
+                return (x, expr.evaluate(x: x))
+            }
+            let runs = splitCurveRuns(raw, xScale: xScale, yScale: yScale, mapX: mapX, mapY: mapY, clipRect: plotRect)
+            for run in runs {
+                for k in 1..<run.count { out.segs.append((i, run[k - 1].x, run[k - 1].y, run[k].x, run[k].y)) }
+            }
+            let d = PlotAxes.polylinePath(runs)
+            guard !d.isEmpty else { return out }
+            setMark(slot, .init(on: true, dim: rs.dim, d: d, tone: tone, active: strokeActive))
+            if let anchor = pickCurveLabelAnchor(runs: runs, plotRect: plotRect) {
+                out.rightLabels.append(makeLabel(index: i, rs: rs, idealX: anchor.x, idealY: anchor.y, isRightEdge: true))
+            }
 
-            switch p {
-            case .expr(let expr):
-                let raw = (0..<curveSamples).map { k -> (x: Double, y: Double) in
-                    let x = xScale.min + (xScale.max - xScale.min) * Double(k) / Double(curveSamples - 1)
-                    return (x, expr.evaluate(x: x))
-                }
-                let runs = splitCurveRuns(raw, xScale: xScale, yScale: yScale, mapX: mapX, mapY: mapY, clipRect: plotRect)
+        case .pts(let pts):
+            switch kind {
+            case .line:
+                let mapped = pts.map { (mapX($0.x), mapY($0.y)) }
+                let runs = PlotAxes.clipPolyline(mapped, to: plotRect)
                 for run in runs {
-                    for k in 1..<run.count { obstacleSegs.append((i, run[k - 1].x, run[k - 1].y, run[k].x, run[k].y)) }
+                    for k in 1..<run.count { out.segs.append((i, run[k - 1].x, run[k - 1].y, run[k].x, run[k].y)) }
                 }
                 let d = PlotAxes.polylinePath(runs)
-                guard !d.isEmpty else { continue }
-                setDyn(slot, .init(on: true, dim: rs.dim, d: d, tone: tone, active: strokeActive))
+                guard !d.isEmpty else { return out }
+                setMark(slot, .init(on: true, dim: rs.dim, d: d, tone: tone, active: strokeActive))
                 if let anchor = pickCurveLabelAnchor(runs: runs, plotRect: plotRect) {
-                    rightLabels.append(makeLabel(index: i, rs: rs, idealX: anchor.x, idealY: anchor.y, isRightEdge: true))
+                    out.rightLabels.append(makeLabel(index: i, rs: rs, idealX: anchor.x, idealY: anchor.y, isRightEdge: true))
                 }
 
-            case .pts(let pts):
-                switch kind {
-                case .line:
-                    let mapped = pts.map { (mapX($0.x), mapY($0.y)) }
-                    let runs = PlotAxes.clipPolyline(mapped, to: plotRect)
-                    for run in runs {
-                        for k in 1..<run.count { obstacleSegs.append((i, run[k - 1].x, run[k - 1].y, run[k].x, run[k].y)) }
-                    }
-                    let d = PlotAxes.polylinePath(runs)
-                    guard !d.isEmpty else { continue }
-                    setDyn(slot, .init(on: true, dim: rs.dim, d: d, tone: tone, active: strokeActive))
-                    if let anchor = pickCurveLabelAnchor(runs: runs, plotRect: plotRect) {
-                        rightLabels.append(makeLabel(index: i, rs: rs, idealX: anchor.x, idealY: anchor.y, isRightEdge: true))
-                    }
-
-                case .points:
-                    var d = ""
-                    var lastVisible: (x: Double, y: Double)?
-                    for p in pts {
-                        let px = mapX(p.x), py = mapY(p.y)
-                        guard PlotAxes.inside(px, py, rect: plotRect) else { continue }
-                        d += PlotAxes.circlePath(cx: px, cy: py, r: scatterRadius)
-                        obstacleDots.append((px, py, scatterRadius + 1))
-                        if lastVisible == nil || px >= lastVisible!.x { lastVisible = (px, py) }
-                    }
-                    guard !d.isEmpty else { continue }
-                    setDyn(slot, .init(on: true, dim: rs.dim, d: d, tone: tone, active: rs.active))
-                    if let lv = lastVisible {
-                        rightLabels.append(makeLabel(index: i, rs: rs, idealX: plotRect.right + 8, idealY: lv.y, isRightEdge: true))
-                    }
-
-                case .stairs:
-                    let stairs = stairPaths(pts, owner: i, mapX: mapX, mapY: mapY, plotRect: plotRect,
-                                            obstacleSegs: &obstacleSegs, obstacleDots: &obstacleDots)
-                    let d = PlotAxes.polylinePath(stairs.lineRuns)
-                    setDyn(slot, .init(on: !d.isEmpty, dim: rs.dim, d: d, tone: tone, active: strokeActive))
-                    if let cSlot = slots.stairClosedSlot[i] {
-                        setDyn(cSlot, .init(on: !stairs.closedD.isEmpty, dim: rs.dim, d: stairs.closedD, tone: tone, active: rs.active))
-                    }
-                    if let oSlot = slots.stairOpenSlot[i] {
-                        setDyn(oSlot, .init(on: !stairs.openD.isEmpty, dim: rs.dim, d: stairs.openD, tone: tone, active: rs.active))
-                    }
-                    if let lastPt = stairs.last {
-                        let ly = max(plotRect.top + 8, min(plotRect.bottom - 8, mapY(lastPt.y)))
-                        rightLabels.append(makeLabel(index: i, rs: rs, idealX: plotRect.right + 8, idealY: ly, isRightEdge: true))
-                    }
-
-                default:
-                    break
+            case .points:
+                var d = ""
+                var lastVisible: (x: Double, y: Double)?
+                for p in pts {
+                    let px = mapX(p.x), py = mapY(p.y)
+                    guard PlotAxes.inside(px, py, rect: plotRect) else { continue }
+                    d += PlotAxes.circlePath(cx: px, cy: py, r: scatterRadius)
+                    out.dots.append((px, py, scatterRadius + 1))
+                    if lastVisible == nil || px >= lastVisible!.x { lastVisible = (px, py) }
+                }
+                guard !d.isEmpty else { return out }
+                setMark(slot, .init(on: true, dim: rs.dim, d: d, tone: tone, active: rs.active))
+                if let lv = lastVisible {
+                    out.rightLabels.append(makeLabel(index: i, rs: rs, idealX: plotRect.right + 8, idealY: lv.y, isRightEdge: true))
                 }
 
-            case .rule(let axis, let value):
-                guard let rule = ruleGeometry(axis: axis, value: value, plotRect: plotRect, mapX: mapX, mapY: mapY) else { continue }
-                obstacleSegs.append((-1, rule.seg.x0, rule.seg.y0, rule.seg.x1, rule.seg.y1))
-                setDyn(slot, .init(on: true, dim: rs.dim, d: rule.d, tone: tone, active: false))
-                let label = makeLabel(index: i, rs: rs, idealX: rule.lx, idealY: rule.ly, isRightEdge: rule.isRight)
-                if rule.isRight { rightLabels.append(label) } else { ruleLabels.append(label) }
+            case .stairs:
+                let stairs = stairPaths(pts, owner: i, mapX: mapX, mapY: mapY, plotRect: plotRect,
+                                        obstacleSegs: &out.segs, obstacleDots: &out.dots)
+                let d = PlotAxes.polylinePath(stairs.lineRuns)
+                setMark(slot, .init(on: !d.isEmpty, dim: rs.dim, d: d, tone: tone, active: strokeActive))
+                if let cSlot = slots.stairClosedSlot[i] {
+                    setMark(cSlot, .init(on: !stairs.closedD.isEmpty, dim: rs.dim, d: stairs.closedD, tone: tone, active: rs.active))
+                }
+                if let oSlot = slots.stairOpenSlot[i] {
+                    setMark(oSlot, .init(on: !stairs.openD.isEmpty, dim: rs.dim, d: stairs.openD, tone: tone, active: rs.active))
+                }
+                if let lastPt = stairs.last {
+                    let ly = max(plotRect.top + 8, min(plotRect.bottom - 8, mapY(lastPt.y)))
+                    out.rightLabels.append(makeLabel(index: i, rs: rs, idealX: plotRect.right + 8, idealY: ly, isRightEdge: true))
+                }
 
-            case .area:
+            default:
                 break
             }
+
+        case .rule(let axis, let value):
+            guard let rule = ruleGeometry(axis: axis, value: value, plotRect: plotRect, mapX: mapX, mapY: mapY) else { return out }
+            out.segs.append((-1, rule.seg.x0, rule.seg.y0, rule.seg.x1, rule.seg.y1))
+            setMark(slot, .init(on: true, dim: rs.dim, d: rule.d, tone: tone, active: false))
+            let label = makeLabel(index: i, rs: rs, idealX: rule.lx, idealY: rule.ly, isRightEdge: rule.isRight)
+            if rule.isRight { out.rightLabels.append(label) } else { out.ruleLabels.append(label) }
+
+        case .area:
+            break
         }
-        return (rightLabels, ruleLabels, obstacleSegs, obstacleDots)
+        return out
     }
 
     /// Stair steps as horizontal runs. Small series get a dot at each point and an open dot where a step jumps.
@@ -696,8 +733,10 @@ extension Plot2D {
         bounds: inout Bounds,
         previous: inout [Int: AreaPlacement]
     ) {
+        guard !areaLabels.isEmpty else { return }
+        let occupancy = Occupancy(segs: strokeSegs, grid: gridSegs, dots: dots, plot: plotRect)
         for a in areaLabels {
-            let obs = AreaObstacles(segs: strokeSegs, gridSegs: gridSegs, dots: dots, placed: placedRects, plot: plotRect)
+            let obs = AreaObstacles(segs: strokeSegs, occupancy: occupancy, dots: dots, placed: placedRects, plot: plotRect)
             let placed = placeAreaLabel(a, obs: obs, mapX: mapX, mapY: mapY, prev: previous[a.seriesIdx])
             previous[a.seriesIdx] = placed
             placedRects.append(placed.rect)
