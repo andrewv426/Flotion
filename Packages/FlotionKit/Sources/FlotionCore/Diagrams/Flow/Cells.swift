@@ -689,13 +689,118 @@ private enum Cells {
         }
     }
 
+    private struct PointerStates {
+        let positionsByStep: [[CellRef]]
+        let movedInStep: [Set<Int>]
+    }
+
+    private struct StripSizes {
+        let unitSuffix: String
+        let maxPtrStack: [Int]
+        let maxPtrLabelW: [Double]
+        let stripHasTag: [Bool]
+        let cellEverMarked: Set<CellRef>
+        let cellEverFocused: Set<CellRef>
+        let cellEverNonEmpty: Set<CellRef>
+        let stripMaxTextW: [Double]
+        let stripMaxIndexW: [Double]
+        let rowIndices: [Int]
+        let colIndices: [Int]
+        let stripIsMatrixFollower: Set<Int>
+        let rowTotalW: [Int: Double]
+        let rowCellW: [Int: Double]
+        let arrowTrack: [Int]
+        let maxArcTracks: [Int]
+        let propRowOverflowTop: [Int: Double]
+        let propRowOverflowBottom: [Int: Double]
+        let propRowLabels: [Int: [PlacedLabel]]
+    }
+
+    private struct StripPositions {
+        let cellBoxes: [[Box]]
+        let stripTitlePos: [(x: Double, y: Double, anchor: String)]
+        let placedOverflowByRef: [CellRef: PlacedLabel]
+        var minX: Double
+        var maxX: Double
+        var minY: Double
+        var maxY: Double
+    }
+
+    private struct MarkSlots {
+        var stripEmptyBandIdx: [Int: Int] = [:]
+        var stripGridFrameIdx: [Int: Int] = [:]
+        var stripTitleMarkIdx: [Int: Int] = [:]
+        var cellBandIdx: [CellRef: Int] = [:]
+        var cellFrameIdx: [CellRef: Int] = [:]
+        var cellValueIdx: [CellRef: Int] = [:]
+        var cellSubIdx: [CellRef: Int] = [:]
+        var cellTagIdx: [CellRef: Int] = [:]
+        var cellIndexMarkIdx: [CellRef: Int] = [:]
+        var propOverflowLeaderIdx: [CellRef: Int] = [:]
+        var propOverflowTitleIdx: [CellRef: Int] = [:]
+        var propOverflowSubIdx: [CellRef: Int] = [:]
+        var ptrShaftIdx: [Int] = []
+        var ptrHeadIdx: [Int] = []
+        var ptrLabelIdx: [Int] = []
+        var arrowLineIdx: [Int] = []
+        var arrowHeadIdx: [Int] = []
+        var arrowLabelIdx: [Int?] = []
+    }
+
     private static func layout(doc: FlowItemDoc, model: Model) -> FlowScene {
         var measurer = WidthCache()
         let states = doc.states()
-        let stepCount = states.count
-        let unitSuffix = doc.unit.map { " \($0)" } ?? ""
+        let pointerStates = computePointerStates(model: model, stepCount: states.count)
+        let sizes = measureStripSizes(doc: doc, model: model, states: states, pointerStates: pointerStates, measurer: &measurer)
+        var positions = placeStrips(model: model, sizes: sizes, measurer: &measurer)
+        let arrowRoutes = routeArrows(
+            model: model, cellBoxes: positions.cellBoxes, arrowTrack: sizes.arrowTrack,
+            maxPtrStack: sizes.maxPtrStack, maxArcTracks: sizes.maxArcTracks,
+            measurer: &measurer
+        )
+        var (marks, slots) = allocateMarks(
+            doc: doc, model: model, states: states, sizes: sizes, positions: positions
+        )
+        for route in arrowRoutes {
+            for pt in route.points {
+                positions.minX = min(positions.minX, pt.x); positions.maxX = max(positions.maxX, pt.x)
+                positions.minY = min(positions.minY, pt.y); positions.maxY = max(positions.maxY, pt.y)
+            }
+            if !route.label.isEmpty {
+                let lw = measurer.width(route.label, size: 12, medium: false)
+                let lx = route.labelAnchor == "end" ? route.labelX - lw : (route.labelAnchor == "start" ? route.labelX : route.labelX - lw / 2)
+                let rx = lx + lw
+                positions.minX = min(positions.minX, lx); positions.maxX = max(positions.maxX, rx)
+                positions.minY = min(positions.minY, route.labelY - 8); positions.maxY = max(positions.maxY, route.labelY + 8)
+            }
+        }
+        for (ai, labelMark) in slots.arrowLabelIdx.enumerated() {
+            if let lm = labelMark {
+                marks[lm].anchor = arrowRoutes[ai].labelAnchor
+            }
+        }
+        let steps = buildSteps(
+            doc: doc, model: model, states: states, pointerStates: pointerStates,
+            sizes: sizes, positions: &positions, arrowRoutes: arrowRoutes,
+            slots: slots, marks: marks, measurer: &measurer
+        )
 
-        // Compute pointer positions at every step (carry forward across steps).
+        let bx = (positions.minX - margin).rounded(.down)
+        let by = (positions.minY - margin).rounded(.down)
+        let bw = ((positions.maxX + margin) - bx).rounded(.up)
+        let bh = ((positions.maxY + margin) - by).rounded(.up)
+        let titleWidth = doc.steps.map { FlowText.width($0.title, size: 12, medium: true) }.max() ?? 0
+        return FlowScene(
+            x: bx, y: by, w: bw, h: bh,
+            stepped: !doc.steps.isEmpty,
+            titleWidth: titleWidth,
+            marks: marks,
+            steps: steps
+        )
+    }
+
+    // Pass 1: track pointer positions and moves across all steps.
+    private static func computePointerStates(model: Model, stepCount: Int) -> PointerStates {
         var pointerPosByStep: [[CellRef]] = []
         var currentPtrs = model.pointers.map(\.initialTarget)
         var ptrMovedInStep = Array(repeating: Set<Int>(), count: stepCount)
@@ -712,8 +817,20 @@ private enum Cells {
             }
             pointerPosByStep.append(currentPtrs)
         }
+        return PointerStates(positionsByStep: pointerPosByStep, movedInStep: ptrMovedInStep)
+    }
 
-        // Max simultaneous pointers stacked on any cell of each strip across all steps.
+    // Pass 2: measure text, index, pointer stacks, strip widths, arc tracks, and proportional overflow labels.
+    private static func measureStripSizes(
+        doc: FlowItemDoc,
+        model: Model,
+        states: [FlowItemState],
+        pointerStates: PointerStates,
+        measurer: inout WidthCache
+    ) -> StripSizes {
+        let stepCount = states.count
+        let unitSuffix = doc.unit.map { " \($0)" } ?? ""
+
         var maxPtrStack = Array(repeating: 0, count: model.strips.count)
         var maxPtrLabelW = Array(repeating: 0.0, count: model.strips.count)
         for s in 0..<stepCount {
@@ -721,7 +838,7 @@ private enum Cells {
             for pIdx in model.pointers.indices {
                 let itemIdx = doc.itemIndex(model.pointers[pIdx].itemId) ?? -1
                 guard itemIdx >= 0, states[s].items[itemIdx].visible else { continue }
-                let ref = pointerPosByStep[s][pIdx]
+                let ref = pointerStates.positionsByStep[s][pIdx]
                 counts[ref, default: 0] += 1
                 let labelW = measurer.width(states[s].items[itemIdx].label, size: 12, medium: true)
                 maxPtrLabelW[ref.stripIndex] = max(maxPtrLabelW[ref.stripIndex], labelW)
@@ -731,12 +848,10 @@ private enum Cells {
             }
         }
 
-        // Track which cells are ever tagged, empty, or given a special border (tone / focused / hidden).
         var stripHasTag = Array(repeating: false, count: model.strips.count)
         var cellEverMarked = Set<CellRef>()
         var cellEverFocused = Set<CellRef>()
         var cellEverNonEmpty = Set<CellRef>()
-        var stripHasHiddenOp = Array(repeating: false, count: model.strips.count)
         var stripMaxTextW = Array(repeating: 0.0, count: model.strips.count)
         var stripMaxIndexW = Array(repeating: 0.0, count: model.strips.count)
 
@@ -751,7 +866,6 @@ private enum Cells {
                 guard let itemIdx = doc.itemIndex(cell.itemId) else { continue }
                 for state in states {
                     let st = state.items[itemIdx]
-                    if !st.visible { stripHasHiddenOp[si] = true }
                     if !st.tag.isEmpty { stripHasTag[si] = true }
                     if st.tone != nil { cellEverMarked.insert(ref) }
                     if st.visible && !st.dim && state.items.contains(where: { $0.visible && $0.dim }) {
@@ -795,7 +909,6 @@ private enum Cells {
             for si in group.dropFirst() { stripIsMatrixFollower.insert(si) }
         }
 
-        // Compute ideal widths for rows (sharing a left edge; aligning total width where sensible).
         var rawRowTotalW: [Int: Double] = [:]
         var baseRowCellW: [Int: Double] = [:]
         for si in rowIndices {
@@ -807,7 +920,6 @@ private enum Cells {
                     let sw = c.size.map { measurer.width(FlowSyntax.formatNumber($0) + unitSuffix, size: 12, medium: false) } ?? 0
                     return (max(lw, sw) + 14) / (max(0.001, c.size ?? 1) / sumSizes)
                 }
-                // Cap ideal proportional width so tiny fields move neatly outside instead of making a 3000pt strip.
                 let natural = min(580, max(minProportionalW, minPerLabel.min() ?? minProportionalW))
                 let idxNeed = strip.indexSpec != nil ? Double(strip.cells.count) * (stripMaxIndexW[si] + 10) : 0
                 rawRowTotalW[si] = max(natural, idxNeed)
@@ -817,7 +929,6 @@ private enum Cells {
                 rawRowTotalW[si] = w * Double(strip.cells.count)
             }
         }
-        // Unify matrix group cell widths.
         for group in matrixGroups where group.count > 1 {
             let shared = group.compactMap { baseRowCellW[$0] }.max() ?? minRowCellW
             for si in group {
@@ -827,7 +938,6 @@ private enum Cells {
         }
 
         let maxRowTotalW = rowIndices.compactMap { rawRowTotalW[$0] }.max() ?? 0
-        // Check if proportional rows exist: align row widths so packet + memory rows match cleanly.
         let hasProportionalRow = rowIndices.contains { model.strips[$0].isProportional }
         var rowTotalW: [Int: Double] = [:]
         var rowCellW: [Int: Double] = [:]
@@ -846,15 +956,9 @@ private enum Cells {
             }
         }
 
-        // Compute same-strip arrow tracks so arcs nest cleanly without crossing.
         var sameStripArrows: [Int: [Int]] = [:]
-        var crossStripArrows: [Int] = []
-        for (ai, arrow) in model.arrows.enumerated() {
-            if arrow.from.stripIndex == arrow.to.stripIndex {
-                sameStripArrows[arrow.from.stripIndex, default: []].append(ai)
-            } else {
-                crossStripArrows.append(ai)
-            }
+        for (ai, arrow) in model.arrows.enumerated() where arrow.from.stripIndex == arrow.to.stripIndex {
+            sameStripArrows[arrow.from.stripIndex, default: []].append(ai)
         }
         var arrowTrack = Array(repeating: 0, count: model.arrows.count)
         var maxArcTracks = Array(repeating: 0, count: model.strips.count)
@@ -881,7 +985,6 @@ private enum Cells {
             maxArcTracks[si] = trackSpans.count
         }
 
-        // Compute overflow labels for proportional rows (labels that don't fit inside narrow cells).
         var propRowOverflowTop: [Int: Double] = [:]
         var propRowOverflowBottom: [Int: Double] = [:]
         var propRowLabels: [Int: [PlacedLabel]] = [:]
@@ -901,7 +1004,6 @@ private enum Cells {
                 let sw = measurer.width(sub, size: 12, medium: false)
                 let fits = cell.isEmpty || (max(lw, sw) + 8 <= cw)
                 if !fits {
-                    // Prefer placing overflow labels above when indices occupy the bottom, else alternate.
                     let placeAbove = hasIndices || (topItems.count <= bottomItems.count)
                     let label = PlacedLabel(
                         cellIndex: ci, text: cell.text, subtext: sub, isAbove: placeAbove,
@@ -912,48 +1014,72 @@ private enum Cells {
                 }
                 cx += cw
             }
-            let topNeed = packOverflowLabels(&topItems, totalW: totalW, isAbove: true)
-            let botNeed = packOverflowLabels(&bottomItems, totalW: totalW, isAbove: false)
-            propRowOverflowTop[si] = topNeed
-            propRowOverflowBottom[si] = botNeed
+            propRowOverflowTop[si] = packOverflowLabels(&topItems, totalW: totalW, isAbove: true)
+            propRowOverflowBottom[si] = packOverflowLabels(&bottomItems, totalW: totalW, isAbove: false)
             propRowLabels[si] = topItems + bottomItems
         }
 
-        // Compute cell boxes in local origin (left edge of rows = 0).
+        return StripSizes(
+            unitSuffix: unitSuffix,
+            maxPtrStack: maxPtrStack,
+            maxPtrLabelW: maxPtrLabelW,
+            stripHasTag: stripHasTag,
+            cellEverMarked: cellEverMarked,
+            cellEverFocused: cellEverFocused,
+            cellEverNonEmpty: cellEverNonEmpty,
+            stripMaxTextW: stripMaxTextW,
+            stripMaxIndexW: stripMaxIndexW,
+            rowIndices: rowIndices,
+            colIndices: colIndices,
+            stripIsMatrixFollower: stripIsMatrixFollower,
+            rowTotalW: rowTotalW,
+            rowCellW: rowCellW,
+            arrowTrack: arrowTrack,
+            maxArcTracks: maxArcTracks,
+            propRowOverflowTop: propRowOverflowTop,
+            propRowOverflowBottom: propRowOverflowBottom,
+            propRowLabels: propRowLabels
+        )
+    }
+
+    // Pass 3: compute final cell boxes, strip title anchors, overflow positions, and base bounds.
+    private static func placeStrips(
+        model: Model,
+        sizes: StripSizes,
+        measurer: inout WidthCache
+    ) -> StripPositions {
+        let crossStripArrows = model.arrows.indices.filter {
+            model.arrows[$0].from.stripIndex != model.arrows[$0].to.stripIndex
+        }
         var cellBoxes: [[Box]] = Array(repeating: [], count: model.strips.count)
         var stripTitlePos: [(x: Double, y: Double, anchor: String)] = Array(repeating: (0, 0, "end"), count: model.strips.count)
-        var stripHasRightArrow = Array(repeating: false, count: model.strips.count)
         var stripHasBottomArrow = Array(repeating: false, count: model.strips.count)
         for ai in crossStripArrows {
             let a = model.arrows[ai]
             if model.strips[a.from.stripIndex].kind == .row { stripHasBottomArrow[a.from.stripIndex] = true }
             if model.strips[a.to.stripIndex].kind == .row { stripHasBottomArrow[a.to.stripIndex] = true }
-            if model.strips[a.from.stripIndex].kind == .column { stripHasRightArrow[a.from.stripIndex] = true }
         }
 
         var cursorY = 0.0
-        for (idxPos, si) in rowIndices.enumerated() {
+        for (idxPos, si) in sizes.rowIndices.enumerated() {
             let strip = model.strips[si]
-            let isFollower = stripIsMatrixFollower.contains(si)
             if idxPos > 0 {
-                let prevSi = rowIndices[idxPos - 1]
-                if isFollower {
+                let prevSi = sizes.rowIndices[idxPos - 1]
+                if sizes.stripIsMatrixFollower.contains(si) {
                     cursorY += matrixRowGap
                 } else {
-                    let prevHasBottomArrow = stripHasBottomArrow[prevSi]
-                    let extraArrowGap = prevHasBottomArrow || stripHasBottomArrow[si] ? 22.0 : 0.0
+                    let extraArrowGap = stripHasBottomArrow[prevSi] || stripHasBottomArrow[si] ? 22.0 : 0.0
                     cursorY += rowGap + extraArrowGap
                 }
             }
 
-            let ptrNeed = maxPtrStack[si] > 0 ? (ptrArrowLen + Double(maxPtrStack[si]) * ptrRowH + ptrGap) : 0
-            let ovTop = propRowOverflowTop[si] ?? 0
-            cursorY += ptrNeed + ovTop
+            let ptrNeed = sizes.maxPtrStack[si] > 0 ? (ptrArrowLen + Double(sizes.maxPtrStack[si]) * ptrRowH + ptrGap) : 0
+            cursorY += ptrNeed + (sizes.propRowOverflowTop[si] ?? 0)
 
-            let h = strip.isProportional ? rowCellSizedH : (stripHasTag[si] ? rowCellTaggedH : rowCellH)
+            let h = strip.isProportional ? rowCellSizedH : (sizes.stripHasTag[si] ? rowCellTaggedH : rowCellH)
             var boxes: [Box] = []
             if strip.isProportional {
-                let totalW = rowTotalW[si] ?? minProportionalW
+                let totalW = sizes.rowTotalW[si] ?? minProportionalW
                 let sumSizes = strip.cells.reduce(0.0) { $0 + max(0.001, $1.size ?? 1) }
                 var cx = 0.0
                 for cell in strip.cells {
@@ -962,7 +1088,7 @@ private enum Cells {
                     cx += cw
                 }
             } else {
-                let cw = rowCellW[si] ?? minRowCellW
+                let cw = sizes.rowCellW[si] ?? minRowCellW
                 for ci in strip.cells.indices {
                     boxes.append(Box(x: Double(ci) * cw, y: cursorY, w: cw, h: h))
                 }
@@ -971,26 +1097,25 @@ private enum Cells {
             stripTitlePos[si] = (-stripTitleGap, cursorY + h / 2, "end")
 
             let idxNeed = strip.indexSpec != nil ? (indexH + indexGap) : 0
-            let arcNeed = maxArcTracks[si] > 0 ? (arcBase + Double(maxArcTracks[si] - 1) * arcStep + 18) : 0
-            let ovBot = propRowOverflowBottom[si] ?? 0
+            let arcNeed = sizes.maxArcTracks[si] > 0 ? (arcBase + Double(sizes.maxArcTracks[si] - 1) * arcStep + 18) : 0
+            let ovBot = sizes.propRowOverflowBottom[si] ?? 0
             cursorY += h + idxNeed + max(arcNeed, ovBot)
         }
 
-        // Give extra vertical space between rows and columns when cross-strip arrows connect them.
         let rowColArrowCount = crossStripArrows.filter {
             model.strips[model.arrows[$0].from.stripIndex].kind == .row && model.strips[model.arrows[$0].to.stripIndex].kind == .column
                 || model.strips[model.arrows[$0].from.stripIndex].kind == .column && model.strips[model.arrows[$0].to.stripIndex].kind == .row
         }.count
-        let colsTopY = rowIndices.isEmpty ? 0.0 : (cursorY + blockGap + (rowColArrowCount > 0 ? Double(rowColArrowCount) * 18.0 + 10 : 0))
+        let colsTopY = sizes.rowIndices.isEmpty ? 0.0 : (cursorY + blockGap + (rowColArrowCount > 0 ? Double(rowColArrowCount) * 18.0 + 10 : 0))
         var colCursorX = 0.0
-        for (pos, si) in colIndices.enumerated() {
+        for (pos, si) in sizes.colIndices.enumerated() {
             let strip = model.strips[si]
-            let idxLeftW = strip.indexSpec != nil ? (stripMaxIndexW[si] + 10) : 0
+            let idxLeftW = strip.indexSpec != nil ? (sizes.stripMaxIndexW[si] + 10) : 0
             if pos > 0 { colCursorX += colGap }
             colCursorX += idxLeftW
 
-            let h = strip.isProportional ? colCellSizedH : (stripHasTag[si] ? colCellTaggedH : colCellH)
-            let w = max(minColCellW, stripMaxTextW[si] + 2 * cellPadX)
+            let h = strip.isProportional ? colCellSizedH : (sizes.stripHasTag[si] ? colCellTaggedH : colCellH)
+            let w = max(minColCellW, sizes.stripMaxTextW[si] + 2 * cellPadX)
             let titleTop = colsTopY + (strip.title.isEmpty ? 0 : colTitleH)
             var boxes: [Box] = []
             if strip.isProportional {
@@ -1010,13 +1135,11 @@ private enum Cells {
             cellBoxes[si] = boxes
             stripTitlePos[si] = (colCursorX + w / 2, colsTopY + 10, "middle")
 
-            let ptrRightW = maxPtrStack[si] > 0 ? (ptrArrowLen + maxPtrLabelW[si] + 14) : 0
-            let arcRightW = maxArcTracks[si] > 0 ? (arcBase + Double(maxArcTracks[si] - 1) * arcStep + 34) : 0
+            let ptrRightW = sizes.maxPtrStack[si] > 0 ? (ptrArrowLen + sizes.maxPtrLabelW[si] + 14) : 0
+            let arcRightW = sizes.maxArcTracks[si] > 0 ? (arcBase + Double(sizes.maxArcTracks[si] - 1) * arcStep + 34) : 0
             colCursorX += w + max(ptrRightW, arcRightW)
-            _ = stripHasRightArrow[si]
         }
 
-        // Compute cell indices' exact label position and horizontal bounds.
         var minX = 0.0, maxX = 0.0, minY = 0.0, maxY = 0.0
         for (si, strip) in model.strips.enumerated() {
             if !strip.title.isEmpty {
@@ -1033,8 +1156,7 @@ private enum Cells {
             }
             if let idxSpec = strip.indexSpec {
                 for ci in strip.cells.indices {
-                    let text = idxSpec.label(at: ci)
-                    let iw = measurer.width(text, size: 12, medium: false)
+                    let iw = measurer.width(idxSpec.label(at: ci), size: 12, medium: false)
                     let box = cellBoxes[si][ci]
                     if strip.kind == .row {
                         minX = min(minX, box.midX - iw / 2); maxX = max(maxX, box.midX + iw / 2)
@@ -1046,152 +1168,10 @@ private enum Cells {
             }
         }
 
-        // Build mark slots cleanly to stay compact even at max limits.
-        var marks: [FlowScene.Mark] = []
-        var stripEmptyBandIdx: [Int: Int] = [:]
-        var stripGridFrameIdx: [Int: Int] = [:]
-        var stripTitleMarkIdx: [Int: Int] = [:]
-        var cellBandIdx: [CellRef: Int] = [:]
-        var cellFrameIdx: [CellRef: Int] = [:]
-        var cellValueIdx: [CellRef: Int] = [:]
-        var cellSubIdx: [CellRef: Int] = [:]
-        var cellTagIdx: [CellRef: Int] = [:]
-        var cellIndexMarkIdx: [CellRef: Int] = [:]
-        var propOverflowLeaderIdx: [CellRef: Int] = [:]
-        var propOverflowTitleIdx: [CellRef: Int] = [:]
-        var propOverflowSubIdx: [CellRef: Int] = [:]
-
-        // Layer 1 (back): empty cell washes + toned cell fills.
-        for (si, strip) in model.strips.enumerated() {
-            if strip.cells.contains(where: \.isEmpty) {
-                stripEmptyBandIdx[si] = marks.count
-                marks.append(.init(role: .band, layer: .back, anchor: "start"))
-            }
-            for ci in strip.cells.indices {
-                let ref = CellRef(stripIndex: si, cellIndex: ci)
-                if cellEverMarked.contains(ref) {
-                    cellBandIdx[ref] = marks.count
-                    marks.append(.init(role: .band, layer: .back, anchor: "start"))
-                }
-            }
-        }
-
-        // Layer 2 (back): neutral shared grid borders (no doubled strokes!).
-        for si in model.strips.indices {
-            stripGridFrameIdx[si] = marks.count
-            marks.append(.init(role: .frame, layer: .back, anchor: "start"))
-        }
-
-        // Layer 3 (front): marked/focused full cell borders drawn above neighbors.
-        for ref in cellEverMarked.union(cellEverFocused).sorted(by: { ($0.stripIndex, $0.cellIndex) < ($1.stripIndex, $1.cellIndex) }) {
-            cellFrameIdx[ref] = marks.count
-            marks.append(.init(role: .frame, layer: .front, anchor: "start"))
-        }
-
-        // Layer 4 (front): strip titles, cell values, subtexts, tags, indices, overflow labels.
-        for (si, strip) in model.strips.enumerated() {
-            if !strip.title.isEmpty {
-                stripTitleMarkIdx[si] = marks.count
-                let pos = stripTitlePos[si]
-                marks.append(.init(role: .note, layer: .front, x: pos.x, y: pos.y, anchor: pos.anchor))
-            }
-            let overflowSet = Set((propRowLabels[si] ?? []).map(\.cellIndex))
-            for (ci, cell) in strip.cells.enumerated() {
-                let ref = CellRef(stripIndex: si, cellIndex: ci)
-                let box = cellBoxes[si][ci]
-                if overflowSet.contains(ci) {
-                    propOverflowLeaderIdx[ref] = marks.count
-                    marks.append(.init(role: .leader, layer: .front, anchor: "start"))
-                    propOverflowTitleIdx[ref] = marks.count
-                    marks.append(.init(role: .title, layer: .front, x: box.midX, y: box.y, anchor: "middle"))
-                    if cell.size != nil {
-                        propOverflowSubIdx[ref] = marks.count
-                        marks.append(.init(role: .value, layer: .front, x: box.midX, y: box.y, anchor: "middle"))
-                    }
-                } else {
-                    if cellEverNonEmpty.contains(ref) {
-                        cellValueIdx[ref] = marks.count
-                        marks.append(.init(role: .title, layer: .front, x: box.midX, y: box.midY, anchor: "middle"))
-                    }
-                    if cell.size != nil && !cell.isEmpty {
-                        cellSubIdx[ref] = marks.count
-                        marks.append(.init(role: .value, layer: .front, x: box.midX, y: box.midY + 8, anchor: "middle"))
-                    }
-                }
-                if let itemIdx = doc.itemIndex(cell.itemId), states.contains(where: { !$0.items[itemIdx].tag.isEmpty }) {
-                    cellTagIdx[ref] = marks.count
-                    marks.append(.init(role: .note, layer: .front, x: box.midX, y: box.midY + 10, anchor: "middle"))
-                }
-                if strip.indexSpec != nil {
-                    cellIndexMarkIdx[ref] = marks.count
-                    let ix = strip.kind == .row ? box.midX : box.x - 8
-                    let iy = strip.kind == .row ? box.bottom + indexGap + 7 : box.midY
-                    marks.append(.init(role: .note, layer: .front, x: ix, y: iy, anchor: strip.kind == .row ? "middle" : "end"))
-                }
-            }
-        }
-
-        // Layer 5 (front): pointers (shaft .line, head .line, label .note).
-        var ptrShaftIdx: [Int] = []
-        var ptrHeadIdx: [Int] = []
-        var ptrLabelIdx: [Int] = []
-        for _ in model.pointers {
-            ptrShaftIdx.append(marks.count)
-            marks.append(.init(role: .line, layer: .front, anchor: "start"))
-            ptrHeadIdx.append(marks.count)
-            marks.append(.init(role: .line, layer: .front, anchor: "start"))
-            ptrLabelIdx.append(marks.count)
-            marks.append(.init(role: .note, layer: .front, anchor: "middle"))
-        }
-
-        // Layer 6 (front): arrows (line .line, head .dot, optional label .note).
-        var arrowLineIdx: [Int] = []
-        var arrowHeadIdx: [Int] = []
-        var arrowLabelIdx: [Int?] = []
-        for arrow in model.arrows {
-            arrowLineIdx.append(marks.count)
-            marks.append(.init(role: .line, layer: .front, anchor: "start"))
-            arrowHeadIdx.append(marks.count)
-            marks.append(.init(role: .dot, layer: .front, anchor: "start"))
-            if !arrow.label.isEmpty {
-                arrowLabelIdx.append(marks.count)
-                marks.append(.init(role: .note, layer: .front, anchor: "middle"))
-            } else {
-                arrowLabelIdx.append(nil)
-            }
-        }
-
-        // Precompute static cross-strip arrow routes (outside cell text and index/pointer labels).
-        let arrowRoutes = routeArrows(
-            model: model, cellBoxes: cellBoxes, arrowTrack: arrowTrack,
-            maxPtrStack: maxPtrStack, maxArcTracks: maxArcTracks,
-            measurer: &measurer
-        )
-        for route in arrowRoutes {
-            for pt in route.points {
-                minX = min(minX, pt.x); maxX = max(maxX, pt.x)
-                minY = min(minY, pt.y); maxY = max(maxY, pt.y)
-            }
-            if !route.label.isEmpty {
-                let lw = measurer.width(route.label, size: 12, medium: false)
-                let lx = route.labelAnchor == "end" ? route.labelX - lw : (route.labelAnchor == "start" ? route.labelX : route.labelX - lw / 2)
-                let rx = lx + lw
-                minX = min(minX, lx); maxX = max(maxX, rx)
-                minY = min(minY, route.labelY - 8); maxY = max(maxY, route.labelY + 8)
-            }
-        }
-        // Apply final anchors for arrow labels.
-        for (ai, labelMark) in arrowLabelIdx.enumerated() {
-            if let lm = labelMark {
-                marks[lm].anchor = arrowRoutes[ai].labelAnchor
-            }
-        }
-
-        // Precompute overflow label geometry for proportional strips.
         var placedOverflowByRef: [CellRef: PlacedLabel] = [:]
-        for (si, labels) in propRowLabels {
+        for (si, labels) in sizes.propRowLabels {
             let box0 = cellBoxes[si][0]
-            for (lbl) in labels {
+            for lbl in labels {
                 let box = cellBoxes[si][lbl.cellIndex]
                 let ref = CellRef(stripIndex: si, cellIndex: lbl.cellIndex)
                 var placed = lbl
@@ -1207,7 +1187,129 @@ private enum Cells {
             }
         }
 
-        // Build full MarkStates for every step.
+        return StripPositions(
+            cellBoxes: cellBoxes, stripTitlePos: stripTitlePos,
+            placedOverflowByRef: placedOverflowByRef,
+            minX: minX, maxX: maxX, minY: minY, maxY: maxY
+        )
+    }
+
+    // Pass 4: allocate mark slots in back-to-front draw order.
+    private static func allocateMarks(
+        doc: FlowItemDoc,
+        model: Model,
+        states: [FlowItemState],
+        sizes: StripSizes,
+        positions: StripPositions
+    ) -> ([FlowScene.Mark], MarkSlots) {
+        var marks: [FlowScene.Mark] = []
+        var slots = MarkSlots()
+
+        for (si, strip) in model.strips.enumerated() {
+            if strip.cells.contains(where: \.isEmpty) {
+                slots.stripEmptyBandIdx[si] = marks.count
+                marks.append(.init(role: .band, layer: .back, anchor: "start"))
+            }
+            for ci in strip.cells.indices {
+                let ref = CellRef(stripIndex: si, cellIndex: ci)
+                if sizes.cellEverMarked.contains(ref) {
+                    slots.cellBandIdx[ref] = marks.count
+                    marks.append(.init(role: .band, layer: .back, anchor: "start"))
+                }
+            }
+        }
+
+        for si in model.strips.indices {
+            slots.stripGridFrameIdx[si] = marks.count
+            marks.append(.init(role: .frame, layer: .back, anchor: "start"))
+        }
+
+        for ref in sizes.cellEverMarked.union(sizes.cellEverFocused).sorted(by: { ($0.stripIndex, $0.cellIndex) < ($1.stripIndex, $1.cellIndex) }) {
+            slots.cellFrameIdx[ref] = marks.count
+            marks.append(.init(role: .frame, layer: .front, anchor: "start"))
+        }
+
+        for (si, strip) in model.strips.enumerated() {
+            if !strip.title.isEmpty {
+                slots.stripTitleMarkIdx[si] = marks.count
+                let pos = positions.stripTitlePos[si]
+                marks.append(.init(role: .note, layer: .front, x: pos.x, y: pos.y, anchor: pos.anchor))
+            }
+            let overflowSet = Set((sizes.propRowLabels[si] ?? []).map(\.cellIndex))
+            for (ci, cell) in strip.cells.enumerated() {
+                let ref = CellRef(stripIndex: si, cellIndex: ci)
+                let box = positions.cellBoxes[si][ci]
+                if overflowSet.contains(ci) {
+                    slots.propOverflowLeaderIdx[ref] = marks.count
+                    marks.append(.init(role: .leader, layer: .front, anchor: "start"))
+                    slots.propOverflowTitleIdx[ref] = marks.count
+                    marks.append(.init(role: .title, layer: .front, x: box.midX, y: box.y, anchor: "middle"))
+                    if cell.size != nil {
+                        slots.propOverflowSubIdx[ref] = marks.count
+                        marks.append(.init(role: .value, layer: .front, x: box.midX, y: box.y, anchor: "middle"))
+                    }
+                } else {
+                    if sizes.cellEverNonEmpty.contains(ref) {
+                        slots.cellValueIdx[ref] = marks.count
+                        marks.append(.init(role: .title, layer: .front, x: box.midX, y: box.midY, anchor: "middle"))
+                    }
+                    if cell.size != nil && !cell.isEmpty {
+                        slots.cellSubIdx[ref] = marks.count
+                        marks.append(.init(role: .value, layer: .front, x: box.midX, y: box.midY + 8, anchor: "middle"))
+                    }
+                }
+                if let itemIdx = doc.itemIndex(cell.itemId), states.contains(where: { !$0.items[itemIdx].tag.isEmpty }) {
+                    slots.cellTagIdx[ref] = marks.count
+                    marks.append(.init(role: .note, layer: .front, x: box.midX, y: box.midY + 10, anchor: "middle"))
+                }
+                if strip.indexSpec != nil {
+                    slots.cellIndexMarkIdx[ref] = marks.count
+                    let ix = strip.kind == .row ? box.midX : box.x - 8
+                    let iy = strip.kind == .row ? box.bottom + indexGap + 7 : box.midY
+                    marks.append(.init(role: .note, layer: .front, x: ix, y: iy, anchor: strip.kind == .row ? "middle" : "end"))
+                }
+            }
+        }
+
+        for _ in model.pointers {
+            slots.ptrShaftIdx.append(marks.count)
+            marks.append(.init(role: .line, layer: .front, anchor: "start"))
+            slots.ptrHeadIdx.append(marks.count)
+            marks.append(.init(role: .line, layer: .front, anchor: "start"))
+            slots.ptrLabelIdx.append(marks.count)
+            marks.append(.init(role: .note, layer: .front, anchor: "middle"))
+        }
+
+        for arrow in model.arrows {
+            slots.arrowLineIdx.append(marks.count)
+            marks.append(.init(role: .line, layer: .front, anchor: "start"))
+            slots.arrowHeadIdx.append(marks.count)
+            marks.append(.init(role: .dot, layer: .front, anchor: "start"))
+            if !arrow.label.isEmpty {
+                slots.arrowLabelIdx.append(marks.count)
+                marks.append(.init(role: .note, layer: .front, anchor: "middle"))
+            } else {
+                slots.arrowLabelIdx.append(nil)
+            }
+        }
+
+        return (marks, slots)
+    }
+
+    // Pass 5: build full MarkState arrays for every step and expand bounds for pointers.
+    private static func buildSteps(
+        doc: FlowItemDoc,
+        model: Model,
+        states: [FlowItemState],
+        pointerStates: PointerStates,
+        sizes: StripSizes,
+        positions: inout StripPositions,
+        arrowRoutes: [ArrowRoute],
+        slots: MarkSlots,
+        marks: [FlowScene.Mark],
+        measurer: inout WidthCache
+    ) -> [FlowScene.Step] {
+        let stepCount = states.count
         var steps: [FlowScene.Step] = []
         steps.reserveCapacity(stepCount)
 
@@ -1216,7 +1318,7 @@ private enum Cells {
             let anyFocus = state.items.contains { $0.visible && $0.dim }
 
             for (si, strip) in model.strips.enumerated() {
-                let boxes = cellBoxes[si]
+                let boxes = positions.cellBoxes[si]
                 let visibleFlags = strip.cells.map { cell -> Bool in
                     guard let itemIdx = doc.itemIndex(cell.itemId) else { return false }
                     return state.items[itemIdx].visible
@@ -1226,19 +1328,17 @@ private enum Cells {
                     !visibleFlags[ci] || (doc.itemIndex(strip.cells[ci].itemId).map { state.items[$0].dim } ?? true)
                 }
 
-                // Shared strip grid (deduplicated shared borders!).
-                if let gIdx = stripGridFrameIdx[si], stripVisible {
+                if let gIdx = slots.stripGridFrameIdx[si], stripVisible {
                     let gridD = sharedGridPath(boxes: boxes, visible: visibleFlags, kind: strip.kind)
                     ms[gIdx] = FlowScene.MarkState(on: true, dim: allVisibleDim, d: gridD, active: !anyFocus)
                 }
 
-                // Combined neutral wash for unmarked empty cells.
-                if let eIdx = stripEmptyBandIdx[si], stripVisible {
+                if let eIdx = slots.stripEmptyBandIdx[si], stripVisible {
                     var emptyD = ""
                     for (ci, cell) in strip.cells.enumerated() where cell.isEmpty && visibleFlags[ci] {
                         let ref = CellRef(stripIndex: si, cellIndex: ci)
                         let st = doc.itemIndex(cell.itemId).map { state.items[$0] }
-                        if st?.tone == nil && !cellEverMarked.contains(ref) {
+                        if st?.tone == nil && !sizes.cellEverMarked.contains(ref) {
                             emptyD += rectPath(boxes[ci])
                         }
                     }
@@ -1247,8 +1347,8 @@ private enum Cells {
                     }
                 }
 
-                if let tIdx = stripTitleMarkIdx[si], stripVisible {
-                    let pos = stripTitlePos[si]
+                if let tIdx = slots.stripTitleMarkIdx[si], stripVisible {
+                    let pos = positions.stripTitlePos[si]
                     ms[tIdx] = FlowScene.MarkState(
                         on: true, dim: allVisibleDim, text: strip.title,
                         x: pos.x, y: pos.y, tone: nil, active: !anyFocus
@@ -1263,31 +1363,31 @@ private enum Cells {
                     let isEmptyNow = st.label == "_" || st.label.isEmpty
                     let tone = st.tone?.rawValue
 
-                    if let bIdx = cellBandIdx[ref] {
+                    if let bIdx = slots.cellBandIdx[ref] {
                         let fillTone = tone ?? (isEmptyNow ? "n3" : nil)
                         if st.visible, let fillTone {
                             ms[bIdx] = FlowScene.MarkState(on: true, dim: st.dim, d: rectPath(box), tone: fillTone, active: st.active)
                         }
                     }
-                    if let fIdx = cellFrameIdx[ref], st.visible, (tone != nil || (anyFocus && !st.dim)) {
+                    if let fIdx = slots.cellFrameIdx[ref], st.visible, (tone != nil || (anyFocus && !st.dim)) {
                         ms[fIdx] = FlowScene.MarkState(on: true, dim: st.dim, d: rectPath(box), tone: tone, active: st.active)
                     }
 
-                    if let ov = placedOverflowByRef[ref] {
+                    if let ov = positions.placedOverflowByRef[ref] {
                         if st.visible {
-                            if let lIdx = propOverflowLeaderIdx[ref] {
+                            if let lIdx = slots.propOverflowLeaderIdx[ref] {
                                 let startY = ov.isAbove ? box.y : box.bottom
                                 let endY = ov.isAbove ? ov.y + (ov.subtext.isEmpty ? 8 : 20) : ov.y - 8
                                 let ld = "M\(FlowScene.n(box.midX)),\(FlowScene.n(startY))L\(FlowScene.n(ov.x)),\(FlowScene.n(endY))"
                                 ms[lIdx] = FlowScene.MarkState(on: true, dim: st.dim, d: ld, tone: tone, active: st.active)
                             }
-                            if let tIdx = propOverflowTitleIdx[ref], !isEmptyNow {
+                            if let tIdx = slots.propOverflowTitleIdx[ref], !isEmptyNow {
                                 ms[tIdx] = FlowScene.MarkState(
                                     on: true, dim: st.dim, text: st.label,
                                     x: ov.x, y: ov.y, tone: tone, active: st.active
                                 )
                             }
-                            if let sIdx = propOverflowSubIdx[ref], !ov.subtext.isEmpty {
+                            if let sIdx = slots.propOverflowSubIdx[ref], !ov.subtext.isEmpty {
                                 ms[sIdx] = FlowScene.MarkState(
                                     on: true, dim: st.dim, text: ov.subtext,
                                     x: ov.x, y: ov.y + 14, tone: tone, active: st.active
@@ -1295,27 +1395,27 @@ private enum Cells {
                             }
                         }
                     } else {
-                        let hasSub = cellSubIdx[ref] != nil && !isEmptyNow
+                        let hasSub = slots.cellSubIdx[ref] != nil && !isEmptyNow
                         let hasTag = !st.tag.isEmpty
                         let valueY: Double
                         if hasTag && hasSub { valueY = box.midY - 9 }
                         else if hasTag || hasSub { valueY = box.midY - 7 }
                         else { valueY = box.midY }
 
-                        if let vIdx = cellValueIdx[ref], st.visible, !isEmptyNow {
+                        if let vIdx = slots.cellValueIdx[ref], st.visible, !isEmptyNow {
                             ms[vIdx] = FlowScene.MarkState(
                                 on: true, dim: st.dim, text: st.label,
                                 x: box.midX, y: valueY, tone: tone, active: st.active
                             )
                         }
-                        if let sIdx = cellSubIdx[ref], st.visible, !isEmptyNow, let sz = cell.size {
-                            let sub = FlowSyntax.formatNumber(sz) + unitSuffix
+                        if let sIdx = slots.cellSubIdx[ref], st.visible, !isEmptyNow, let sz = cell.size {
+                            let sub = FlowSyntax.formatNumber(sz) + sizes.unitSuffix
                             ms[sIdx] = FlowScene.MarkState(
                                 on: true, dim: st.dim, text: sub,
                                 x: box.midX, y: valueY + 14, tone: tone, active: st.active
                             )
                         }
-                        if let gIdx = cellTagIdx[ref], st.visible, hasTag {
+                        if let gIdx = slots.cellTagIdx[ref], st.visible, hasTag {
                             ms[gIdx] = FlowScene.MarkState(
                                 on: true, dim: st.dim, text: st.tag,
                                 x: box.midX, y: box.midY + (hasSub ? 15 : 9), tone: tone, active: st.active
@@ -1323,7 +1423,7 @@ private enum Cells {
                         }
                     }
 
-                    if let iIdx = cellIndexMarkIdx[ref], st.visible, let idxSpec = strip.indexSpec {
+                    if let iIdx = slots.cellIndexMarkIdx[ref], st.visible, let idxSpec = strip.indexSpec {
                         let ix = strip.kind == .row ? box.midX : box.x - 8
                         let iy = strip.kind == .row ? box.bottom + indexGap + 7 : box.midY
                         ms[iIdx] = FlowScene.MarkState(
@@ -1334,43 +1434,39 @@ private enum Cells {
                 }
             }
 
-            // Pointers stacked per cell (no overlap!).
             var stackByCell: [CellRef: [Int]] = [:]
             for pIdx in model.pointers.indices {
                 let itemIdx = doc.itemIndex(model.pointers[pIdx].itemId) ?? -1
                 guard itemIdx >= 0, state.items[itemIdx].visible else { continue }
-                stackByCell[pointerPosByStep[stepIdx][pIdx], default: []].append(pIdx)
+                stackByCell[pointerStates.positionsByStep[stepIdx][pIdx], default: []].append(pIdx)
             }
             for (ref, pIndices) in stackByCell {
                 let strip = model.strips[ref.stripIndex]
-                let box = cellBoxes[ref.stripIndex][ref.cellIndex]
-                let ovTop = placedOverflowByRef[ref].flatMap { $0.isAbove ? ($0.h + 14) : nil } ?? 0
+                let box = positions.cellBoxes[ref.stripIndex][ref.cellIndex]
+                let ovTop = positions.placedOverflowByRef[ref].flatMap { $0.isAbove ? ($0.h + 14) : nil } ?? 0
                 for (slot, pIdx) in pIndices.enumerated() {
                     let itemIdx = doc.itemIndex(model.pointers[pIdx].itemId)!
                     let st = state.items[itemIdx]
                     let tone = st.tone?.rawValue
-                    let active = st.active || ptrMovedInStep[stepIdx].contains(pIdx)
+                    let active = st.active || pointerStates.movedInStep[stepIdx].contains(pIdx)
                     let lw = measurer.width(st.label, size: 12, medium: true)
 
                     if strip.kind == .row {
                         let tipY = box.y - 2 - ovTop
                         let baseArrowY = tipY - ptrArrowLen
                         let labelY = baseArrowY - 6 - Double(slot) * ptrRowH
-                        // Keep identical M...L... command format so pointer slides smoothly between cells.
                         let shaftStartY = slot == 0 ? labelY + 7 : labelY + 6
                         let shaftEndY = slot == 0 ? tipY - 1 : labelY + 7
                         let shaftD = "M\(FlowScene.n(box.midX)),\(FlowScene.n(shaftStartY))L\(FlowScene.n(box.midX)),\(FlowScene.n(shaftEndY))"
                         let headY = slot == 0 ? tipY : shaftEndY
                         let headSpan = slot == 0 ? 3.5 : 0.0
                         let headD = "M\(FlowScene.n(box.midX - headSpan)),\(FlowScene.n(headY - headSpan * 1.15))L\(FlowScene.n(box.midX)),\(FlowScene.n(headY))L\(FlowScene.n(box.midX + headSpan)),\(FlowScene.n(headY - headSpan * 1.15))"
-                        ms[ptrShaftIdx[pIdx]] = FlowScene.MarkState(on: slot == 0, dim: st.dim, d: shaftD, tone: tone, active: active)
-                        ms[ptrHeadIdx[pIdx]] = FlowScene.MarkState(on: slot == 0, dim: st.dim, d: headD, tone: tone, active: active)
-                        ms[ptrLabelIdx[pIdx]] = FlowScene.MarkState(on: true, dim: st.dim, text: st.label, x: box.midX, y: labelY, tone: tone, active: active)
-                        minX = min(minX, box.midX - lw / 2); maxX = max(maxX, box.midX + lw / 2)
-                        minY = min(minY, labelY - 9)
+                        ms[slots.ptrShaftIdx[pIdx]] = FlowScene.MarkState(on: slot == 0, dim: st.dim, d: shaftD, tone: tone, active: active)
+                        ms[slots.ptrHeadIdx[pIdx]] = FlowScene.MarkState(on: slot == 0, dim: st.dim, d: headD, tone: tone, active: active)
+                        ms[slots.ptrLabelIdx[pIdx]] = FlowScene.MarkState(on: true, dim: st.dim, text: st.label, x: box.midX, y: labelY, tone: tone, active: active)
+                        positions.minX = min(positions.minX, box.midX - lw / 2); positions.maxX = max(positions.maxX, box.midX + lw / 2)
+                        positions.minY = min(positions.minY, labelY - 9)
                     } else {
-                        // Column pointer sits on the right, pointing left into the cell's right edge.
-                        // Stack multiple pointers horizontally separated by a comma gap so they stay aligned to the row.
                         let tipX = box.right + 2
                         let baseArrowX = tipX + ptrArrowLen
                         var lx = baseArrowX + 5 + lw / 2
@@ -1386,16 +1482,15 @@ private enum Cells {
                         let shaftD = "M\(FlowScene.n(shaftStartX)),\(FlowScene.n(box.midY))L\(FlowScene.n(shaftEndX)),\(FlowScene.n(box.midY))"
                         let headSpan = slot == 0 ? 3.5 : 0.0
                         let headD = "M\(FlowScene.n(tipX + headSpan * 1.15)),\(FlowScene.n(box.midY - headSpan))L\(FlowScene.n(tipX)),\(FlowScene.n(box.midY))L\(FlowScene.n(tipX + headSpan * 1.15)),\(FlowScene.n(box.midY + headSpan))"
-                        ms[ptrShaftIdx[pIdx]] = FlowScene.MarkState(on: slot == 0, dim: st.dim, d: shaftD, tone: tone, active: active)
-                        ms[ptrHeadIdx[pIdx]] = FlowScene.MarkState(on: slot == 0, dim: st.dim, d: headD, tone: tone, active: active)
-                        ms[ptrLabelIdx[pIdx]] = FlowScene.MarkState(on: true, dim: st.dim, text: st.label, x: lx, y: box.midY, tone: tone, active: active)
-                        maxX = max(maxX, lx + lw / 2)
-                        minY = min(minY, box.midY - 9); maxY = max(maxY, box.midY + 9)
+                        ms[slots.ptrShaftIdx[pIdx]] = FlowScene.MarkState(on: slot == 0, dim: st.dim, d: shaftD, tone: tone, active: active)
+                        ms[slots.ptrHeadIdx[pIdx]] = FlowScene.MarkState(on: slot == 0, dim: st.dim, d: headD, tone: tone, active: active)
+                        ms[slots.ptrLabelIdx[pIdx]] = FlowScene.MarkState(on: true, dim: st.dim, text: st.label, x: lx, y: box.midY, tone: tone, active: active)
+                        positions.maxX = max(positions.maxX, lx + lw / 2)
+                        positions.minY = min(positions.minY, box.midY - 9); positions.maxY = max(positions.maxY, box.midY + 9)
                     }
                 }
             }
 
-            // Arrows between cells.
             for (ai, arrow) in model.arrows.enumerated() {
                 guard arrow.enter <= stepIdx else { continue }
                 let fromItem = doc.itemIndex(model.strips[arrow.from.stripIndex].cells[arrow.from.cellIndex].itemId)
@@ -1406,9 +1501,9 @@ private enum Cells {
                 let dim = anyFocus && ((fromItem.map { state.items[$0].dim } ?? true) && (toItem.map { state.items[$0].dim } ?? true))
                 let active = arrow.enter == stepIdx || (!anyFocus && stepCount == 1)
                 let route = arrowRoutes[ai]
-                ms[arrowLineIdx[ai]] = FlowScene.MarkState(on: true, dim: dim, d: route.lineD, tone: nil, active: active)
-                ms[arrowHeadIdx[ai]] = FlowScene.MarkState(on: true, dim: dim, d: route.headD, tone: nil, active: active)
-                if let lIdx = arrowLabelIdx[ai] {
+                ms[slots.arrowLineIdx[ai]] = FlowScene.MarkState(on: true, dim: dim, d: route.lineD, tone: nil, active: active)
+                ms[slots.arrowHeadIdx[ai]] = FlowScene.MarkState(on: true, dim: dim, d: route.headD, tone: nil, active: active)
+                if let lIdx = slots.arrowLabelIdx[ai] {
                     ms[lIdx] = FlowScene.MarkState(on: true, dim: dim, text: route.label, x: route.labelX, y: route.labelY, tone: nil, active: active)
                 }
             }
@@ -1420,18 +1515,7 @@ private enum Cells {
             ))
         }
 
-        let bx = (minX - margin).rounded(.down)
-        let by = (minY - margin).rounded(.down)
-        let bw = ((maxX + margin) - bx).rounded(.up)
-        let bh = ((maxY + margin) - by).rounded(.up)
-        let titleWidth = doc.steps.map { FlowText.width($0.title, size: 12, medium: true) }.max() ?? 0
-        return FlowScene(
-            x: bx, y: by, w: bw, h: bh,
-            stepped: !doc.steps.isEmpty,
-            titleWidth: titleWidth,
-            marks: marks,
-            steps: steps
-        )
+        return steps
     }
 
     // MARK: - Helpers
