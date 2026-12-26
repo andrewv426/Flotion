@@ -99,13 +99,8 @@ enum LanesLayout {
     /// The scene, or nil with an issue per arrow that cannot be drawn clear of other bars.
     static func build(_ model: LanesModel) -> (scene: FlowScene?, issues: [FlowIssue]) {
         let states = model.doc.states()
-        var widthCache: [String: Double] = [:]
         func measure(_ text: String, size: Double, medium: Bool) -> Double {
-            let key = "\(size)|\(medium ? 1 : 0)|\(text)"
-            if let hit = widthCache[key] { return hit }
-            let w = FlowText.width(text, size: size, medium: medium)
-            widthCache[key] = w
-            return w
+            FlowText.width(text, size: size, medium: medium)
         }
 
         let (minVal, maxVal) = computeDomain(model)
