@@ -98,19 +98,20 @@ enum LanesAxisMath {
         let mag = pow(10, floor(log10(rough)))
         let norm = rough / mag
         let mult: Double
-        if norm <= 1.2 { mult = 1 }
-        else if norm <= 2.2 { mult = 2 }
-        else if norm <= 3.0 { mult = 2.5 }
-        else if norm <= 7.0 { mult = 5 }
+        if norm <= 1.5 { mult = 1 }
+        else if norm <= 3.5 { mult = 2 }
+        else if norm <= 7.5 { mult = 5 }
         else { mult = 10 }
         return mult * mag
     }
 
-    static func numberTicks(min lo: Double, max hi: Double, targetCount: Int = 6) -> [LanesTick] {
+    /// `whole` says every value on the axis is a whole number, so the step is never below 1 and no tick shows a decimal.
+    static func numberTicks(min lo: Double, max hi: Double, targetCount: Int = 6, whole: Bool = false) -> [LanesTick] {
         guard lo.isFinite, hi.isFinite, hi > lo else {
             return [LanesTick(value: lo, label: FlowSyntax.formatNumber(lo))]
         }
-        let step = niceStep(span: hi - lo, targetTicks: targetCount)
+        var step = niceStep(span: hi - lo, targetTicks: targetCount)
+        if whole { step = max(step, 1) }
         guard step.isFinite, step > 0 else {
             return [LanesTick(value: lo, label: FlowSyntax.formatNumber(lo)),
                     LanesTick(value: hi, label: FlowSyntax.formatNumber(hi))]

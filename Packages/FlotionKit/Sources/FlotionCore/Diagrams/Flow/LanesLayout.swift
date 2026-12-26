@@ -111,9 +111,11 @@ enum LanesLayout {
         let (minVal, maxVal) = computeDomain(model)
         let leftColWidth = computeLeftColumnWidth(model, measure: measure)
         let plotWidth = computePlotWidth(model, minVal: minVal, maxVal: maxVal)
+        let wholeValues = model.bars.allSatisfy { $0.start == $0.start.rounded() && $0.end == $0.end.rounded() }
+            && model.markers.allSatisfy { $0.value == $0.value.rounded() }
         let rawTicks = model.axisKind == .date
             ? LanesAxisMath.dateTicks(min: minVal, max: maxVal)
-            : LanesAxisMath.numberTicks(min: minVal, max: maxVal)
+            : LanesAxisMath.numberTicks(min: minVal, max: maxVal, whole: wholeValues)
 
         let axisLeft = margin + leftColWidth
         let preliminaryAxis = Axis(minVal: minVal, maxVal: maxVal, left: axisLeft, width: plotWidth,
@@ -168,11 +170,13 @@ enum LanesLayout {
         var marks: [FlowScene.Mark] = []
         var stepMarks: [[FlowScene.MarkState]] = Array(repeating: [], count: states.count)
 
+        // Bar fills come first in the front layer, so nothing in front of them is covered and arrows pass beneath them.
+        appendBarFills(model, placedBars: placedBars, states: states, marks: &marks, stepMarks: &stepMarks)
         appendGridAndAxis(axis: axis, geo: geo, blockers: allTextBoxes, marks: &marks, stepMarks: &stepMarks)
         appendLaneRows(model, geo: geo, axis: axis, states: states, marks: &marks, stepMarks: &stepMarks)
         appendMarkers(placedMarkers, geo: geo, textBlockers: allTextBoxes, states: states, marks: &marks, stepMarks: &stepMarks)
         appendSignals(model, placedSignals: placedSignals, axis: axis, geo: geo, states: states, marks: &marks, stepMarks: &stepMarks)
-        appendBars(model, placedBars: placedBars, states: states, marks: &marks, stepMarks: &stepMarks)
+        appendBarFrames(model, placedBars: placedBars, states: states, marks: &marks, stepMarks: &stepMarks)
 
         let (edges, stepEdges) = buildDependencyEdges(model, placedDeps: placedDeps, states: states)
 

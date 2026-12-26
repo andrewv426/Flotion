@@ -160,14 +160,93 @@ private enum LanesTestGeo {
         return LanesGeo.Box(x0: x0, y0: y0, x1: x1, y1: y1)
     }
 
+    static func barBoxes(_ scene: FlowScene) -> [LanesGeo.Box] {
+        scene.marks.indices.compactMap { bi in
+            guard scene.marks[bi].role == .frame else { return nil }
+            return frameBox(scene.steps.last!.marks[bi].d)
+        }
+    }
+
+    /// Where an arrow may start on a bar's top or bottom edge: within 24 pt of the right end, or in the right half of a bar
+    /// narrower than 48 pt.
+    static func startRange(_ b: LanesGeo.Box) -> ClosedRange<Double> {
+        b.x1 - b.x0 < 48 ? (b.x0 + (b.x1 - b.x0) / 2)...b.x1 : (b.x1 - 24)...b.x1
+    }
+
+    /// Where an arrow may enter a bar's top or bottom edge: within 40 pt of the left end, or in the left half of a bar
+    /// narrower than 48 pt.
+    static func entryRange(_ b: LanesGeo.Box) -> ClosedRange<Double> {
+        b.x1 - b.x0 < 48 ? b.x0...(b.x0 + (b.x1 - b.x0) / 2) : b.x0...(b.x0 + 40)
+    }
+
+    /// An arrow starts on the right edge of a bar, 4 pt clear of its corners, or on its top or bottom edge in `startRange`.
+    static func startsOnRule(_ p: FlowPoint, _ bars: [LanesGeo.Box]) -> Bool {
+        bars.contains { b in
+            let onRight = abs(p.x - b.x1) < 0.5 && p.y >= b.y0 + 3.5 && p.y <= b.y1 - 3.5
+            let onEdge = (abs(p.y - b.y0) < 0.5 || abs(p.y - b.y1) < 0.5) && startRange(b).contains(p.x)
+            return onRight || onEdge
+        }
+    }
+
+    /// An arrow enters a bar on its left edge, or on its top or bottom edge in `entryRange`.
+    static func entersOnRule(_ p: FlowPoint, _ bars: [LanesGeo.Box]) -> Bool {
+        bars.contains { b in
+            let onLeft = abs(p.x - b.x0) < 0.5 && p.y > b.y0 && p.y < b.y1
+            let onEdge = (abs(p.y - b.y0) < 0.5 || abs(p.y - b.y1) < 0.5) && entryRange(b).contains(p.x)
+            return onLeft || onEdge
+        }
+    }
+
+    /// The bar an arrow leaves, found from where it starts.
+    static func sourceBar(_ start: FlowPoint, _ bars: [LanesGeo.Box]) -> Int? {
+        bars.firstIndex { b in
+            (abs(start.x - b.x1) < 0.5 && start.y > b.y0 && start.y < b.y1)
+                || ((abs(start.y - b.y0) < 0.5 || abs(start.y - b.y1) < 0.5) && start.x > b.x0 && start.x <= b.x1)
+        }
+    }
+
+    /// Crossings between arrows that leave the same bar.
+    static func sameBarCrossings(_ scene: FlowScene) -> Int {
+        let bars = barBoxes(scene)
+        let arrows: [(bar: Int, segs: [Seg])] = scene.edges.compactMap { edge in
+            let segs = parseSegments(edge.lineNone)
+            guard let start = segs.first?.a, let bar = sourceBar(start, bars) else { return nil }
+            return (bar, segs)
+        }
+        var count = 0
+        for i in arrows.indices {
+            for j in arrows.indices where j > i && arrows[j].bar == arrows[i].bar {
+                for s1 in arrows[i].segs {
+                    for s2 in arrows[j].segs where crossing(s1, s2) != nil { count += 1 }
+                }
+            }
+        }
+        return count
+    }
+
+    /// Arrowheads entering one bar along the same edge stay a head plus 1 pt apart, and 12 pt apart on a bar 60 pt wide or more.
+    static func assertArrowheadsApart(_ scene: FlowScene, label: String) {
+        for b in barBoxes(scene) {
+            for side in [b.y0, b.y1] {
+                let xs: [Double] = scene.edges.compactMap { edge in
+                    guard let end = parseSegments(edge.lineNone).last?.b else { return nil }
+                    return abs(end.y - side) < 0.5 && end.x >= b.x0 && end.x <= b.x1 ? end.x : nil
+                }.sorted()
+                for (p, q) in zip(xs, xs.dropFirst()) {
+                    #expect(q - p >= 7.8, "\(label): arrowheads at x \(p) and \(q) on one edge are \(q - p) pt apart")
+                    if b.x1 - b.x0 >= 60 {
+                        #expect(q - p >= 11.5, "\(label): arrowheads at x \(p) and \(q) on a wide bar are \(q - p) pt apart")
+                    }
+                }
+            }
+        }
+    }
+
     /// Every dependency arrow starts at the end of its source bar and enters its target at the start, or at a top or
     /// bottom edge of it, and never touches text (bar labels, outside labels, `at` labels).
     static func assertArrowsJoinBarsAndAvoidText(_ scene: FlowScene, label: String) {
         let step = scene.steps.last!
-        let bars: [LanesGeo.Box] = scene.marks.indices.compactMap { bi in
-            guard scene.marks[bi].role == .frame else { return nil }
-            return frameBox(step.marks[bi].d)
-        }
+        let bars = barBoxes(scene)
         // Text inside a bar is drawn over the bar, so a vertical behind the bar may pass it unseen. Only other text counts.
         let texts: [LanesGeo.Box] = scene.marks.indices.compactMap { mi in
             let st = step.marks[mi]
@@ -181,19 +260,8 @@ private enum LanesTestGeo {
                 #expect(Bool(false), "\(label): arrow \(ei) has no route")
                 continue
             }
-            // Leaves the right end, or, when another arrow already leaves there, a top or bottom edge of the same bar.
-            let startsAtEnd = bars.contains { b in
-                let onRight = abs(start.x - b.x1) < 0.5 && start.y > b.y0 && start.y < b.y1
-                let onEdge = (abs(start.y - b.y0) < 0.5 || abs(start.y - b.y1) < 0.5) && start.x > b.x0 && start.x <= b.x1
-                return onRight || onEdge
-            }
-            #expect(startsAtEnd, "\(label): arrow \(ei) does not start at the end of a bar (\(start))")
-            let entersStart = bars.contains { b in
-                let onLeft = abs(end.x - b.x0) < 0.5 && end.y > b.y0 && end.y < b.y1
-                let onEdge = (abs(end.y - b.y0) < 0.5 || abs(end.y - b.y1) < 0.5) && end.x > b.x0 && end.x < b.x1
-                return onLeft || onEdge
-            }
-            #expect(entersStart, "\(label): arrow \(ei) does not enter a bar at its start or edge (\(end))")
+            #expect(startsOnRule(start, bars), "\(label): arrow \(ei) does not start on a bar's right end or near it (\(start))")
+            #expect(entersOnRule(end, bars), "\(label): arrow \(ei) does not enter a bar at its left end or near it (\(end))")
             for seg in segs {
                 for box in texts {
                     #expect(!box.padded(-0.5).intersectsSegment(seg.a, seg.b),
@@ -279,6 +347,15 @@ private enum LanesTestGeo {
         return abs(cos) < 0.02
     }
 
+    /// True when the gap between ticks is 1, 2 or 5 times a power of ten.
+    static func isRoundStep(_ ticks: [Double]) -> Bool {
+        guard ticks.count >= 2 else { return false }
+        let step = ticks[1] - ticks[0]
+        let power = pow(10, floor(log10(step)))
+        let mantissa = step / power
+        return [1.0, 2.0, 5.0].contains { abs(mantissa - $0) < 1e-6 }
+    }
+
     static func sharedStretchLength(_ s1: Seg, _ s2: Seg) -> Double {
         let dx1 = s1.b.x - s1.a.x, dy1 = s1.b.y - s1.a.y
         let dx2 = s2.b.x - s2.a.x, dy2 = s2.b.y - s2.a.y
@@ -313,6 +390,33 @@ private enum LanesTestGeo {
         signal clk: Clock = 0, 1, 0, 1, 0, 1, 0, 1, 0
         at 5: Deadline
         mark P1: accent
+        """
+
+    /// One bar, Infra, leaves for three bars: two above and below its row, one of them in a later row.
+    static let projectTasks = """
+        lanes
+        unit day
+        design: Design
+        build: Build
+        qa: QA
+        ops: Ops
+        on design: Spec = 0..3, Mockups = 3..6
+        on build: API = 3..8, UI = 6..10
+        on qa: Docs = 3..7, Tests = 10..12
+        on ops: Infra = 0..3, Deploy = 12..13, Monitor = 13..15, Release = 15..16
+        Spec -> Mockups
+        Spec -> API
+        Infra -> Docs
+        Infra -> API
+        Infra -> Deploy
+        Mockups -> UI
+        API -> Tests
+        UI -> Tests
+        Docs -> Tests
+        Tests -> Deploy
+        Deploy -> Monitor
+        Monitor -> Release
+        mark Release: good
         """
 
     static let ganttDates = """
@@ -667,6 +771,74 @@ private enum LanesTestGeo {
         let bars = scene.marks.filter { $0.role == .bar }.count
         let frames = scene.marks.filter { $0.role == .frame }.count
         #expect(bars > 0 && bars == frames, "lane bars use role \(bars) and frames \(frames)")
+    }
+
+    /// Bar fills sit in the front layer ahead of every frame, label and note, so no arrow shows over a bar.
+    static func assertBarsPaintFirst(_ scene: FlowScene, label: String) {
+        let bars = scene.marks.indices.filter { scene.marks[$0].role == .bar }
+        let over = scene.marks.indices.filter { [.frame, .value, .note].contains(scene.marks[$0].role) }
+        for bi in bars {
+            #expect(scene.marks[bi].layer == .front, "\(label): bar fill \(bi) is drawn behind the arrows")
+            for oi in over {
+                #expect(bi < oi, "\(label): bar fill \(bi) comes after \(scene.marks[oi].role) \(oi)")
+            }
+        }
+    }
+
+    @Test func barFillsPaintFirstInFrontOfArrowsLabelsAndFrames() throws {
+        let sources = [Self.roundRobin, Self.ganttDates, Self.pipeline, Self.signals, Self.stepped,
+                       Self.manyShortBars, Self.longNames, Self.overlapping, Self.projectTasks]
+        for (i, source) in sources.enumerated() {
+            let scene = try FlowScene(source: source)
+            Self.assertBarsPaintFirst(scene, label: "example \(i)")
+        }
+        for seed in 0..<40 {
+            let scene = try FlowScene(source: Self.randomSchedule(seed: UInt64(seed)))
+            Self.assertBarsPaintFirst(scene, label: "seed \(seed)")
+        }
+    }
+
+    /// Arrows leaving one bar spread around its middle, and none of them cross when they can be kept apart.
+    @Test func arrowsLeavingOneBarSpreadAndDoNotCross() throws {
+        let scene = try FlowScene(source: Self.projectTasks)
+        LanesTestGeo.assertArrowsJoinBarsAndAvoidText(scene, label: "project tasks")
+        #expect(LanesTestGeo.sameBarCrossings(scene) == 0)
+    }
+
+    @Test func arrowheadsEnteringOneBarStayApart() throws {
+        var sources: [(String, String)] = [("project tasks", Self.projectTasks), ("pipeline", Self.pipeline),
+                                           ("gantt", Self.ganttDates), ("overlapping", Self.overlapping)]
+        sources += (0..<60).map { ("seed \($0)", Self.randomSchedule(seed: UInt64($0))) }
+        for (label, source) in sources {
+            let scene = try FlowScene(source: source)
+            LanesTestGeo.assertArrowheadsApart(scene, label: label)
+        }
+    }
+
+    /// Whole values get whole ticks in steps of 1, 2 or 5 times a power of ten. Decimals may use smaller steps.
+    @Test func axisTicksUseRoundStepsAndWholeValuesGetWholeTicks() {
+        for top in [3.0, 7, 9, 16, 40, 130, 2400] {
+            let ticks = LanesAxisMath.numberTicks(min: 0, max: top, whole: true).map(\.value)
+            #expect(ticks.allSatisfy { $0 == $0.rounded() }, "0..\(top): \(ticks)")
+            #expect(LanesTestGeo.isRoundStep(ticks), "0..\(top): \(ticks)")
+        }
+        let decimals = LanesAxisMath.numberTicks(min: 0, max: 0.4).map(\.value)
+        #expect(decimals.count >= 3 && LanesTestGeo.isRoundStep(decimals), "0..0.4: \(decimals)")
+    }
+
+    /// A dependency whose target starts before its source ends is still drawn, with its arrow on the bars.
+    @Test func dependencyIntoBarThatStartsEarlierIsStillDrawn() throws {
+        let scene = try FlowScene(source: """
+            lanes
+            unit ms
+            cpu: CPU
+            disk: Disk
+            on cpu: P1 = 0..4, P2 = 4..7, P1 = 7..9
+            on disk: Read = 2..5
+            P1 -> Read
+            """)
+        #expect(scene.edges.count == 1)
+        LanesTestGeo.assertArrowsJoinBarsAndAvoidText(scene, label: "early target")
     }
 
     /// Generated schedules keep every arrow clear of other bars, of each other, and of `at` lines.

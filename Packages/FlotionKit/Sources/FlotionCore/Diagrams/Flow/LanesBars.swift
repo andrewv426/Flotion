@@ -103,21 +103,32 @@ extension LanesLayout {
         }
         return nil
     }
-    static func appendBars(
+    /// Bar fills, all in the front layer and ahead of every frame, label and note. An opaque fill then covers the
+    /// arrows and grid lines behind it, and no arrow shows over a bar.
+    static func appendBarFills(
         _ model: LanesModel, placedBars: [PlacedBar], states: [FlowItemState],
         marks: inout [FlowScene.Mark], stepMarks: inout [[FlowScene.MarkState]]
     ) {
         for pb in placedBars {
             let rectD = LanesGeo.roundedRectPath(x: pb.x, y: pb.y, w: pb.w, h: pb.h, r: barRadius)
-            let origLabel = model.doc.items[pb.bar.itemIndex].label
-            // Band (fill) in .back
-            marks.append(FlowScene.Mark(role: .bar, layer: .back))
+            marks.append(FlowScene.Mark(role: .bar, layer: .front))
             for stepIdx in states.indices {
                 let st = states[stepIdx].items[pb.bar.itemIndex]
                 let on = pb.bar.enter <= stepIdx && st.visible
                 let tone = st.tone?.rawValue ?? "n3"
                 stepMarks[stepIdx].append(FlowScene.MarkState(on: on, dim: st.dim, d: rectD, tone: tone, active: st.active))
             }
+        }
+    }
+
+    /// Bar frames and labels, after every bar fill.
+    static func appendBarFrames(
+        _ model: LanesModel, placedBars: [PlacedBar], states: [FlowItemState],
+        marks: inout [FlowScene.Mark], stepMarks: inout [[FlowScene.MarkState]]
+    ) {
+        for pb in placedBars {
+            let rectD = LanesGeo.roundedRectPath(x: pb.x, y: pb.y, w: pb.w, h: pb.h, r: barRadius)
+            let origLabel = model.doc.items[pb.bar.itemIndex].label
             // Frame (border) in .front
             marks.append(FlowScene.Mark(role: .frame, layer: .front))
             for stepIdx in states.indices {
