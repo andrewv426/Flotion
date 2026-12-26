@@ -402,6 +402,10 @@ private enum LanesTestGeo {
         ("lanes\ncpu: CPU\non cpu: A = 2026-01-01..2026-01-10\nsignal clk = 0, 1", 4, "numeric axis"),
         ("lanes\ncpu: CPU\non cpu: A = 0..2\nA -> B", 4, "unknown bar"),
         ("lanes\ncpu: CPU\non cpu: A = 0..2\nA -> A", 4, "itself"),
+        ("lanes\ncpu: CPU\non cpu: A = 0..2\nmark cpu.B: good", 4, "no bar `B` on lane `cpu`"),
+        ("lanes\ncpu: CPU\non cpu: A = 0..2\nmark dsk.A: good", 4, "unknown lane `dsk`"),
+        ("lanes\ncpu: CPU\non cpu: A = 0..2\ncpu.A -> cpu.Z", 4, "no bar `Z` on lane `cpu`"),
+        ("lanes\ncpu: CPU\non cpu: A = 0..2\ncpu.A -> A.B", 4, "unknown lane `A`"),
         ("lanes\ncpu: CPU\non cpu: A = NaN..2", 3, "NaN"),
         ("lanes\ncpu: CPU\non cpu: A = 0..1e15", 3, "too large"),
         ("lanes\ncpu: CPU\non cpu: A = 0..2\nstep \"S\"\n  send A -> A: hi", 5, "only works in `flow` and `sequence`"),
@@ -409,6 +413,44 @@ private enum LanesTestGeo {
     func reportsLanesErrorsByLine(source: String, line: Int, expected: String) {
         let issues = FlowForms.validate(source)
         #expect(issues.contains { $0.line == line && $0.message.contains(expected) }, "\(issues)")
+    }
+
+    /// `lane.id` names one bar; a plain id still names every bar with that id.
+    @Test func laneTargetsNameOneBarAndPlainIdsKeepAllBars() throws {
+        let source = """
+            lanes
+            cpu: CPU
+            ready: Ready
+            on cpu: P1 = 0..2, P2 = 2..4
+            on ready: P1 = 0..2, P2 = 2..4
+            step "Wait": P1 waits.
+              tag ready.P1: waiting
+              mark cpu.P2: accent
+            step "Both": Both P1 bars are good.
+              mark P1: good
+            """
+        let scene = try FlowScene(source: source)
+        let first = scene.steps[0].marks
+        let labels = scene.marks.indices.filter { scene.marks[$0].role == .value }
+        #expect(labels.filter { first[$0].text.contains("waiting") }.map { first[$0].text } == ["P1 · waiting"])
+        #expect(labels.filter { first[$0].tone == "accent" }.map { first[$0].text } == ["P2"])
+
+        let second = scene.steps[1].marks
+        // The tag set in the first step carries forward, so the ready bar keeps its label.
+        #expect(labels.filter { second[$0].tone == "good" }.map { second[$0].text } == ["P1", "P1 · waiting"])
+    }
+
+    @Test func laneTargetConnectsOneLanesBarToAnother() throws {
+        let source = """
+            lanes
+            cpu: CPU
+            disk: Disk
+            on cpu: P1 = 0..4, P2 = 4..7
+            on disk: Read = 5..7, P1 = 0..1
+            cpu.P1 -> disk.Read
+            """
+        let scene = try FlowScene(source: source)
+        #expect(scene.edges.count == 1)
     }
 }
 

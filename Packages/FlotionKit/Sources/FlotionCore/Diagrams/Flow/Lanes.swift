@@ -18,6 +18,8 @@ public let lanesForm = FlowForm(
         focus id, ...               dim everything else for this step
         tag id: status              note on a bar, lane, or signal
         step "Title": caption       steps can add bars/signals/markers; set id: Label, hide, show
+        lane.id                     one bar on that lane, e.g. mark cpu.P1: good, cpu.P1 -> disk.Read
+        A plain bar id means every bar with that id. `set` needs lane.id when the id is on several lanes.
 
         Example:
         lanes
@@ -25,7 +27,7 @@ public let lanesForm = FlowForm(
         cpu: CPU
         disk: Disk
         on cpu: P1 = 0..4, P2 = 4..7, P1 = 7..9
-        on disk: Read = 2..5
+        on disk: Read = 5..7
         P1 -> Read
         signal clk: Clock = 0, 1, 0, 1, 0, 1, 0, 1, 0
         at 5: Deadline
@@ -195,9 +197,10 @@ enum LanesParser {
                 }
                 return false
             },
+            resolveTarget: { token, line, doc in resolveBarTarget(token, line: line, doc: doc) },
             finish: { doc in
                 // Any plain top-level items declared by FlowItems are lanes.
-                for (idx, item) in doc.items.enumerated() where kinds[item.id] == nil {
+                for (idx, item) in doc.items.enumerated() where kinds[item.id] == nil && !item.id.contains(".") {
                     if lanes.count >= LanesLimits.maxLanes {
                         doc.fail(item.line, "a `lanes` figure can have at most \(LanesLimits.maxLanes) lanes")
                         continue
@@ -226,32 +229,16 @@ enum LanesParser {
                     doc.fail(lanes.last?.line ?? headerLine, "add at least one bar with `on \(lanes[0].id): Task = 0..4` or a `signal`")
                 }
 
-                // Validate dependencies and pick the nearest bar pair in time.
-                let barIDs = Array(Set(bars.map(\.id))).sorted()
-                var barsByID: [String: [Int]] = [:]
-                for (i, bar) in bars.enumerated() { barsByID[bar.id, default: []].append(i) }
-
+                // Every dependency end must select at least one bar; the nearest pair is picked below.
                 for dep in pendingDeps {
-                    guard let fromKind = kinds[dep.fromID] else {
-                        let guess = FlowSyntax.closest(dep.fromID, in: barIDs)
-                        doc.fail(dep.line, "unknown bar `\(dep.fromID)`" + FlowSyntax.didYouMean(guess))
-                        continue
+                    var ok = true
+                    for token in [dep.fromID, dep.toID] where barSelection(token, bars: bars, lanes: lanes).isEmpty {
+                        ok = false
+                        doc.fail(dep.line, missingBarMessage(token, kinds: kinds, bars: bars, lanes: lanes))
                     }
-                    guard fromKind == .bar else {
-                        doc.fail(dep.line, "`\(dep.fromID)` is not a bar; dependencies connect bars")
-                        continue
-                    }
-                    guard let toKind = kinds[dep.toID] else {
-                        let guess = FlowSyntax.closest(dep.toID, in: barIDs)
-                        doc.fail(dep.line, "unknown bar `\(dep.toID)`" + FlowSyntax.didYouMean(guess))
-                        continue
-                    }
-                    guard toKind == .bar else {
-                        doc.fail(dep.line, "`\(dep.toID)` is not a bar; dependencies connect bars")
-                        continue
-                    }
-                    let fromList = barsByID[dep.fromID] ?? []
-                    let toList = barsByID[dep.toID] ?? []
+                    guard ok else { continue }
+                    let fromList = barSelection(dep.fromID, bars: bars, lanes: lanes)
+                    let toList = barSelection(dep.toID, bars: bars, lanes: lanes)
                     guard pickNearestPair(from: fromList, to: toList, bars: bars) != nil else {
                         doc.fail(dep.line, "cannot connect bar `\(dep.fromID)` to itself when it appears only once")
                         continue
@@ -263,11 +250,10 @@ enum LanesParser {
         let allIssues = issues + doc.issues
         guard allIssues.isEmpty else { return (nil, allIssues) }
 
-        var barsByID: [String: [Int]] = [:]
-        for (i, bar) in bars.enumerated() { barsByID[bar.id, default: []].append(i) }
-
         let resolvedDeps: [LanesModel.Dependency] = pendingDeps.compactMap { dep in
-            guard let pair = pickNearestPair(from: barsByID[dep.fromID] ?? [], to: barsByID[dep.toID] ?? [], bars: bars) else {
+            let from = barSelection(dep.fromID, bars: bars, lanes: lanes)
+            let to = barSelection(dep.toID, bars: bars, lanes: lanes)
+            guard let pair = pickNearestPair(from: from, to: to, bars: bars) else {
                 return nil
             }
             return .init(fromID: dep.fromID, toID: dep.toID, fromBar: pair.0, toBar: pair.1, enter: dep.enter, line: dep.line)
@@ -283,6 +269,70 @@ enum LanesParser {
             dependencies: resolvedDeps
         )
         return (LanesLayout.build(model), [])
+    }
+
+    /// Bars named by a dependency end: `id` (every bar with that id) or `lane.id` (that lane's bars only).
+    static func barSelection(_ token: String, bars: [LanesModel.Bar], lanes: [LanesModel.Lane]) -> [Int] {
+        let parts = token.split(separator: ".", maxSplits: 1).map(String.init)
+        if parts.count == 2 {
+            return bars.indices.filter { bars[$0].id == parts[1] && lanes[bars[$0].laneIndex].id == parts[0] }
+        }
+        return bars.indices.filter { bars[$0].id == token }
+    }
+
+    /// `a -> b`, where each end is a bar id or `lane.id`.
+    static func barEnds(_ s: String) -> (String, String)? {
+        let ends = s.components(separatedBy: "->").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard ends.count == 2, ends.allSatisfy(isBarToken) else { return nil }
+        return (ends[0], ends[1])
+    }
+
+    private static func isBarToken(_ token: String) -> Bool {
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        return (1...2).contains(parts.count) && parts.allSatisfy { FlowSyntax.isID(String($0)) }
+    }
+
+    private static func missingBarMessage(
+        _ token: String, kinds: [String: LanesModel.ItemKind], bars: [LanesModel.Bar], lanes: [LanesModel.Lane]
+    ) -> String {
+        let parts = token.split(separator: ".", maxSplits: 1).map(String.init)
+        if parts.count == 2 {
+            let lane = parts[0], name = parts[1]
+            guard lanes.contains(where: { $0.id == lane }) else {
+                let guess = FlowSyntax.closest(lane, in: lanes.map(\.id))
+                return "unknown lane `\(lane)` in `\(token)`" + FlowSyntax.didYouMean(guess)
+            }
+            let names = bars.filter { lanes[$0.laneIndex].id == lane }.map(\.id)
+            let guess = FlowSyntax.closest(name, in: names)
+            return "no bar `\(name)` on lane `\(lane)`" + FlowSyntax.didYouMean(guess)
+        }
+        if let kind = kinds[token], kind != .bar {
+            return "`\(token)` is not a bar; dependencies connect bars"
+        }
+        let guess = FlowSyntax.closest(token, in: Array(Set(bars.map(\.id))).sorted())
+        return "unknown bar `\(token)`" + FlowSyntax.didYouMean(guess)
+    }
+
+    /// Lets verbs name one bar with `lane.id`, or every bar with a plain id. Reports unknown names with guesses.
+    static func resolveBarTarget(_ token: String, line: Int, doc: FlowItemDoc) -> (ids: [String], issues: [FlowIssue])? {
+        if doc.itemIndex(token) != nil { return nil }
+        let parts = token.split(separator: ".", maxSplits: 1).map(String.init)
+        if parts.count == 2 {
+            let lane = parts[0], name = parts[1]
+            let laneKnown = doc.itemIndex(lane) != nil
+            let names = doc.items.compactMap { item -> String? in
+                item.id.hasPrefix(lane + ".") ? String(item.id.dropFirst(lane.count + 1)) : nil
+            }
+            let message = laneKnown
+                ? "no bar `\(name)` on lane `\(lane)`" + FlowSyntax.didYouMean(FlowSyntax.closest(name, in: names))
+                : "unknown lane `\(lane)` in `\(token)`" + FlowSyntax.didYouMean(FlowSyntax.closest(lane, in: doc.items.map(\.id)))
+            return ([], [FlowIssue(line: line, message: message)])
+        }
+        let ids = doc.items.map(\.id).filter { $0.hasSuffix("." + token) }
+        if !ids.isEmpty { return (ids, []) }
+        let names = doc.items.map { $0.id.split(separator: ".").last.map(String.init) ?? $0.id }
+        let guess = FlowSyntax.closest(token, in: names)
+        return ([], [FlowIssue(line: line, message: "unknown item `\(token)`" + FlowSyntax.didYouMean(guess))])
     }
 
     /// Picks the pair `(a, b)` nearest in time from `a.end` to `b.start`.
@@ -350,7 +400,7 @@ enum LanesParser {
         }
 
         // Register any top-level lanes that were parsed before this `on` line.
-        for (idx, item) in doc.items.enumerated() where kinds[item.id] == nil {
+        for (idx, item) in doc.items.enumerated() where kinds[item.id] == nil && !item.id.contains(".") {
             if lanes.count >= LanesLimits.maxLanes {
                 doc.fail(item.line, "a `lanes` figure can have at most \(LanesLimits.maxLanes) lanes")
                 continue
@@ -378,13 +428,14 @@ enum LanesParser {
         }
 
         for entry in entries {
-            parseBarEntry(entry, laneIndex: laneIndex, line: line, step: step, doc: &doc,
+            parseBarEntry(entry, laneID: laneID, laneIndex: laneIndex, line: line, step: step, doc: &doc,
                           kinds: &kinds, bars: &bars, axisKind: &axisKind)
         }
     }
 
     private static func parseBarEntry(
         _ entry: String,
+        laneID: String,
         laneIndex: Int,
         line: Int,
         step: Int,
@@ -431,14 +482,16 @@ enum LanesParser {
             return
         }
 
+        // Each bar's item is `lane.id`, so `cpu.P1` and `disk.P1` can change separately.
+        let key = "\(laneID).\(barID)"
         let itemIndex: Int
-        if let existing = doc.itemIndex(barID) {
+        if let existing = doc.itemIndex(key) {
             itemIndex = existing
             if let explicitLabel {
-                doc.recordUpdate(id: barID, label: explicitLabel)
+                doc.recordUpdate(id: key, label: explicitLabel)
             }
         } else {
-            let item = FlowItem(id: barID, label: explicitLabel ?? barID, enter: step, line: line)
+            let item = FlowItem(id: key, label: explicitLabel ?? barID, enter: step, line: line)
             guard let added = doc.addItem(item) else { return }
             itemIndex = added
             kinds[barID] = .bar
@@ -560,8 +613,8 @@ enum LanesParser {
             doc.fail(line, "a `lanes` figure can have at most \(LanesLimits.maxDependencies) dependencies")
             return
         }
-        guard let (from, to) = FlowSyntax.pair(s) else {
-            doc.fail(line, "write dependencies as `from -> to`")
+        guard let (from, to) = barEnds(s) else {
+            doc.fail(line, "write dependencies as `from -> to`, with bar ids or `lane.id`")
             return
         }
         pending.append(.init(fromID: from, toID: to, enter: step, line: line))
