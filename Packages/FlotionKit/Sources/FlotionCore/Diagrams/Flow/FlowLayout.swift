@@ -23,12 +23,10 @@ enum FlowMetrics {
 
 /// Measures text in the system font, the same face the web view draws with.
 public enum FlowText {
+    private static let fonts = FontCache()
+
     public static func width(_ text: String, size: Double, medium: Bool) -> Double {
-        var font = CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica Neue" as CFString, size, nil)
-        if medium {
-            let traits = [kCTFontTraitsAttribute: [kCTFontWeightTrait: 0.23]] as CFDictionary
-            font = CTFontCreateWithFontDescriptor(CTFontDescriptorCreateCopyWithAttributes(CTFontCopyFontDescriptor(font), traits), size, nil)
-        }
+        let font = fonts.font(size: size, medium: medium)
         let string = NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
         // A little slack: the web view may shape the same text a fraction wider.
         return ceil(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil) * 1.03)
@@ -731,5 +729,25 @@ public struct FlowLayout: Sendable, Equatable {
         let bounds = FlowRect(x: (x0 - M.margin).rounded(.down), y: (y0 - M.margin).rounded(.down),
                               w: (x1 - x0 + 2 * M.margin).rounded(.up), h: (y1 - y0 + 2 * M.margin).rounded(.up))
         return FlowLayout(horizontal: H, nodes: nodes, edges: edges, groups: groups, bounds: bounds, crossings: bestCount)
+    }
+}
+
+/// Font objects are the costly part of measuring; each size and weight is made once.
+private final class FontCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var table: [String: CTFont] = [:]
+
+    func font(size: Double, medium: Bool) -> CTFont {
+        let key = "\(size)|\(medium)"
+        lock.lock()
+        defer { lock.unlock() }
+        if let hit = table[key] { return hit }
+        var font = CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica Neue" as CFString, size, nil)
+        if medium {
+            let traits = [kCTFontTraitsAttribute: [kCTFontWeightTrait: 0.23]] as CFDictionary
+            font = CTFontCreateWithFontDescriptor(CTFontDescriptorCreateCopyWithAttributes(CTFontCopyFontDescriptor(font), traits), size, nil)
+        }
+        table[key] = font
+        return font
     }
 }

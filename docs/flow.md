@@ -81,6 +81,54 @@ step "Exam week": Study time doubles and sleep drops.
 - Labels and values sit outside the circle; small or crowded slices move vertically without overlapping and connect with a thin leader line.
 - `plot pie` takes no extra arguments after the header.
 
+## `lanes`
+
+Timelines over a shared axis: CPU schedules, pipelines, Gantt charts with dates, digital waveforms, and vertical reference markers.
+
+```flow
+lanes
+unit ms
+cpu: CPU
+disk: Disk
+on cpu: P1 = 0..4, P2 = 4..7, P1 = 7..9
+on disk: Read = 5..7
+P1 -> Read
+signal clk: Clock = 0, 1, 0, 1, 0, 1, 0, 1, 0
+at 5: Deadline
+mark P1: accent
+```
+
+- Ranges are `a..b` with `a < b`, using decimals or ISO dates (`YYYY-MM-DD`). One figure uses numbers or dates, never both.
+- A bar id names every bar with that id, so `mark P1: accent` colors all of them. `lane.id` names one bar: `mark cpu.P1: good`, `tag ready.P1: waiting`, `cpu.P1 -> disk.Read`. `set` needs `lane.id` when the id is on several lanes; an unknown name gets a guess.
+- Overlapping bars in the same lane automatically stack onto extra rows.
+- `a -> b` draws an end-to-start dependency arrow from a bar's end to another bar's start. When a name has multiple bars, Flotion picks the pair nearest in time: the smallest non-negative gap from end to start, or if none exists, the smallest absolute gap.
+- An arrow leaves the end of its source bar and enters the start of its target. It runs straight, bends once, or runs along a track in the gap beside the target's row. A vertical may pass behind a bar; a horizontal never touches a bar other than its ends. Bars joined by an arrow and less than 30 pt apart go on separate rows. A bar takes at most three arrows out and three in.
+- Grid lines and `at` lines run behind the bars.
+- `signal id: Label = ...` aligns one value per numeric unit with the axis. `0` and `1` draw as a binary waveform; other values merge into labeled bus segments.
+- `at <value>: Label` draws a vertical reference line with a label.
+- Limits: 16 lanes, 80 bars, 12 signals (64 values each), 40 dependencies, 12 markers, 60 steps.
+
+## `lanes git`
+
+Commit history graphs with commits left to right in source order and one row per branch.
+
+```flow
+lanes git
+on main: a, b
+branch feature from b: c, d
+on main: merge feature, e
+mark feature: accent
+mark merge-feature: good
+```
+
+- `on branch: a, b` appends commits to a branch (creating the branch row on first use).
+- `branch name from id: c, d` forks a new branch from an existing commit id.
+- `merge branch` creates a merge commit labeled `merge` with automatic id `merge-<branch>` (then `merge-<branch>-2`, `-3`, ... if merged again). Write `merge branch as m1` to give it an explicit id and label.
+- `mark`, `focus`, `tag`, `hide`, `show`, and `set` accept commit ids (including merge ids), branch names, or both. Marking a branch colors its row, lines, and commits unless overridden on a commit.
+- Steps can add branches and commits so history grows over time with fixed column and row positions.
+- A fork drops from its parent straight down or up, turns, and runs along its own row to its first commit. Forks from one commit share that line. A merge runs along its source's row to the merge commit, then rises or drops into it. A merge that would pass another commit on its source row runs along a track between rows instead. Every commit keeps its own column, so a line never passes through another commit.
+- Limits: 12 branches, 60 commits, 60 steps.
+
 ## Forms registry
 
 Forms are registered in `FlowForms.all` (`Packages/FlotionKit/Sources/FlotionCore/Diagrams/Flow/FlowForms.swift`). New forms plug into `FlowSyntax`, `FlowItems`, and `FlowScene.Mark` without changing the player.
