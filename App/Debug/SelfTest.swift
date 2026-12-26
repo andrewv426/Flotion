@@ -429,10 +429,10 @@ enum SelfTest {
                   window.flotion.go(1);
                   const d1Immediate = areas[1].querySelector('path').getAttribute('d');
                   const changedImmediately = d1Immediate !== d0;
-                  // Every slice stays on the circle at every moment of the change.
+                  // Every slice stays on the circle at every moment of the change. Finished paths are rounded to 0.1 pt.
                   const onCircle = d => {
                     const [cx, cy, x1, y1, r, , , , , x2, y2] = d.split(/[^-.0-9]+/).filter(Boolean).map(Number);
-                    return Math.abs(Math.hypot(x1 - cx, y1 - cy) - r) < .02 && Math.abs(Math.hypot(x2 - cx, y2 - cy) - r) < .02;
+                    return Math.abs(Math.hypot(x1 - cx, y1 - cy) - r) < .1 && Math.abs(Math.hypot(x2 - cx, y2 - cy) - r) < .1;
                   };
                   let round = true, between = 0;
                   for (let i = 0; i < 30; i++) {
