@@ -275,6 +275,6 @@ enum LanesGitParser {
         guard allIssues.isEmpty else { return (nil, allIssues) }
 
         let model = LanesGitModel(doc: doc, branches: branches, commits: commits)
-        return (LanesGitLayout.build(model), [])
+        return LanesGitLayout.build(model)
     }
 }

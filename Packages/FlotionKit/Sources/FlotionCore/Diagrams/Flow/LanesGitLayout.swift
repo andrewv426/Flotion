@@ -14,7 +14,7 @@ enum LanesGitLayout {
     private static let commitLabelOffset = 15.0
     private static let curveInset = 0.28
 
-    private struct Connection {
+    struct Connection {
         var from: Int
         var to: Int
         var branchIndex: Int
@@ -23,19 +23,29 @@ enum LanesGitLayout {
         var path: String
     }
 
-    static func build(_ model: LanesGitModel) -> FlowScene {
+    /// The scene, or nil with an issue when some fork or merge cannot be drawn clear. Columns move apart before giving up.
+    static func build(_ model: LanesGitModel) -> (scene: FlowScene?, issues: [FlowIssue]) {
         let states = model.doc.states()
         let leftWidth = computeLeftColumnWidth(model)
-        let colStep = computeColumnStep(model)
+        var colStep = computeColumnStep(model)
         let startX = margin + leftWidth + 14
         let startY = margin + 24
 
         let branchY: [Double] = model.branches.indices.map { startY + Double($0) * rowSpacing }
-        let commitPos: [FlowPoint] = model.commits.map { c in
-            FlowPoint(x: startX + Double(c.column) * colStep, y: branchY[c.branchIndex])
+        var commitPos: [FlowPoint] = []
+        var routed: [Connection]?
+        for _ in 0..<10 {
+            commitPos = model.commits.map { c in
+                FlowPoint(x: startX + Double(c.column) * colStep, y: branchY[c.branchIndex])
+            }
+            routed = routeConnections(model, commitPos: commitPos, colStep: colStep)
+            if routed != nil { break }
+            colStep += 12
         }
-
-        let connections = buildConnections(model, commitPos: commitPos, branchY: branchY, colStep: colStep)
+        guard let connections = routed else {
+            let line = model.commits.last?.line ?? 1
+            return (nil, [FlowIssue(line: line, message: "this history cannot be drawn with its forks and merges kept clear of other commits; use fewer branches or merges")])
+        }
         let labelPlacements = placeCommitLabels(model, commitPos: commitPos, connections: connections, branchY: branchY)
 
         var maxX = startX + Double(max(0, model.commits.count - 1)) * colStep + 18
@@ -76,13 +86,13 @@ enum LanesGitLayout {
             )
         }
         let titleWidth = model.doc.steps.map { FlowText.width($0.title, size: 12, medium: true) }.max() ?? 0
-        return FlowScene(
+        return (FlowScene(
             x: bx, y: by, w: bw, h: bh,
             stepped: !model.doc.steps.isEmpty,
             titleWidth: titleWidth,
             marks: marks,
             steps: steps
-        )
+        ), [])
     }
 
     // MARK: Sizing
@@ -108,122 +118,6 @@ enum LanesGitLayout {
             return max(minColStep, min(40.0, widestCommit + 12))
         }
         return max(baseColStep, min(maxColStep, widestCommit + 14))
-    }
-
-    // MARK: Connections (no shared stretches)
-
-    private static func buildConnections(
-        _ model: LanesGitModel,
-        commitPos: [FlowPoint],
-        branchY: [Double],
-        colStep: Double
-    ) -> [Connection] {
-        var out: [Connection] = []
-        // Group forks out of each parent commit and merges into each merge commit so each gets a distinct x-track.
-        var forkCountFrom: [Int: Int] = [:]
-        var forkOrder: [Int: Int] = [:]
-        for (i, c) in model.commits.enumerated() {
-            guard let p = c.parent else { continue }
-            if model.commits[p].branchIndex != c.branchIndex {
-                let order = forkCountFrom[p, default: 0]
-                forkOrder[i] = order
-                forkCountFrom[p] = order + 1
-            }
-        }
-
-        // Track vertical drops used in each column gap so two curves never share a vertical stretch.
-        var usedDrops: [(x: Double, y0: Double, y1: Double)] = []
-        func uniqueDropX(between x1: Double, and x2: Double, y0: Double, y1: Double, preferredFraction: Double) -> Double {
-            let loY = min(y0, y1), hiY = max(y0, y1)
-            let span = max(8.0, x2 - x1)
-            let preferred = x1 + span * preferredFraction
-            for k in 0..<24 {
-                let sign: Double = k % 2 == 0 ? 1 : -1
-                let shift = Double((k + 1) / 2) * 7.0
-                let cand = min(x2 - 4, max(x1 + 4, preferred + sign * shift))
-                let collides = usedDrops.contains { abs($0.x - cand) < 4.5 && max(loY, $0.y0) < min(hiY, $0.y1) - 0.5 }
-                if !collides {
-                    usedDrops.append((cand, loY, hiY))
-                    return cand
-                }
-            }
-            usedDrops.append((preferred, loY, hiY))
-            return preferred
-        }
-
-        for (i, c) in model.commits.enumerated() {
-            let dst = commitPos[i]
-
-            if let p = c.parent {
-                let src = commitPos[p]
-                if model.commits[p].branchIndex == c.branchIndex {
-                    // Same-branch straight horizontal line.
-                    let path = "M\(FlowScene.n(src.x)),\(FlowScene.n(src.y))H\(FlowScene.n(dst.x))"
-                    out.append(Connection(from: p, to: i, branchIndex: c.branchIndex, isMerge: false,
-                                          points: [src, dst], path: path))
-                } else {
-                    // Fork curve: leaves parent directly downward/upward at a unique drop x, never sharing `parent`'s horizontal line.
-                    let totalForks = max(1, forkCountFrom[p] ?? 1)
-                    let idx = forkOrder[i] ?? 0
-                    let frac = totalForks == 1 ? curveInset : (0.2 + 0.5 * Double(idx) / Double(totalForks - 1))
-                    let dropX = uniqueDropX(between: src.x, and: dst.x, y0: src.y, y1: dst.y, preferredFraction: frac)
-                    let pts = [src, FlowPoint(x: dropX, y: src.y), FlowPoint(x: dropX, y: dst.y), dst]
-                    let path = smoothBranchPath(src: src, dst: dst, dropX: dropX, colStep: colStep, isFork: true)
-                    out.append(Connection(from: p, to: i, branchIndex: c.branchIndex, isMerge: false,
-                                          points: pts, path: path))
-                }
-            }
-
-            if let m = c.mergeFrom, let mergeBranch = c.mergeBranchIndex {
-                let src = commitPos[m]
-                let riseX = uniqueDropX(between: src.x, and: dst.x, y0: src.y, y1: dst.y, preferredFraction: 1.0 - curveInset)
-                let pts = [src, FlowPoint(x: riseX, y: src.y), FlowPoint(x: riseX, y: dst.y), dst]
-                let path = smoothBranchPath(src: src, dst: dst, dropX: riseX, colStep: colStep, isFork: false)
-                out.append(Connection(from: m, to: i, branchIndex: mergeBranch, isMerge: true,
-                                      points: pts, path: path))
-            }
-        }
-        return out
-    }
-
-    /// Draws a calm rounded S-curve for forks and merges:
-    /// runs flat on the child branch row, turns cleanly on its own `dropX` track,
-    /// and enters/leaves the parent/merge commit diagonally so no stretch overlaps the main horizontal line.
-    private static func smoothBranchPath(src: FlowPoint, dst: FlowPoint, dropX: Double, colStep: Double, isFork: Bool) -> String {
-        let dirY: Double = dst.y >= src.y ? 1 : -1
-        let turnR = min(10.0, abs(dst.y - src.y) / 2, max(4.0, (dst.x - src.x) * 0.25))
-        if isFork {
-            // Diagonal/cubic from parent directly into the vertical turn at dropX, then flat along child row to dst.
-            let bendEndY = dst.y - dirY * turnR
-            let pts = "M\(FlowScene.n(src.x)),\(FlowScene.n(src.y))"
-                + "Q\(FlowScene.n(dropX)),\(FlowScene.n(src.y + dirY * min(6, abs(dst.y - src.y) * 0.2))) \(FlowScene.n(dropX)),\(FlowScene.n(src.y + dirY * min(turnR + 8, abs(dst.y - src.y) * 0.55)))"
-            if abs(bendEndY - src.y) > turnR + 8 {
-                return pts + "V\(FlowScene.n(bendEndY))"
-                    + "Q\(FlowScene.n(dropX)),\(FlowScene.n(dst.y)) \(FlowScene.n(min(dst.x, dropX + turnR))),\(FlowScene.n(dst.y))"
-                    + "H\(FlowScene.n(dst.x))"
-            }
-            return "M\(FlowScene.n(src.x)),\(FlowScene.n(src.y))"
-                + "L\(FlowScene.n(dropX)),\(FlowScene.n(bendEndY))"
-                + "Q\(FlowScene.n(dropX)),\(FlowScene.n(dst.y)) \(FlowScene.n(min(dst.x, dropX + turnR))),\(FlowScene.n(dst.y))"
-                + "H\(FlowScene.n(dst.x))"
-        } else {
-            // Flat along child branch row, rounds up at riseX, then smoothly curves into the merge commit.
-            let flatEndX = max(src.x, dropX - turnR)
-            let bendStartY = src.y + dirY * turnR
-            let topCtrlY = dst.y - dirY * min(6.0, abs(dst.y - src.y) * 0.2)
-            let topStartY = dst.y - dirY * min(turnR + 10.0, abs(dst.y - src.y) * 0.55)
-            if abs(dst.y - src.y) > turnR * 2 + 8 {
-                return "M\(FlowScene.n(src.x)),\(FlowScene.n(src.y))"
-                    + "H\(FlowScene.n(flatEndX))"
-                    + "Q\(FlowScene.n(dropX)),\(FlowScene.n(src.y)) \(FlowScene.n(dropX)),\(FlowScene.n(bendStartY))"
-                    + "V\(FlowScene.n(topStartY))"
-                    + "Q\(FlowScene.n(dropX)),\(FlowScene.n(topCtrlY)) \(FlowScene.n(dst.x)),\(FlowScene.n(dst.y))"
-            }
-            return "M\(FlowScene.n(src.x)),\(FlowScene.n(src.y))"
-                + "H\(FlowScene.n(flatEndX))"
-                + "Q\(FlowScene.n(dropX)),\(FlowScene.n(src.y)) \(FlowScene.n(dropX)),\(FlowScene.n(bendStartY))"
-                + "Q\(FlowScene.n(dropX)),\(FlowScene.n(topCtrlY)) \(FlowScene.n(dst.x)),\(FlowScene.n(dst.y))"
-        }
     }
 
     // MARK: Commit Labels

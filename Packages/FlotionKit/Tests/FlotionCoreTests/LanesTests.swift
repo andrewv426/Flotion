@@ -146,6 +146,33 @@ private enum LanesTestGeo {
         }
     }
 
+    /// The point where two segments cross, when they meet inside both.
+    static func crossing(_ s1: Seg, _ s2: Seg) -> FlowPoint? {
+        let d1x = s1.b.x - s1.a.x, d1y = s1.b.y - s1.a.y
+        let d2x = s2.b.x - s2.a.x, d2y = s2.b.y - s2.a.y
+        let denom = d1x * d2y - d1y * d2x
+        guard abs(denom) > 1e-9 else { return nil }
+        let qx = s2.a.x - s1.a.x, qy = s2.a.y - s1.a.y
+        let t = (qx * d2y - qy * d2x) / denom
+        let u = (qx * d1y - qy * d1x) / denom
+        guard t > 0.001, t < 0.999, u > 0.001, u < 0.999 else { return nil }
+        return FlowPoint(x: s1.a.x + t * d1x, y: s1.a.y + t * d1y)
+    }
+
+    static func distance(_ p: FlowPoint, _ s: Seg) -> Double {
+        let dx = s.b.x - s.a.x, dy = s.b.y - s.a.y
+        let len2 = max(1e-9, dx * dx + dy * dy)
+        let t = max(0, min(1, ((p.x - s.a.x) * dx + (p.y - s.a.y) * dy) / len2))
+        return hypot(p.x - (s.a.x + t * dx), p.y - (s.a.y + t * dy))
+    }
+
+    static func isPerpendicular(_ s1: Seg, _ s2: Seg) -> Bool {
+        let d1x = s1.b.x - s1.a.x, d1y = s1.b.y - s1.a.y
+        let d2x = s2.b.x - s2.a.x, d2y = s2.b.y - s2.a.y
+        let cos = (d1x * d2x + d1y * d2y) / max(1e-9, hypot(d1x, d1y) * hypot(d2x, d2y))
+        return abs(cos) < 0.02
+    }
+
     static func sharedStretchLength(_ s1: Seg, _ s2: Seg) -> Double {
         let dx1 = s1.b.x - s1.a.x, dy1 = s1.b.y - s1.a.y
         let dx2 = s2.b.x - s2.a.x, dy2 = s2.b.y - s2.a.y
@@ -538,6 +565,36 @@ private enum LanesTestGeo {
     }
 }
 
+/// Random but repeatable histories: branches from any commit, branches from branches, and merges back into main.
+enum LanesGitHistory {
+    static func random(seed: UInt64) -> String {
+        var state = seed &* 2862933555777941757 &+ 3037000493
+        func next(_ n: Int) -> Int {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Int((state >> 33) % UInt64(n))
+        }
+        var lines = ["lanes git", "on main: c0, c1"]
+        var commits = ["c0", "c1"]
+        var counter = 2
+        for b in 0..<(2 + next(4)) {
+            let from = commits[next(commits.count)]
+            let count = 1 + next(3)
+            let ids = (0..<count).map { "f\(b)x\($0)" }
+            lines.append("branch f\(b) from \(from): " + ids.joined(separator: ", "))
+            commits += ids
+            if next(2) == 0 {
+                lines.append("on main: c\(counter)")
+                commits.append("c\(counter)")
+                counter += 1
+            }
+            lines.append("on main: merge f\(b), c\(counter)")
+            commits.append("c\(counter)")
+            counter += 1
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
 @Suite struct LanesGitTests {
     static let featureBranch = """
         lanes git
@@ -617,6 +674,58 @@ private enum LanesTestGeo {
                 }
             }
         }
+    }
+
+    /// Lines of `lanes git` never share a stretch, never touch a commit they do not belong to, and cross only at right angles.
+    static func assertGitLinesClear(_ scene: FlowScene, label: String) {
+        let marks = scene.steps[0].marks
+        var dots: [FlowPoint] = []
+        var lines: [[LanesTestGeo.Seg]] = []
+        for (i, mark) in scene.marks.enumerated() {
+            if mark.role == .dot, let first = LanesTestGeo.parseSegments(marks[i].d).first {
+                let r = 5.0
+                dots.append(FlowPoint(x: first.a.x, y: first.a.y + r))
+            } else if mark.role == .line {
+                lines.append(LanesTestGeo.parseSegments(marks[i].d))
+            }
+        }
+        for i in lines.indices {
+            for j in lines.indices where j > i {
+                for s1 in lines[i] {
+                    for s2 in lines[j] {
+                        let shared = LanesTestGeo.sharedStretchLength(s1, s2)
+                        #expect(shared < 3.0, "\(label): lines \(i) and \(j) share a \(shared) pt stretch")
+                        if let p = LanesTestGeo.crossing(s1, s2) {
+                            let onDot = dots.contains { hypot($0.x - p.x, $0.y - p.y) < 7 }
+                            let perpendicular = LanesTestGeo.isPerpendicular(s1, s2)
+                            #expect(onDot || perpendicular, "\(label): lines \(i) and \(j) cross at a shallow angle at \(p)")
+                        }
+                    }
+                }
+            }
+        }
+        for (i, segs) in lines.enumerated() {
+            for seg in segs {
+                for dot in dots where hypot(dot.x - seg.a.x, dot.y - seg.a.y) > 0.5 && hypot(dot.x - seg.b.x, dot.y - seg.b.y) > 0.5 {
+                    let d = LanesTestGeo.distance(dot, seg)
+                    #expect(d > 6.5, "\(label): line \(i) passes \(d) pt from a commit at \(dot)")
+                }
+            }
+        }
+    }
+
+    @Test func generatedHistoriesKeepLinesClear() {
+        var refused: [Int] = []
+        for seed in 0..<200 {
+            do {
+                let scene = try FlowScene(source: LanesGitHistory.random(seed: UInt64(seed)))
+                Self.assertGitLinesClear(scene, label: "history \(seed)")
+            } catch {
+                refused.append(seed)
+                #expect("\(error)".contains("cannot be drawn"), "history \(seed): \(error)")
+            }
+        }
+        #expect(refused.count < 20, "too many histories refused: \(refused.count) of 200")
     }
 
     @Test func mergeNamingAndExplicitOverrideWork() throws {
