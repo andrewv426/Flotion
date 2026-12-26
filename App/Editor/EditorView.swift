@@ -23,16 +23,19 @@ struct EditorView: NSViewRepresentable {
         controller.onTitleChange = { [model] in model.setTitle($0) }
         controller.onOpenPage = { [model] id in Task { await model.open(id) } }
         controller.titleOfPage = { [model] in model.title(of: $0) }
+        controller.iconOfPage = { [model] id in model.pages.first { $0.id == id }?.icon }
         controller.diagram = { [model] id in model.diagrams[id] }
         controller.ai = model.ai
         controller.onSelectionChange = { [model] in model.selection = $0 }
         controller.onAskChat = { [model] in model.askChat($0) }
+        let editedAt = model.pages.first { $0.id == model.selectedPageID }?.updatedAt
         if controller.generation != generation, let editor = model.editor {
             controller.generation = generation
             controller.diagramGeneration = diagramGeneration
-            controller.show(editor, title: model.title)
+            controller.show(editor, title: model.title, editedAt: editedAt)
         } else {
             controller.setTitle(model.title)
+            controller.setEditedAt(editedAt)
             if controller.diagramGeneration != diagramGeneration {
                 controller.diagramGeneration = diagramGeneration
                 controller.reloadDiagrams()
@@ -44,6 +47,28 @@ struct EditorView: NSViewRepresentable {
 final class EditorScrollView: NSScrollView {
     // AppKit's responsive scrolling can bypass scrollWheel(with:) after a gesture starts.
     override class var isCompatibleWithResponsiveScrolling: Bool { false }
+
+    /// A hairline along the top edge, under the page bar, shown only while the page is scrolled down
+    /// so text does not run into the bar with a hard cut. It changes only when the top is crossed.
+    let topRule = RuleView()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        topRule.isHidden = true
+        addSubview(topRule)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func tile() {
+        super.tile()
+        topRule.frame = NSRect(x: 0, y: isFlipped ? 0 : bounds.height - 1, width: bounds.width, height: 1)
+    }
+
+    func updateTopRule() {
+        let scrolled = contentView.bounds.minY > 0.5
+        if topRule.isHidden == scrolled { topRule.isHidden = !scrolled }
+    }
 
     override func scrollWheel(with event: NSEvent) {
         let deltaY = event.scrollingDeltaY
@@ -171,6 +196,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     var onTitleChange: ((String) -> Void)?
     var onOpenPage: ((String) -> Void)?
     var titleOfPage: (String) -> String = { _ in "Untitled" }
+    var iconOfPage: (String) -> String? = { _ in nil }
     var diagram: (String) -> Diagram? = { _ in nil }
     var diagramGeneration = 0
 
@@ -219,6 +245,17 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     private var spareCells: [NSUserInterfaceItemIdentifier: [NSTableCellView]] = [:]
     private static let maxSpareCellsPerKind = 40
     private(set) var cellsCreated = 0
+    /// Diagram cells taken out of their rows just before the rows are rebuilt, by block, so each
+    /// diagram gets its own cell back and its drawing does not load again (see `keepDiagramCells`).
+    private var diagramCells: [String: DiagramBlockCell] = [:]
+    /// Each diagram block's figure number, counted from the top of the page. Worked out when first
+    /// needed after the blocks change.
+    private var figureNumbers: [String: Int]?
+
+    /// When the open page was last saved, and whether it has been edited here since it opened
+    /// (the line under the title then says "just now").
+    private var editedAt: Date?
+    private var editedHere = false
 
     override init() {
         super.init()
@@ -247,6 +284,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.scrollView.constrainVerticalScrollPosition()
+                self?.scrollView.updateTopRule()
                 self?.slashMenu?.reposition()
                 self?.refreshNearRows()
                 self?.scheduleResolveAhead()
@@ -286,13 +324,16 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     // MARK: Binding
 
-    func show(_ state: EditorState, title: String) {
+    func show(_ state: EditorState, title: String, editedAt: Date?) {
         let interval = signposter.beginInterval("showPage")
         closeSlashMenu()
         clearDiagramSelection()
         self.state?.onChange = nil
         self.state = state
         self.title = title
+        self.editedAt = editedAt
+        editedHere = false
+        figureNumbers = nil
         heights.removeAll(keepingCapacity: true)
         pendingRows.removeAll()
         // The page opens at its top. Its first screenful is measured before it is drawn (no row is
@@ -313,12 +354,49 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         guard newTitle != title else { return }
         title = newTitle
         if let cell = table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? TitleCell, cell.textView.string != newTitle {
-            cell.configure(title: newTitle, controller: self)
+            cell.configure(title: newTitle, edited: editedText, controller: self)
         }
+    }
+
+    // MARK: The line under the title
+
+    func setEditedAt(_ date: Date?) {
+        guard date != editedAt else { return }
+        editedAt = date
+        refreshEditedLine()
+    }
+
+    /// Called on every local edit, so it does nothing after the first.
+    private func noteEdited() {
+        guard !editedHere else { return }
+        editedHere = true
+        refreshEditedLine()
+    }
+
+    private func refreshEditedLine() {
+        (table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? TitleCell)?.editedLabel.stringValue = editedText
+    }
+
+    var editedText: String { Self.editedText(editedAt, justNow: editedHere) }
+
+    /// "Edited today at 14:02", "Edited yesterday at 18:40" or "Edited 3 Dec 2026", in the user's
+    /// own date order and clock.
+    static func editedText(_ date: Date?, justNow: Bool, now: Date = Date()) -> String {
+        if justNow { return "Edited just now" }
+        guard let date else { return "" }
+        let calendar = Calendar.current
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if calendar.isDate(date, inSameDayAs: now) { return "Edited today at \(time)" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
+            return "Edited yesterday at \(time)"
+        }
+        return "Edited " + date.formatted(.dateTime.day().month(.abbreviated).year())
     }
 
     private func apply(_ change: EditorChange) {
         guard let state else { return }
+        noteEdited()
+        figureNumbers = nil
         switch change {
         case .structure:
             clearSelection()
@@ -326,6 +404,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
             if let id = selectedDiagramID, !isDiagramBlock(id) { clearDiagramSelection() }
             // Row numbers change, and the table asks again for every height it needs.
             pendingRows.removeAll()
+            keepDiagramCells()
             table.reloadData()
         case .rows(let indexes):
             if let id = selectedDiagramID, !isDiagramBlock(id) { clearDiagramSelection() }
@@ -401,11 +480,32 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     func diagramMenu(for id: String) -> NSMenu? {
         guard selectDiagram(id) else { return nil }
         let menu = NSMenu()
-        let delete = NSMenuItem(title: "Delete Diagram", action: #selector(deleteDiagramFromMenu(_:)), keyEquivalent: "")
+        if let ai, ai.provider.supportsWorkspaceTools {
+            let change = NSMenuItem(title: "Change with assistant", action: #selector(changeDiagramWithAssistant(_:)), keyEquivalent: "")
+            change.target = self
+            change.representedObject = id
+            menu.addItem(change)
+        }
+        let delete = NSMenuItem(title: "Delete figure", action: #selector(deleteDiagramFromMenu(_:)), keyEquivalent: "")
         delete.target = self
         delete.representedObject = id
         menu.addItem(delete)
         return menu
+    }
+
+    @objc private func changeDiagramWithAssistant(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        ai?.compose("Change Fig. \(figureNumber(of: id)) so that ")
+    }
+
+    /// The diagram's place among the page's diagrams, from the top.
+    func figureNumber(of blockID: String) -> Int {
+        if figureNumbers == nil, let state {
+            var numbers: [String: Int] = [:]
+            for block in state.blocks where block.type == .diagram { numbers[block.id] = numbers.count + 1 }
+            figureNumbers = numbers
+        }
+        return figureNumbers?[blockID] ?? 1
     }
 
     @objc private func deleteDiagramFromMenu(_ sender: NSMenuItem) {
@@ -512,7 +612,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         let style = Theme.titleStyle
         let text = NSAttributedString(string: title, attributes: RichText.attributes(style: style))
         let width = Theme.contentColumn(in: table.bounds.width).width
-        return style.top + RichText.height(of: text, width: width, lineHeight: style.lineHeight) + style.bottom
+        return TitleCell.height(textHeight: RichText.height(of: text, width: width, lineHeight: style.lineHeight))
     }
 
     /// Measures a block and remembers the result, counting the time against `measureSlice`.
@@ -702,7 +802,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         guard let state else { return nil }
         if row == 0 {
             let cell: TitleCell = dequeue("title")
-            cell.configure(title: title, controller: self)
+            cell.configure(title: title, edited: editedText, controller: self)
             return cell
         }
         if row == endRow {
@@ -713,7 +813,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         let block = state.blocks[row - 1]
         settleHeight(block, row: row)
         let cell: NSView = block.type.hasText ? dequeue("text") as TextBlockCell
-            : block.type == .diagram ? dequeue("diagram") as DiagramBlockCell : dequeue("static") as StaticBlockCell
+            : block.type == .diagram ? diagramCells.removeValue(forKey: block.id) ?? dequeue("diagram") as DiagramBlockCell
+            : dequeue("static") as StaticBlockCell
         configure(cell, for: block, index: row - 1)
         return cell
     }
@@ -729,6 +830,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     /// Leftovers stay for later switches (pages need different kinds of cells, a diagram's being
     /// the costliest), up to a cap per kind.
     private func collectCellsForReuse() {
+        diagramCells.values.forEach(spareDiagramCell)
+        diagramCells.removeAll()
         let rows = table.rows(in: table.visibleRect)
         for row in rows.lowerBound..<rows.upperBound {
             guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NSTableCellView,
@@ -736,6 +839,29 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
             cell.removeFromSuperview()
             spareCells[id, default: []].append(cell)
         }
+    }
+
+    /// Just before a structure change rebuilds the rows: takes the diagram cells on screen out of
+    /// them, kept by block, for the same blocks' rows. Otherwise the table hands its diagram cells
+    /// back in any order, and a drawing moved to another cell loads again, which restarts it.
+    /// The same holds as for `collectCellsForReuse`: the rows are about to be rebuilt anyway.
+    private func keepDiagramCells() {
+        let rows = table.rows(in: table.visibleRect)
+        for row in rows.lowerBound..<rows.upperBound {
+            guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? DiagramBlockCell else { continue }
+            cell.removeFromSuperview()
+            diagramCells[cell.blockID] = cell
+        }
+        // Cells kept for blocks that are gone (a deleted diagram, in case of undo) are not kept forever.
+        while diagramCells.count > 8, let (id, cell) = diagramCells.first {
+            diagramCells[id] = nil
+            spareDiagramCell(cell)
+        }
+    }
+
+    private func spareDiagramCell(_ cell: DiagramBlockCell) {
+        let id = NSUserInterfaceItemIdentifier("diagram")
+        if spareCells[id, default: []].count < Self.maxSpareCellsPerKind { spareCells[id, default: []].append(cell) }
     }
 
     /// The previous page's cells first, then the table's own recycling (scrolling), then a new cell.
@@ -753,9 +879,10 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         if let cell = view as? TextBlockCell {
             cell.configure(block, number: block.type == .numbered ? (state?.listNumber(at: index) ?? 1) : 0, controller: self)
         } else if let cell = view as? DiagramBlockCell {
-            cell.configure(block, diagram: block.props.diagramID.flatMap(diagram), controller: self)
+            cell.configure(block, diagram: block.props.diagramID.flatMap(diagram), number: figureNumber(of: block.id), controller: self)
         } else if let cell = view as? StaticBlockCell {
-            cell.configure(block, title: block.type == .pageLink ? titleOfPage(block.props.targetPageID ?? "") : "", controller: self)
+            let target = block.type == .pageLink ? block.props.targetPageID ?? "" : ""
+            cell.configure(block, title: target.isEmpty ? "" : titleOfPage(target), icon: target.isEmpty ? nil : iconOfPage(target), controller: self)
         }
     }
 
@@ -793,12 +920,14 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         typedSlashAt = nil
         if tv.isTitle {
             title = tv.string
+            noteEdited()
             onTitleChange?(tv.string)
             staleRows.insert(0)
             flushHeights()
             return
         }
         guard let state, state.index(of: tv.blockID) != nil else { return }
+        noteEdited()
         let caret = tv.selectedRange().location
         // A Markdown shortcut may restyle the row; `apply(.rows)` has then already refreshed it.
         let converted = state.setRuns(RichText.runs(from: tv.attributedString()), for: tv.blockID, caret: caret)
@@ -881,7 +1010,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     // MARK: Slash menu
 
     private func openSlashMenu(in tv: BlockTextView, anchor: Int) {
-        var session = SlashMenuSession(blockID: tv.blockID, anchor: anchor, commands: SlashMenu.commands(includingAI: ai != nil))
+        var session = SlashMenuSession(blockID: tv.blockID, anchor: anchor, commands: SlashMenu.commands(includingAI: ai != nil, figure: ai?.provider.supportsWorkspaceTools == true))
         guard session.update(text: tv.string, caret: tv.selectedRange().location) else { return }
         let menu = SlashMenuPresenter(session: session, textView: tv) { [weak self, weak tv] command in
             guard let self, let tv else { return }
@@ -934,7 +1063,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         }
     }
 
-    /// Removes the typed "/query", then turns the block into the chosen type or opens the AI prompt.
+    /// Removes the typed "/query", then turns the block into the chosen type or hands over to the assistant.
     func chooseSlashCommand(_ command: SlashCommand, in tv: BlockTextView) {
         guard let menu = slashMenu, let state else { return }
         let typed = menu.session.typedRange
@@ -947,6 +1076,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         switch command.action {
         case .askAI:
             beginInlineEdit(blockID: id, range: NSRange(location: typed.lowerBound, length: 0), text: "")
+        case .figure:
+            ai?.compose("Add a figure to this page that shows ")
         case .turnInto(let type):
             if type == .divider, !state.blocks[i].runs.isEmpty {
                 // A line with text keeps it; the divider goes below.

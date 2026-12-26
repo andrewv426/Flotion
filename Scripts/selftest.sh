@@ -4,6 +4,8 @@
 # By default the app runs in the background: no Dock icon, no visible window, never takes focus,
 # and its own preferences. Checks that need keyboard focus are then skipped and listed as "skip".
 # FLOTION_FOREGROUND=1 shows the window and asks for focus so those checks run too.
+# FLOTION_APPEARANCE=light or dark renders the run in that appearance, whatever the system's.
+# FLOTION_DOCSHOTS=<absolute dir> also writes the README's pictures there (docs/images, light appearance).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 OUT=${1:-.build/selftest}
@@ -14,7 +16,7 @@ APP=.build/xcode/Build/Products/Debug/Flotion.app/Contents/MacOS/Flotion
 ARGS=(-ApplePersistenceIgnoreState YES)
 FLOTION_DB="$OUT/flotion.sqlite" FLOTION_SELFTEST="$OUT" FLOTION_FAKE_AI=1 "$APP" "${ARGS[@]}" >"$OUT/app.log" 2>&1 &
 PID=$!
-for _ in $(seq 1 60); do kill -0 $PID 2>/dev/null || break; sleep 0.5; done
+for _ in $(seq 1 120); do kill -0 $PID 2>/dev/null || break; sleep 0.5; done
 if kill -0 $PID 2>/dev/null; then kill $PID; echo "self-test timed out"; exit 1; fi
 wait $PID; STATUS=$?
 cat "$OUT/result.txt" 2>/dev/null || echo "no result written"

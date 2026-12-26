@@ -52,6 +52,10 @@ final class AIController {
             prewarm()
         }
     }
+    /// What is typed in the composer, not yet sent. Kept here so it survives the panel closing.
+    var draft = ""
+    /// Bumped by `compose`, so the panel focuses its composer.
+    private(set) var composeRequest = 0
 
     var allModels: [AssistantModel] {
         var seen = Set<String>()
@@ -461,6 +465,16 @@ final class AIController {
     func send(_ text: String, context: PageContext?) {
         if configuredModel != selectedModel { selectCurrentProvider() }
         chat.send(text, context: context)
+    }
+
+    /// Opens the panel with `text` in the composer for the user to finish, and focuses it. Nothing is
+    /// sent. A draft already typed is kept, with `text` on a new line after it.
+    func compose(_ text: String) {
+        var kept = draft
+        while kept.last?.isWhitespace == true { kept.removeLast() }
+        draft = kept.isEmpty ? text : kept + "\n" + text
+        isPanelOpen = true
+        composeRequest += 1
     }
 
     func newChat() {

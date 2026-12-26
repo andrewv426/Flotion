@@ -421,9 +421,14 @@ private func tempDirectory() throws -> URL {
         let session = ChatSession(provider: provider, workspace: ws, server: server)
         session.send("hello", context: nil)
         await waitUntilIdle(session)
-        #expect(session.messages[1].failure == .notSignedIn)
-        #expect(session.messages[1].notice?.contains("Settings") == true)
+        #expect(session.messages[1].failure == .notSignedIn, "the panel shows Open Settings beside the notice")
+        #expect(session.messages[1].notice == "Failed to authenticate")
         #expect(!session.isRunning)
+
+        let limited = ChatSession(provider: FakeProvider { _ in [.finished(.failed(.rateLimited, "429"))] }, workspace: ws, server: server)
+        limited.send("hello", context: nil)
+        await waitUntilIdle(limited)
+        #expect(limited.messages[1].notice == AIFailure.usageLimitMessage)
     }
 
     @Test func emptyMessagesAndDoubleSendsAreIgnored() async throws {

@@ -141,6 +141,8 @@ private let growth = """
         ("a: A\nb: B\na -> b\nstep \"One\"\n  send a -> b: req\n  send b -> a: res", 6, "one `send` per step"),
         ("a: A\nstep \"One\"\n  mark a: green", 3, "did you mean `good`?"),
         ("a: A\nstep \"One\"\n  focus b", 3, "unknown node or group `b`"),
+        ("a: A\nstep \"One\"\n  hide ,", 3, "name at least one node, group or edge"),
+        ("a: A\nstep \"One\"\n  focus ,", 3, "name at least one node or group"),
         ("group g \"G\" {\n  a: A", 1, "never closed"),
         ("step: Step", 1, "reserved word"),
         ("# only a comment", 1, "no nodes"),
@@ -732,10 +734,10 @@ private let growth = """
 
     @Test func aTaggedNodeIsTallerAndFitsItsLongestText() {
         let (_, l) = layout(handshake)
-        #expect(l.nodes.allSatisfy { $0.tagged && $0.h == 58 })
+        #expect(l.nodes.allSatisfy { $0.tagged && $0.h == 52 })
         let wide = FlowText.width("SYN received", size: 12, medium: false)
         #expect(l.nodes[1].w >= wide + 36)
-        #expect(l.edges[0].labelWidth >= FlowText.width("SYN-ACK", size: 12.5, medium: true))
+        #expect(l.edges[0].labelWidth >= FlowText.width("SYN-ACK", size: 12, medium: true))
     }
 
     @Test func backwardEdgeKeepsLeftNodeEarlierInLayout() {
@@ -855,9 +857,10 @@ private let growth = """
 
     @Test func sizesItselfAndOnlyEverShrinks() throws {
         let scene = try FlowScene(source: handshake)
-        let chrome = FlowScene.captionHeight + FlowScene.controlsHeight
-        #expect(scene.displayHeight(forWidth: 2000) == scene.h + chrome)
-        #expect(scene.displayHeight(forWidth: scene.w / 2) == (scene.h / 2).rounded(.up) + chrome)
+        let strip = scene.displayHeight(forWidth: 2000) - scene.h
+        #expect(strip == FlowScene.stripHeight + FlowScene.captionLine + 4, "the step line and one caption line, as the captions are short")
+        let half = scene.displayHeight(forWidth: scene.w / 2) - (scene.h / 2).rounded(.up)
+        #expect(half >= strip, "the drawing halves, and a narrower caption only gains lines")
         let still = try FlowScene(source: pipeline)
         #expect(still.displayHeight(forWidth: .infinity) == still.h, "no caption or controls without steps")
     }
@@ -942,8 +945,8 @@ private let growth = """
         // Each edge carries four distinct line path variants (hi, lo, both, none).
         let edge = scene.edges[0]
         #expect(Set([edge.lineHi, edge.lineLo, edge.lineBoth, edge.lineNone]).count == 4)
-        let startOf: (String) -> Substring = { $0.split(separator: "C")[0] }
-        let endOf: (String) -> Substring = { $0.split(separator: " ").last! }
+        let startOf: (String) -> Substring = { $0.split(separator: "L")[0] }
+        let endOf: (String) -> Substring = { $0.split(separator: "L").last! }
         #expect(startOf(edge.lineHi) == startOf(edge.lineNone), "lineHi is untrimmed at start")
         #expect(endOf(edge.lineLo) == endOf(edge.lineNone), "lineLo is untrimmed at end")
         #expect(startOf(edge.lineBoth) == startOf(edge.lineLo), "lineBoth trims start like lineLo")
@@ -953,5 +956,264 @@ private let growth = """
         let encoded = try JSONEncoder().encode(scene)
         let decoded = try JSONDecoder().decode(FlowScene.self, from: encoded)
         #expect(decoded == scene)
+    }
+}
+
+/// Diagrams that between them route every kind of edge: fan-out, fan-in, crossings, a cycle, long edges,
+/// groups, parallel edges, every shape, in both directions.
+private let figures = [handshake, cache, pipeline, growth, """
+    flow right
+    lb: Load balancer
+    a: Worker A
+    b: Worker B
+    c: Worker C
+    store: Results {shape: database}
+    lb -> a: job 1
+    lb -> b: job 2
+    lb -> c: job 3
+    a -> store: write
+    b -> store: write
+    c -> store: write
+    """, """
+    flow right
+    u1: Phone
+    u2: Laptop
+    u3: Tablet
+    s1: Auth
+    s2: Search
+    s3: Billing
+    u1 -> s2
+    u1 -> s3
+    u2 -> s1: token
+    u2 -> s3
+    u3 -> s1
+    u3 -> s2: query
+    """, """
+    flow right
+    idle: Idle {shape: pill}
+    run: Running
+    wait: Waiting
+    done: Done {shape: pill}
+    idle -> run: start
+    run -> wait: block
+    wait -> run: wake
+    run -> done: exit
+    done -> idle: reset {style: dashed}
+    """, """
+    flow right
+    a: Source
+    b: Relay
+    c: Worker
+    d: Join
+    a -> b -> c -> d
+    a -> d: long {style: dashed}
+    """, """
+    flow down
+    user: Reader {shape: pill}
+    group edge "Edge" {
+      cdn: CDN
+      waf: Firewall
+    }
+    group origin "Origin" {
+      app: App server
+      cache: Cache {shape: database}
+      db: Database {shape: database}
+    }
+    user -> cdn: request
+    cdn -> waf
+    waf -> app: forward
+    app -> cache: get
+    app -> db: query
+    cache -> app: hit {style: dashed}
+    """, """
+    flow right
+    start: Start {shape: pill}
+    check: Valid? {shape: diamond}
+    hub: Hub {shape: circle}
+    save: Store {shape: database}
+    done: Done
+    start -> check: input
+    check -> hub: yes
+    check -> done: no {style: dashed}
+    hub -> save: persist
+    save -> done: ack
+    """, """
+    flow down
+    start: Start {shape: pill}
+    check: Valid? {shape: diamond}
+    hub: Hub {shape: circle}
+    save: Store {shape: database}
+    done: Done
+    start -> check: input
+    check -> hub: yes
+    check -> done: no {style: dashed}
+    hub -> save: persist
+    save -> done: ack
+    """, """
+    flow down
+    api: API gateway
+    users: Users
+    orders: Orders
+    pay: Payments
+    mail: Email
+    api -> users: auth
+    api -> orders: place
+    orders -> pay: charge
+    orders -> mail: notify
+    pay -> mail: receipt
+    """, """
+    flow right
+    a: Client
+    b: Server
+    c: Cache
+    a -> b: request
+    a -> b: response {type: backward}
+    b -> c: fill {type: undirected}
+    """]
+
+@Suite struct FlowRoutingTests {
+    private struct Run { var a: FlowPoint, b: FlowPoint }
+    private func runs(_ edge: FlowLayout.Edge) -> [Run] { zip(edge.points, edge.points.dropFirst()).map { Run(a: $0, b: $1) } }
+    private func box(_ edge: FlowLayout.Edge) -> FlowRect {
+        let left = switch edge.labelAnchor {
+        case .start: edge.label.x
+        case .middle: edge.label.x - edge.labelWidth / 2
+        case .end: edge.label.x - edge.labelWidth
+        }
+        return FlowRect(x: left, y: edge.label.y - 7, w: edge.labelWidth, h: 14)
+    }
+    private func hits(_ r: FlowRect, _ run: Run, pad: Double) -> Bool {
+        min(run.a.x, run.b.x) - pad < r.x + r.w && max(run.a.x, run.b.x) + pad > r.x
+            && min(run.a.y, run.b.y) - pad < r.y + r.h && max(run.a.y, run.b.y) + pad > r.y
+    }
+
+    @Test(arguments: figures)
+    func everyRunIsLevelOrPlumb(source: String) {
+        let l = FlowLayout.compute(FlowParser.parse(source).diagram)
+        for edge in l.edges {
+            #expect(edge.points.count >= 2)
+            for run in runs(edge) { #expect(run.a.x == run.b.x || run.a.y == run.b.y, "a slanted run in \(edge.points)") }
+        }
+    }
+
+    @Test(arguments: figures)
+    func noTwoEdgesShareARun(source: String) {
+        let d = FlowParser.parse(source).diagram, l = FlowLayout.compute(d)
+        for i in l.edges.indices {
+            for j in l.edges.indices where j > i && !d.edges[i].connects(d.edges[j].from, d.edges[j].to) {
+                for r in runs(l.edges[i]) {
+                    for s in runs(l.edges[j]) {
+                        let level = r.a.y == r.b.y && s.a.y == s.b.y && abs(r.a.y - s.a.y) < 3
+                            && min(max(r.a.x, r.b.x), max(s.a.x, s.b.x)) - max(min(r.a.x, r.b.x), min(s.a.x, s.b.x)) > 1
+                        let plumb = r.a.x == r.b.x && s.a.x == s.b.x && abs(r.a.x - s.a.x) < 3
+                            && min(max(r.a.y, r.b.y), max(s.a.y, s.b.y)) - max(min(r.a.y, r.b.y), min(s.a.y, s.b.y)) > 1
+                        #expect(!level && !plumb, "\(d.edges[i].from)->\(d.edges[i].to) runs on top of \(d.edges[j].from)->\(d.edges[j].to)")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test(arguments: figures)
+    func labelsKeepClearOfLinesNodesAndEachOther(source: String) {
+        let d = FlowParser.parse(source).diagram, l = FlowLayout.compute(d)
+        let labelled = l.edges.indices.filter { l.edges[$0].labelWidth > 0 }
+        for i in labelled {
+            let label = box(l.edges[i]), name = "\(d.edges[i].from)->\(d.edges[i].to)"
+            // A label either sits beside its own line, or (when nothing beside it is free) inset in it.
+            let inset = runs(l.edges[i]).contains { hits(FlowRect(x: l.edges[i].label.x, y: l.edges[i].label.y, w: 0, h: 0), $0, pad: 0.01) }
+            if !inset { for run in runs(l.edges[i]) { #expect(!hits(label, run, pad: 2), "\(name)'s label touches its own line") } }
+            for j in l.edges.indices where j != i {
+                for run in runs(l.edges[j]) { #expect(!hits(label, run, pad: 2), "\(name)'s label touches \(d.edges[j].from)->\(d.edges[j].to)") }
+            }
+            for (node, n) in zip(d.nodes, l.nodes) {
+                let r = FlowRect(x: n.x - n.w / 2, y: n.y - n.h / 2, w: n.w, h: n.h)
+                #expect(!(label.x < r.x + r.w + 2 && label.x + label.w > r.x - 2 && label.y < r.y + r.h + 2 && label.y + label.h > r.y - 2),
+                        "\(name)'s label touches \(node.id)")
+            }
+            for j in labelled where j > i {
+                let other = box(l.edges[j])
+                #expect(!(label.x < other.x + other.w && other.x < label.x + label.w && label.y < other.y + other.h && other.y < label.y + label.h),
+                        "\(name)'s label overlaps \(d.edges[j].from)->\(d.edges[j].to)'s")
+            }
+            let b = l.bounds
+            #expect(label.x >= b.x && label.y >= b.y && label.x + label.w <= b.x + b.w && label.y + label.h <= b.y + b.h)
+        }
+    }
+
+    @Test func aStraightLabelSitsAboveItsLineInARightFlowAndBesideItInADownFlow() {
+        let right = FlowLayout.compute(FlowParser.parse("a: A\nb: B\na -> b: call").diagram).edges[0]
+        #expect(right.labelAnchor == .middle && right.points[0].y - right.label.y >= 14, "7pt of air under 14pt of text")
+        let down = FlowLayout.compute(FlowParser.parse("flow down\na: A\nb: B\na -> b: call").diagram).edges[0]
+        #expect(down.labelAnchor == .start && down.label.x - down.points[0].x >= 7)
+    }
+
+    @Test func aTwoWayFanOutTurnsOnOneTrack() {
+        let l = FlowLayout.compute(FlowParser.parse("flow right\na: A\nb: B\nc: C\na -> b\na -> c").diagram)
+        let tracks = l.edges.map { $0.points[1].x }
+        #expect(l.edges.allSatisfy { $0.points.count == 4 } && tracks[0] == tracks[1])
+        #expect(tracks[0] - (l.nodes[0].x + l.nodes[0].w / 2) == 22, "near the source, so the run into each target is the long one")
+    }
+
+    @Test func nearlyAlignedEndsRunDeadStraight() {
+        // Build has two ways out; the one to Tests leaves from the centre so that arrow does not jog.
+        let (d, issues) = FlowParser.parse("flow right\npush: Push\nbuild: Build\ntest: Tests? {shape: diamond}\nfix: Fix\npush -> build -> test\ntest -> fix\nfix -> build {style: dashed}")
+        #expect(issues.isEmpty)
+        let l = FlowLayout.compute(d)
+        #expect(l.edges[0].points.count == 2 && l.edges[1].points.count == 2, "\(l.edges[1].points)")
+        #expect(l.edges[1].points[0].y == l.nodes[1].y)
+    }
+}
+
+@Suite struct FlowLookTests {
+    @Test func boxesPillsAndDatabasesShareOneHeightWhenAnyIsTagged() {
+        let plain = FlowLayout.compute(FlowParser.parse("a: A\nb: B {shape: pill}\nc: C {shape: database}\na -> b -> c").diagram)
+        #expect(plain.nodes.map(\.h) == [44, 44, 54])
+        let tagged = FlowLayout.compute(FlowParser.parse("a: A\nb: B {shape: pill}\nc: C {shape: database}\na -> b -> c\nstep \"S\"\n  tag c: hit").diagram)
+        #expect(tagged.nodes.map(\.h) == [52, 52, 62], "a tag on one node lines up the whole row")
+        #expect(tagged.nodes.map(\.y) == [tagged.nodes[0].y, tagged.nodes[0].y, tagged.nodes[0].y])
+    }
+
+    @Test func activeNodesAreTheOnesTheStepIsAbout() throws {
+        let scene = try FlowScene(source: cache)
+        #expect(scene.steps[0].nodes.map(\.active) == [true, true, false, false], "a send lights both ends")
+        #expect(scene.steps[1].nodes.map(\.active) == [false, true, true, false], "focus, a send and a new tag")
+        #expect(scene.steps[2].nodes.map(\.active) == [true, true, false, false])
+        let quiet = try FlowScene(source: "a: A\nb: B\na -> b\nstep \"Look\": Nothing changes.\nstep \"Tag\"\n  tag b: done")
+        #expect(quiet.steps[0].nodes.map(\.active) == [true, true], "a step about nothing in particular shows everything at full ink")
+        #expect(quiet.steps[1].nodes.map(\.active) == [false, true])
+        #expect(try FlowScene(source: pipeline).steps[0].nodes.allSatisfy(\.active), "a still picture is all ink")
+        let arrival = FlowParser.parse(growth).diagram.states()
+        #expect(arrival[1].nodes.map(\.active) == [false, false, true, false, false], "a node appearing is what the step is about")
+    }
+
+    @Test func theCaptionAlwaysHasRoomForItsLongestStep() throws {
+        let short = try FlowScene(source: "a: A\nb: B\na -> b\nstep \"One\": Short.")
+        let long = try FlowScene(source: "a: A\nb: B\na -> b\nstep \"One\": Short.\nstep \"Two\": " + String(repeating: "A much longer caption that wraps. ", count: 8))
+        func caption(_ s: FlowScene, _ width: Double) -> Double { s.displayHeight(forWidth: width) - (s.h * min(1, width / s.w)).rounded(.up) - FlowScene.stripHeight }
+        #expect(caption(short, 708) == FlowScene.captionLine + 4, "a short caption takes one line")
+        let empty = try FlowScene(source: "a: A\nb: B\na -> b\nstep \"One\"\nstep \"Two\"")
+        #expect(caption(empty, 708) == FlowScene.captionLine + 4, "steps without captions still keep one line for the controls")
+        #expect(caption(long, 708) > caption(short, 708))
+        #expect(caption(long, 420) > caption(long, 708), "a narrower column takes more lines")
+    }
+
+    @Test func longStepTitlesSwitchTheStationsToNumbers() throws {
+        let scene = try FlowScene(source: "a: A\nb: B\na -> b\nstep \"The writer appends an entry\": x\nstep \"Two\": y\nstep \"Three\": z")
+        #expect(!scene.numbered(forWidth: 708) && scene.numbered(forWidth: 300))
+        let doc = DiagramTemplate.flowDocument(scene)
+        for id in ["fig", "stage", "caption", "cap-title", "cap-text", "dots", "prev", "next", "play", "play-icon", "scene"] {
+            #expect(doc.contains("id=\"\(id)\""), "the player keeps #\(id)")
+        }
+        #expect(doc.contains("aria-current") && doc.contains("aria-live=\"polite\"") && doc.contains("S.titleWidth"))
+    }
+
+    @Test func theReadmeExamplesStillParse() throws {
+        let readme = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("README.md")
+        let blocks = try String(contentsOf: readme, encoding: .utf8).components(separatedBy: "```text\n").dropFirst()
+            .map { String($0.prefix { _ in true }.components(separatedBy: "```")[0]) }.filter { $0.hasPrefix("flow ") }
+        #expect(blocks.count >= 2)
+        for source in blocks + figures { #expect(FlowParser.parse(source).issues.isEmpty, "\(source.prefix(40))") }
     }
 }

@@ -30,7 +30,12 @@ public struct AICommand: Sendable {
 
 /// Account-authenticated CLIs. Flotion replays its own history on every request.
 public struct AccountCLIProvider: AIProvider {
-    public enum CLI: String, Sendable { case codex, agy }
+    public enum CLI: String, Sendable {
+        case codex, agy
+
+        /// The program's name, as people know it.
+        public var name: String { self == .codex ? "Codex CLI" : "Antigravity CLI" }
+    }
 
     public let supportsWorkspaceTools = true
     public let cli: CLI
@@ -147,7 +152,7 @@ public struct AccountCLIProvider: AIProvider {
     }
 
     private func complete(_ request: AIRequest, _ continuation: AsyncStream<AIEvent>.Continuation) async -> AIResult {
-        guard let executable else { return .failed(.notInstalled, "Install \(cli == .codex ? "Codex CLI" : "Antigravity CLI").") }
+        guard let executable else { return .failed(.notInstalled, "\(cli.name) is not installed.") }
         guard !Task.isCancelled else { return .failed(.other, "Stopped.") }
         do {
             try prepareDirectory()
@@ -155,7 +160,7 @@ public struct AccountCLIProvider: AIProvider {
                 return await AntigravitySession.run(command(executable, AntigravitySession.arguments),
                                                     request: request, continuation: continuation)
             }
-            guard case .ready = await status() else { return .failed(.notSignedIn, "Sign in to \(label) in the CLI.") }
+            guard case .ready = await status() else { return .failed(.notSignedIn, "Not signed in to \(label).") }
             let command = command(executable, try arguments(for: request))
             let process = try AIProcess(executable: command.executable, arguments: command.arguments,
                                         workingDirectory: command.directory, environment: command.environment, includeStandardError: true)
@@ -172,7 +177,7 @@ public struct AccountCLIProvider: AIProvider {
             process.terminate()
             return stream.result(label: label)
         } catch {
-            return .failed(.other, "Could not start \(label). Check the CLI installation and try again.")
+            return .failed(.other, "Could not start \(label). Check your \(cli.name) installation and try again.")
         }
     }
 
@@ -268,8 +273,8 @@ struct AccountCLIStream {
         if completed && failure == nil && (usedTools || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
             return AIResult(text: text)
         }
-        if failure == .notSignedIn { return .failed(.notSignedIn, "Sign in to \(label) again.") }
+        if failure == .notSignedIn { return .failed(.notSignedIn, "\(label) needs you to sign in again.") }
         if failure == .rateLimited { return .failed(.rateLimited, "The \(label) usage limit was reached.") }
-        return .failed(.other, "\(label) did not finish a reply. Check the CLI version and model in Settings.")
+        return .failed(.other, "\(label) did not finish a reply. Try another model, or update \(cli.name).")
     }
 }

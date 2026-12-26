@@ -148,7 +148,7 @@ struct FlotionApp: App {
                     .keyboardShortcut("e", modifiers: [.command, .shift])
             }
             CommandGroup(after: .toolbar) {
-                Button("Quick Find") { model.showQuickFind.toggle() }
+                Button("Search Pages") { model.showQuickFind.toggle() }
                     .keyboardShortcut("k")
             }
             CommandGroup(replacing: .undoRedo) {
@@ -158,8 +158,7 @@ struct FlotionApp: App {
                     .keyboardShortcut("z", modifiers: [.command, .shift])
             }
             CommandGroup(after: .sidebar) {
-                Button("Toggle Assistant") { model.ai?.isPanelOpen.toggle() }
-                    .keyboardShortcut("j")
+                AssistantMenuItem(ai: model.ai)
             }
             CommandMenu("Format") {
                 Button("Bold") { NSApp.sendAction(#selector(BlockTextView.toggleBold(_:)), to: nil, from: nil) }
@@ -176,6 +175,16 @@ struct FlotionApp: App {
         Settings {
             SettingsView(model: model)
         }
+    }
+}
+
+/// Reads the panel state itself, so only this item updates when the panel opens or closes.
+private struct AssistantMenuItem: View {
+    let ai: AIController?
+
+    var body: some View {
+        Button(ai?.isPanelOpen == true ? "Hide Assistant" : "Show Assistant") { ai?.isPanelOpen.toggle() }
+            .keyboardShortcut("j")
     }
 }
 
@@ -198,8 +207,9 @@ struct RootView: View {
             HStack(spacing: 0) {
                 SidebarView(model: model)
                     .frame(width: Theme.sidebarWidth)
-                Rectangle().fill(Color(nsColor: Theme.divider)).frame(width: 1)
-                Group {
+                Rectangle().fill(Color(nsColor: Theme.rule)).frame(width: 1)
+                VStack(spacing: 0) {
+                    PageBar(model: model)
                     if model.selectedPageID != nil {
                         EditorView(model: model, generation: model.editorGeneration, diagramGeneration: model.diagramGeneration)
                     } else {
@@ -209,37 +219,24 @@ struct RootView: View {
                     }
                 }
                 .background(Color(nsColor: Theme.page))
-                .overlay(alignment: .topTrailing) {
-                    if let ai = model.ai, !ai.isPanelOpen {
-                        Button { ai.isPanelOpen = true } label: {
-                            Label("Assistant", systemImage: "sparkles").font(.system(size: 12, weight: .medium))
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color(nsColor: Theme.secondary))
-                        .padding(10)
-                        .help("Open the assistant (⌘J)")
-                    }
-                }
                 if let ai = model.ai, ai.isPanelOpen {
-                    Rectangle().fill(Color(nsColor: Theme.divider)).frame(width: 1)
+                    Rectangle().fill(Color(nsColor: Theme.rule)).frame(width: 1)
                     AIPanelView(model: model, ai: ai)
-                        .frame(width: 360)
+                        .frame(width: Theme.assistantWidth)
                 }
             }
             .overlay(alignment: .top) {
                 if model.showQuickFind {
                     ZStack(alignment: .top) {
-                        Color.black.opacity(0.18)
+                        Color.black.opacity(0.12)
                             .contentShape(Rectangle())
                             .onTapGesture { model.showQuickFind = false }
                         QuickFindView(model: model).padding(.top, 110)
                     }
                 }
             }
-            // An opaque base, so the translucent divider blends with the page and not the bare window.
             .background(Color(nsColor: Theme.page))
+            .tint(Color(nsColor: Theme.accent))
             .ignoresSafeArea()
         }
     }

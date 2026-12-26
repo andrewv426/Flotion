@@ -2,7 +2,7 @@ import AppKit
 import FlotionCore
 import SwiftUI
 
-/// "Edit with AI" on a selection, and "Ask AI to write" on an empty line.
+/// "Edit with assistant" on a selection, and "Ask the assistant to write" on an empty line.
 extension EditorController {
     /// Called from the text view delegate whenever a block's selection changes.
     func selectionChanged(in tv: BlockTextView) {
@@ -37,7 +37,7 @@ extension EditorController {
     private func showAIButton(near tv: BlockTextView, range: NSRange) {
         guard ai != nil, let rect = rect(of: range, in: tv) else { return }
         if aiButton.superview == nil {
-            aiButton.title = "✦ Edit with AI"
+            aiButton.title = "Edit with assistant"
             aiButton.bezelStyle = .accessoryBarAction
             aiButton.controlSize = .small
             aiButton.font = .systemFont(ofSize: 12, weight: .medium)
@@ -72,7 +72,7 @@ extension EditorController {
             onInsertBelow: { [weak self] markdown in self?.finishInlineEdit(markdown, blockID: blockID, range: range, below: true) },
             onDiagram: { [weak self] in
                 self?.closeInlineEdit()
-                self?.onAskChat?("Turn the selected text into a step-by-step diagram and place it right after that text on this page.")
+                self?.onAskChat?("Turn the selected text into a step-by-step figure and place it right after that text on this page.")
             },
             onClose: { [weak self] in self?.closeInlineEdit() })
         popover.contentViewController = NSHostingController(rootView: view)

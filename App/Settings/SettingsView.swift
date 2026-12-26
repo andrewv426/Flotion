@@ -15,9 +15,9 @@ struct SettingsView: View {
         Form {
             if let ai = model.ai {
                 Section("Assistant models") {
-                    Text("Choose which models appear in the Assistant picker. The selected provider receives recent chat turns and the open page when you send a message.")
+                    Text("Choose which models the assistant offers. With each message, the selected provider receives the recent conversation and the open page.")
                         .font(.callout).foregroundStyle(.secondary)
-                    Text("All providers can read and edit workspace pages from Assistant chat.")
+                    Text("In chat, every provider can read and edit your pages.")
                         .font(.callout).foregroundStyle(.secondary)
                     Picker("Provider", selection: $service) {
                         ForEach(AssistantService.allCases) { item in Text(item.label).tag(item) }
@@ -31,7 +31,7 @@ struct SettingsView: View {
                     .disabled(ai.chat.isRunning)
 
                 Section("Other AI apps") {
-                    Text("Any MCP client can read and edit this workspace. To connect Claude Code, run:")
+                    Text("Any MCP client can read and edit your notes. To connect Claude Code, run:")
                         .font(.callout).foregroundStyle(.secondary)
                     HStack {
                         Text(ai.externalConnectCommand)
@@ -48,6 +48,9 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(Color(nsColor: Theme.page))
+        .tint(Color(nsColor: Theme.accent))
         .frame(width: 560, height: 580)
         .task { await model.ai?.refreshStatus() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -82,7 +85,7 @@ private struct ProviderSettings: View {
                 if ai.loadingModelCatalogs.contains(service) {
                     ProgressView("Loading available models…").controlSize(.small)
                 } else if ai.modelCatalogs[service] == nil {
-                    Text("Couldn’t load the model list. Check again or update \(service.cliName).")
+                    Text("Could not load the model list. Check again, or update \(service.cliName).")
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
@@ -94,7 +97,7 @@ private struct ProviderSettings: View {
                     Toggle(model.name, isOn: Binding(get: { ai.visibleModels.contains { $0.id == model.id } },
                                                      set: { ai.setEnabled($0, for: model) }))
                         .disabled(isLast)
-                        .help(isLast ? "Enable another model before hiding this one." : "Show in the Assistant model picker.")
+                        .help(isLast ? "Show another model before hiding this one." : "Show in the model picker.")
                     Spacer()
                     if ai.customModels.contains(model) {
                         Button("Remove") { ai.removeModel(model) }
@@ -111,7 +114,7 @@ private struct ProviderSettings: View {
                     .disabled(modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if modelError {
-                Text("Enter a new model ID using letters, numbers, or . _ : / -")
+                Text("Could not add that model ID. Use one that is not listed yet, starts with a letter or number, and has only letters, numbers and . _ : / -")
                     .font(.callout).foregroundStyle(.red)
             }
         }
@@ -123,7 +126,7 @@ private struct ProviderSettings: View {
             plan.map { "Signed in (\($0.capitalized) plan)" } ?? "Signed in"
         case .signedOut: "Signed out"
         case .notInstalled: "\(service.cliName) not found"
-        case nil: ai.failedStatusChecks.contains(service) ? "Couldn’t check. Try again." : "Checking…"
+        case nil: ai.failedStatusChecks.contains(service) ? "Could not check" : "Checking…"
         }
     }
 

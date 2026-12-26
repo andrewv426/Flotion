@@ -342,6 +342,60 @@ enum SelfTest {
               "messages on forward, backward and flipped loop edges start at the sender and land at the receiver, got \(String(describing: result))")
     }
 
+    /// The step line: an untitled step is shown by its number, and a station's focus ring stays inside the view.
+    private static func checkFlowStations(web: WKWebView, check: (Bool, String) -> Void) async {
+        // Flow source always titles its steps; a diagram built some other way may not.
+        var diagram = FlowParser.parse("a: A\nb: B\na -> b\nstep \"Ask\": a\nstep \"Wait\": b\nstep \"Done\": c").diagram
+        guard diagram.steps.count == 3 else {
+            check(false, "the stations fixture parses")
+            return
+        }
+        diagram.steps[1].title = ""
+        let scene = FlowScene(diagram: diagram)
+        let originalFrame = web.frame
+        web.setFrameSize(NSSize(width: 720 + 2 * DiagramTemplate.flowBleed, height: scene.displayHeight(forWidth: 720)))
+        defer { web.frame = originalFrame }
+        web.loadHTMLString(DiagramTemplate.flowDocument(scene), baseURL: nil)
+        for _ in 0..<100 {
+            if (try? await web.evaluateJavaScript("document.querySelector('.dot .title')?.textContent === 'Ask'") as? Bool) == true { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let result = try? await web.evaluateJavaScript("""
+            (() => {
+              const titles = [...document.querySelectorAll('.dot .title')].map(s => s.textContent);
+              const ring = parseFloat(getComputedStyle(document.querySelector('.dot span')).outlineOffset) + 2;
+              const span = [...document.querySelectorAll('.dot span')].find(s => s.getClientRects().length);
+              // Space on a focused station presses it; anywhere else it plays or pauses.
+              const space = target => !target.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+              const playing = () => document.getElementById('play').getAttribute('aria-label') === 'Pause';
+              const onStation = [space(document.querySelector('.dot')), playing()];
+              const onBody = [space(document.body), playing()];
+              space(document.body);
+              return { titles: titles.join('|'), inside: span.getBoundingClientRect().left - ring >= 0,
+                       space: [...onStation, ...onBody, playing()].join(' ') };
+            })()
+            """) as? [String: Any]
+        check(result?["titles"] as? String == "Ask|2|Done", "a step without a title shows its number, got \(String(describing: result?["titles"]))")
+        check(result?["inside"] as? Bool == true, "the first station's focus ring stays inside the figure")
+        check(result?["space"] as? String == "false false true true false",
+              "Space on a station is left to the button, and elsewhere toggles play, got \(String(describing: result?["space"]))")
+    }
+
+    /// A figure without steps has no step text, so VoiceOver reads the nodes on show.
+    private static func checkFlowStillLabel(web: WKWebView, check: (Bool, String) -> Void) async {
+        guard let scene = try? FlowScene(source: "a: Client\nb: API\nc: Redis\na -> b -> c") else {
+            check(false, "the still-figure fixture parses")
+            return
+        }
+        web.loadHTMLString(DiagramTemplate.flowDocument(scene), baseURL: nil)
+        for _ in 0..<100 {
+            if (try? await web.evaluateJavaScript("!!window.flotion && document.getElementById('scene').textContent.includes('Redis')") as? Bool) == true { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let label = try? await web.evaluateJavaScript("document.getElementById('stage').getAttribute('aria-label')") as? String
+        check(label == "Figure: Client, API, Redis", "a figure without steps is labelled by its nodes, got \(String(describing: label))")
+    }
+
     static func run(model: AppModel, output: URL) async {
         try? FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         var failures: [String] = []
@@ -388,20 +442,20 @@ enum SelfTest {
                                                charactersIgnoringModifiers: character, isARepeat: false, keyCode: code) else { return }
             table.keyDown(with: event)
         }
-        func snapshot(_ name: String, view explicitView: NSView? = nil) {
+        func snapshot(_ name: String, view explicitView: NSView? = nil, in folder: URL? = nil) {
             guard let view = explicitView ?? window()?.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
                 failures.append("no window to snapshot for \(name)")
                 return
             }
             view.cacheDisplay(in: view.bounds, to: rep)
-            try? rep.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent("\(name).png"))
+            try? rep.representation(using: .png, properties: [:])?.write(to: (folder ?? output).appendingPathComponent("\(name).png"))
         }
         let newline = #selector(NSResponder.insertNewline(_:))
 
         await waitFor { model.editor != nil && window() != nil }
         await pause(300)
         snapshot("01-launch")
-        check(model.title == "Getting Started", "first launch opens the welcome page")
+        check(model.title == "Getting started", "first launch opens the welcome page")
         check((model.editor?.blocks.count ?? 0) == 10, "welcome page has its 10 blocks")
         let welcomeID = model.selectedPageID
 
@@ -702,6 +756,8 @@ enum SelfTest {
                 await checkFlowSequence(web: web, output: output, check: check)
                 await checkFlowEdgeTypes(web: web, check: check)
                 await checkFlowTypedJourneys(web: web, check: check)
+                await checkFlowStations(web: web, check: check)
+                await checkFlowStillLabel(web: web, check: check)
                 if let scene = try? FlowScene(source: source) {
                     web.loadHTMLString(DiagramTemplate.flowDocument(scene), baseURL: nil)
                     await pause(300)
@@ -746,7 +802,7 @@ enum SelfTest {
                     await waitFor { (try? workspace.block(id: block.id)) != nil }
                     check(editor.blocks.last?.id == block.id && (try? workspace.block(id: block.id))?.id == block.id,
                           "undo restores the same diagram to the page and database")
-                    if let item = controller.diagramMenu(for: block.id)?.item(at: 0), let action = item.action {
+                    if let item = controller.diagramMenu(for: block.id)?.items.first(where: { $0.title == "Delete figure" }), let action = item.action {
                         NSApp.sendAction(action, to: item.target, from: item)
                     }
                     check(editor.index(of: block.id) == nil, "the diagram actions menu deletes the diagram")
@@ -764,10 +820,22 @@ enum SelfTest {
             ai.selectModel(AssistantModel.claudeDefault.id)
             await ai.refreshStatus()
             check(ai.status == .ready(plan: "test"), "the assistant reports ready")
+            // The View menu's ⌘J item names what it will do. SwiftUI sets menu titles as a menu
+            // opens, so open each one first.
+            func assistantMenuTitle() -> String? {
+                let menus = NSApp.mainMenu?.items.compactMap(\.submenu) ?? []
+                for menu in menus { menu.delegate?.menuNeedsUpdate?(menu) }
+                return menus.flatMap(\.items).first { $0.keyEquivalent == "j" && $0.keyEquivalentModifierMask == .command }?.title
+            }
+            ai.isPanelOpen = false
+            await waitFor(2) { assistantMenuTitle() == "Show Assistant" }
+            check(assistantMenuTitle() == "Show Assistant", "with the panel closed the menu offers Show Assistant, got \(assistantMenuTitle() ?? "nil")")
             ai.isPanelOpen = true
+            await waitFor(2) { assistantMenuTitle() == "Hide Assistant" }
+            check(assistantMenuTitle() == "Hide Assistant", "with the panel open the menu offers Hide Assistant, got \(assistantMenuTitle() ?? "nil")")
             await pause(400)
             let before = model.editor?.blocks.count ?? 0
-            await model.sendChat("Summarise this page")
+            await model.sendChat("Summarize this page")
             await waitFor { !ai.chat.isRunning && ai.chat.messages.count == 2 }
             await waitFor { (model.editor?.blocks.count ?? 0) == before + 1 }
             let reply = ai.chat.messages.last
@@ -784,7 +852,7 @@ enum SelfTest {
                 check(model.editor?.blocks.count == before, "Undo on the reply removes its change from the page")
             }
 
-            // Edit with AI on a selection.
+            // Edit with assistant on a selection.
             func findTextView(_ view: NSView?, containing text: String) -> BlockTextView? {
                 guard let view else { return nil }
                 if let tv = view as? BlockTextView, tv.string == text { return tv }
@@ -797,10 +865,11 @@ enum SelfTest {
                 tv.setSelectedRange(NSRange(location: 0, length: 4))
                 await waitFor(2) { model.selection != nil }
                 check(model.selection?.text == "Last", "selecting text is tracked for the assistant (first responder is the block: \(window()?.firstResponder === tv), responder: \(String(describing: window()?.firstResponder).prefix(60)), delegate set: \(tv.delegate != nil), controller selection: \(String(describing: controller.currentSelection?.text)))")
-                check(controller.aiButton.isHidden == false && controller.aiButton.superview != nil, "the Edit with AI button appears at the selection")
+                check(controller.aiButton.isHidden == false && controller.aiButton.superview != nil, "the Edit with assistant button appears at the selection")
                 controller.editSelectionWithAI()
                 await pause(300)
                 check(controller.inlinePopover?.isShown == true, "the inline prompt opens")
+                if let view = controller.inlinePopover?.contentViewController?.view { snapshot("10b-inline-edit", view: view) }
                 controller.inlineModel?.run("Make shorter")
                 await waitFor { controller.inlineModel?.phase != .running }
                 check(controller.inlineModel?.phase == .done && controller.inlineModel?.preview == "A shorter **sentence**.",
@@ -823,7 +892,7 @@ enum SelfTest {
             // SwiftUI keeps its accessibility identifier off the AppKit view, so find the field by its hint.
             func findField(_ view: NSView?, placeholder: String) -> NSTextField? {
                 guard let view else { return nil }
-                if let field = view as? NSTextField, field.isEditable, field.placeholderString == placeholder { return field }
+                if let field = view as? NSTextField, field.isEditable, field.placeholderText == placeholder { return field }
                 for sub in view.subviews { if let found = findField(sub, placeholder: placeholder) { return found } }
                 return nil
             }
@@ -838,7 +907,9 @@ enum SelfTest {
             // that does not have focus (the user is working in another app) cannot check this.
             if !NSApp.isActive {
                 log.append("skip Shift-Return in the chat composer: needs keyboard focus; run FLOTION_FOREGROUND=1 Scripts/selftest.sh")
-            } else if let field = findField(window()?.contentView, placeholder: "Ask, or say what to change…"), window()?.makeFirstResponder(field) == true,
+            } else if let field = findField(window()?.contentView, placeholder: AIPanelView.placeholder(
+                pageTitle: model.title, hasSelection: model.selection != nil, workspaceTools: ai.provider.supportsWorkspaceTools)),
+                      window()?.makeFirstResponder(field) == true,
                let editor = window()?.firstResponder as? NSTextView {
                 let sent = ai.chat.messages.count
                 editor.insertText("line one", replacementRange: editor.selectedRange())
@@ -862,9 +933,39 @@ enum SelfTest {
         await pause(400)
         key(newline)
         if let tv = responder(), !tv.isTitle, let controller = tv.controller {
+            // AppKit drops a freed text view's delegate notices only when the event loop's autorelease pool
+            // drains, by address, and a new row's text view at that address then never told the editor about
+            // edits. Rebuild that order: free one, make one at its address, let the pool drain, edit the new one.
+            let counter = EditCounter()
+            weak var freed: BlockTextView?
+            var freedAt: UnsafeMutableRawPointer?
+            autoreleasepool {
+                let spare = BlockTextView.make()
+                spare.delegate = counter
+                freed = spare
+                freedAt = Unmanaged.passUnretained(spare).toOpaque()
+            }
+            await waitFor { freed == nil }
+            var fresh: [BlockTextView] = []
+            while fresh.count < 100, fresh.last.map({ Unmanaged.passUnretained($0).toOpaque() }) != freedAt {
+                fresh.append(BlockTextView.make())
+            }
+            if let reused = fresh.last, Unmanaged.passUnretained(reused).toOpaque() == freedAt {
+                reused.delegate = counter
+                let drained = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
+                                                 windowNumber: 0, context: nil, subtype: 0x7e, data1: 0, data2: 0)!
+                NSApp.postEvent(drained, atStart: false)
+                await waitFor { NSApp.currentEvent?.type == .applicationDefined && NSApp.currentEvent?.subtype.rawValue == 0x7e }
+                reused.insertText("x", replacementRange: reused.selectedRange())
+                check(counter.edits == 1, "a text view made where a freed one was still tells its delegate about edits")
+            } else {
+                log.append("skip a text view made where a freed one was: no new text view took its memory")
+            }
             type("/")
+            check(model.editor?.blocks.first?.plainText == "/", "an edit reaches the page after another text view is freed")
             check(controller.slashMenu != nil, "typing / on an empty line opens the slash menu")
-            check(controller.slashMenu?.session.matches.count == SlashMenu.blockCommands.count + 1, "the menu lists Ask AI and every block type")
+            check(controller.slashMenu?.session.matches.count == SlashMenu.blockCommands.count + 2,
+                  "the menu lists Ask the assistant to write, Figure and every block type")
             check(responder() === tv, "the caret stays in the line while the menu is open")
             await pause(300)
             if let view = controller.slashMenu?.window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
@@ -908,10 +1009,264 @@ enum SelfTest {
             model.showQuickFind = false
         }
 
+        // The Textbook look, on nested pages with every kind of block: the breadcrumb, the edited line,
+        // figure numbers, the assistant's prefill, to-dos, appearance changes and page icons.
+        func visibleCells<Cell: NSView>(_ type: Cell.Type, in table: NSTableView) -> [Cell] {
+            let rows = table.rows(in: table.visibleRect)
+            return (rows.lowerBound..<rows.upperBound).compactMap { table.view(atColumn: 0, row: $0, makeIfNecessary: false) as? Cell }
+        }
+        if let workspace = model.workspace, let ai = model.ai, let controller = findController(),
+           let parent = try? workspace.createPage(title: "Distributed systems") {
+            let flow = """
+                flow right
+                client: Client
+                api: API
+                redis: Redis
+                client -> api -> redis
+                """
+            let everyBlock = """
+                Reads go to Redis first. A write goes to Postgres, then deletes the key with `DEL post:7` so nobody reads a stale copy. The [design notes](https://example.com/notes) have more.
+
+                ## Read path
+
+                ### What went wrong
+
+                - Two writers raced, and the older value won
+                - The key had no time to live
+
+                1. Read the key
+                2. Fall back to the database
+
+                - [x] Pick a time to live for post keys
+                - [ ] Measure the hit rate for a week
+
+                > A cache is a promise that something was true recently.
+
+                ```
+                GET post:7
+                ```
+
+                ---
+
+                # Further reading
+                """
+            let page = try? workspace.createPage(title: "Caching", parentID: parent.id, blocks: MarkdownCodec.parse(everyBlock))
+            let consensus = try? workspace.createPage(title: "Consensus", parentID: parent.id, icon: "📐")
+            let queues = try? workspace.createPage(title: "Queues", parentID: parent.id)
+            if let page, let consensus, let queues,
+               let blocks = try? workspace.blocks(pageID: page.id),
+               let readPath = blocks.first(where: { $0.plainText == "Read path" }),
+               let divider = blocks.first(where: { $0.type == .divider }) {
+                _ = try? workspace.createDiagram(pageID: page.id, title: "Reading through a cache", format: .flow, source: flow, at: .after(readPath.id))
+                _ = try? workspace.insertBlocks(pageID: page.id, MarkdownCodec.parse("""
+                    [Consensus](\(MarkdownCodec.pageLinkPrefix)\(consensus.id))
+
+                    [Queues](\(MarkdownCodec.pageLinkPrefix)\(queues.id))
+                    """), at: .after(divider.id))
+                await model.reloadPages()
+                await model.reveal(page.id)
+                await pause(400)
+                let table = controller.table
+
+                // The breadcrumb names the page's place in the tree, and each page above opens it.
+                check(PageBar.ancestors(of: page.id, in: model.pages).map(\.title) == ["Distributed systems"],
+                      "the breadcrumb lists the pages above the open one")
+                check(PageBar.ancestors(of: parent.id, in: model.pages).isEmpty, "a top-level page has no breadcrumb to show")
+                // The breadcrumb's links open the pages above, as its buttons do.
+                if let above = PageBar.ancestors(of: page.id, in: model.pages).first {
+                    await model.reveal(above.id)
+                    check(model.selectedPageID == parent.id, "a page in the breadcrumb opens that page")
+                    await model.open(page.id)
+                    await pause(300)
+                }
+
+                // Page icons show only where the user set one: in the sidebar and in sub-page links.
+                let links = visibleCells(StaticBlockCell.self, in: table).filter { !$0.label.isHidden }.map(\.label.attributedTitle.string)
+                check(links == ["📐  Consensus", "Queues"], "a sub-page link shows the page's icon only when it has one, got \(links)")
+                check(model.pages.first { $0.id == welcomeID }?.icon == nil, "the welcome page has no icon of its own")
+                let icons = [consensus, queues].map { page in model.pages.first { $0.id == page.id }.flatMap(SidebarView.icon(for:)) }
+                check(icons == ["📐", nil], "the sidebar shows an icon only for a page that has one, got \(icons)")
+
+                ai.isPanelOpen = false
+                await pause(400)
+                window()?.displayIfNeeded()
+                snapshot("13-textbook-page")
+                // A hairline under the page bar shows only while the page is scrolled away from its top.
+                let scroll = controller.scrollView, clip = scroll.contentView
+                let ruleAtTop = scroll.topRule.isHidden
+                clip.scroll(to: NSPoint(x: 0, y: 240))
+                scroll.reflectScrolledClipView(clip)
+                window()?.displayIfNeeded()
+                let ruleScrolled = !scroll.topRule.isHidden
+                snapshot("13b-textbook-scrolled")
+                clip.scroll(to: .zero)
+                scroll.reflectScrolledClipView(clip)
+                check(ruleAtTop && ruleScrolled && scroll.topRule.isHidden, "the rule under the page bar shows only while the page is scrolled")
+                ai.isPanelOpen = true
+                if let w = window() {
+                    let frame = w.frame
+                    w.setFrame(NSRect(origin: frame.origin, size: NSSize(width: 820, height: frame.height)), display: true)
+                    await pause(500)
+                    snapshot("14-narrow-with-assistant")
+                    // Too narrow for the figure's menu button left of the figure: it must stay on the page.
+                    if let row = model.editor?.blocks.firstIndex(where: { $0.type == .diagram }).map({ $0 + 1 }) {
+                        table.scrollRowToVisible(row)
+                        if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? DiagramBlockCell,
+                           controller.selectDiagram(cell.blockID) {
+                            cell.layoutSubtreeIfNeeded()
+                            await pause(200)
+                            window()?.displayIfNeeded()
+                            snapshot("14b-narrow-figure-menu")
+                            let button = cell.actionsButton.frame, title = cell.titleLabel.frame
+                            check(cell.bounds.contains(button) && !button.intersects(title) && !cell.actionsButton.isHidden,
+                                  "on a narrow page the figure's menu button stays in its row, clear of the title, got \(button) in \(cell.bounds.size), title \(title)")
+                            controller.clearDiagramSelection()
+                        } else {
+                            check(false, "the figure can be selected on a narrow page")
+                        }
+                    }
+                    w.setFrame(frame, display: true)
+                    await pause(300)
+                }
+                model.showQuickFind = true
+                await pause(300)
+                snapshot("09b-quick-find-nested")
+                model.showQuickFind = false
+
+                // A to-do's box is still a real checkbox: clicking it toggles the block.
+                if let todo = visibleCells(TextBlockCell.self, in: table).first(where: { $0.blockTextView.string == "Measure the hit rate for a week" }) {
+                    let id = todo.blockTextView.blockID
+                    todo.checkbox.performClick(nil)
+                    check(model.editor?.blocks.first { $0.id == id }?.props.checked == true && todo.checkbox.state == .on,
+                          "clicking an empty box checks the to-do")
+                    todo.checkbox.performClick(nil)
+                    check(model.editor?.blocks.first { $0.id == id }?.props.checked != true && todo.checkbox.state == .off,
+                          "clicking it again clears it")
+                } else {
+                    check(false, "the open to-do is on screen")
+                }
+
+                // Layer colours are fixed CGColors; they must follow a switch between light and dark.
+                if let w = window(), let code = visibleCells(TextBlockCell.self, in: table).first(where: { $0.blockTextView.string == "GET post:7" }),
+                   let line = visibleCells(StaticBlockCell.self, in: table).first(where: { !$0.line.isHidden }) {
+                    func resolved(_ color: NSColor, _ name: NSAppearance.Name) -> CGColor? {
+                        var out: CGColor?
+                        NSAppearance(named: name)?.performAsCurrentDrawingAppearance { out = color.cgColor }
+                        return out
+                    }
+                    var followed = true
+                    let appAppearance = NSApp.appearance
+                    for name in [NSAppearance.Name.darkAqua, .aqua, .darkAqua] {
+                        NSApp.appearance = NSAppearance(named: name)
+                        w.displayIfNeeded()
+                        // The change reaches the views on a later pass, which a busy machine delays.
+                        func follows() -> Bool {
+                            code.backdrop.layer?.backgroundColor == resolved(Theme.wash, name)
+                                && line.line.layer?.backgroundColor == resolved(Theme.rule, name)
+                        }
+                        await waitFor(3, follows)
+                        followed = followed && follows()
+                    }
+                    NSApp.appearance = appAppearance
+                    await pause(200)
+                    check(followed, "code backdrops and dividers change colour with the appearance")
+                } else {
+                    check(false, "a code block and a divider are on screen for the appearance check")
+                }
+
+                // The assistant's prefill, from a slash command, keeps what the user had typed.
+                ai.draft = "Keep this draft"
+                let sentBefore = ai.chat.messages.count
+                controller.focusEnd()
+                await pause()
+                type("/")
+                type("fig")
+                check(controller.slashMenu?.session.selectedCommand?.action == .figure, "/fig finds the Figure command")
+                key(newline)
+                await pause()
+                check(ai.isPanelOpen && ai.draft == "Keep this draft\nAdd a figure to this page that shows ",
+                      "/figure opens the assistant with a request to finish, after the draft, got \(ai.draft.debugDescription)")
+                check(model.editor?.blocks.last?.plainText == "" && ai.chat.messages.count == sentBefore,
+                      "choosing Figure removes /fig from the line and sends nothing")
+                if needsFocus("the prefilled composer has the keyboard, caret after the text") {
+                    let editor = window()?.firstResponder as? NSTextView
+                    check(editor?.isFieldEditor == true && editor?.selectedRange() == NSRange(location: (ai.draft as NSString).length, length: 0),
+                          "the prefilled composer has the keyboard, caret after the text")
+                }
+                ai.draft = ""
+            } else {
+                check(false, "the nested pages with every block type are created")
+            }
+
+            // Figures are numbered from the top; changing only the number never reloads a drawing.
+            if let figures = try? workspace.createPage(title: "Figures", blocks: MarkdownCodec.parse("Two small figures.")),
+               let (_, first) = try? workspace.createDiagram(pageID: figures.id, title: "First", format: .flow, source: flow),
+               let (_, second) = try? workspace.createDiagram(pageID: figures.id, title: "Second", format: .flow, source: flow) {
+                await model.reloadPages()
+                await model.open(figures.id)
+                await pause(800)
+                let table = controller.table
+                func figure(_ id: String) -> DiagramBlockCell? { visibleCells(DiagramBlockCell.self, in: table).first { $0.blockID == id } }
+                func numbers() -> [String] {
+                    (model.editor?.blocks ?? []).filter { $0.type == .diagram }.map { figure($0.id)?.numberLabel.stringValue ?? "none" }
+                }
+                let title = table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? TitleCell
+                check(title?.editedLabel.stringValue.hasPrefix("Edited today at ") == true,
+                      "under the title: when the page was edited, got \(title?.editedLabel.stringValue ?? "nil")")
+                check(numbers() == ["Fig. 1", "Fig. 2"], "figures are numbered from the top, got \(numbers())")
+                if let editor = model.editor, let cell = figure(second.id) {
+                    let loads = cell.loads
+                    editor.delete(first.id)
+                    await pause()
+                    check(numbers() == ["Fig. 1"] && figure(second.id) === cell && cell.loads == loads,
+                          "deleting a figure renumbers the next without reloading it, got \(numbers())")
+                    check(title?.editedLabel.stringValue == "Edited just now", "after an edit the line says just now")
+                    editor.undo()
+                    await pause(600)
+                    check(numbers() == ["Fig. 1", "Fig. 2"] && figure(second.id)?.loads == loads,
+                          "undo numbers both again, got \(numbers())")
+                    let firstLoads = figure(first.id)?.loads
+                    if let from = editor.index(of: second.id), let to = editor.index(of: first.id) { editor.move(from: from, to: to) }
+                    await pause()
+                    check(editor.blocks.filter { $0.type == .diagram }.map(\.id) == [second.id, first.id] && numbers() == ["Fig. 1", "Fig. 2"]
+                          && figure(second.id)?.numberLabel.stringValue == "Fig. 1" && figure(second.id)?.loads == loads
+                          && figure(first.id)?.loads == firstLoads,
+                          "moving a figure up renumbers both without reloading either")
+                    if let item = controller.diagramMenu(for: first.id)?.items.first(where: { $0.title == "Change with assistant" }), let action = item.action {
+                        ai.draft = "Keep this draft"
+                        NSApp.sendAction(action, to: item.target, from: item)
+                        check(ai.isPanelOpen && ai.draft == "Keep this draft\nChange Fig. 2 so that ",
+                              "Change with assistant prefills the composer with the figure's number, got \(ai.draft.debugDescription)")
+                        ai.draft = ""
+                    } else {
+                        check(false, "a figure's menu offers Change with assistant")
+                    }
+                    controller.clearDiagramSelection()
+                    _ = try? workspace.createDiagram(pageID: figures.id, title: "Third", format: .flow, source: flow, at: .start,
+                                                    context: ChangeContext(actor: "selftest"))
+                    await waitFor { (model.editor?.blocks.filter { $0.type == .diagram }.count ?? 0) == 3 }
+                    await pause(300)
+                    check(numbers() == ["Fig. 1", "Fig. 2", "Fig. 3"] && figure(second.id)?.numberLabel.stringValue == "Fig. 2"
+                          && figure(second.id)?.loads == loads && figure(first.id)?.loads == firstLoads,
+                          "a figure inserted above renumbers the rest without reloading them, got \(numbers())")
+                } else {
+                    check(false, "the figures are on screen")
+                }
+            } else {
+                check(false, "a page with two figures is created")
+            }
+            let now = Date()
+            let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: now) ?? now
+            let older = Calendar.current.date(byAdding: .day, value: -30, to: now) ?? now
+            check(EditorController.editedText(yesterday, justNow: false, now: now).hasPrefix("Edited yesterday at ")
+                  && EditorController.editedText(older, justNow: false, now: now) == "Edited " + older.formatted(.dateTime.day().month(.abbreviated).year()),
+                  "older edits read yesterday at a time, then a date")
+        }
+
         if let welcomeID {
             await model.open(welcomeID)
             await pause(300)
-            check(model.title == "Getting Started", "switching pages loads the other page")
+            check(model.title == "Getting started", "switching pages loads the other page")
             snapshot("04-welcome")
 
             // Page switches reuse the rows' cells instead of building new ones each time.
@@ -925,7 +1280,7 @@ enum SelfTest {
                     await pause(300)
                 }
                 check(controller.cellsCreated == built, "switching between pages already shown builds no new cells, built \(controller.cellsCreated - built)")
-                check(model.title == "Getting Started" && model.editor?.blocks.count == 10, "the welcome page shows again after reused cells")
+                check(model.title == "Getting started" && model.editor?.blocks.count == 10, "the welcome page shows again after reused cells")
                 snapshot("04b-welcome-reused")
             }
         }
@@ -1086,6 +1441,9 @@ enum SelfTest {
                 if alternative.service == .openAI {
                     await pause(150)
                     snapshot("08b-assistant-model-switch")
+                    if let dir = ProcessInfo.processInfo.environment["FLOTION_DOCSHOTS"] {
+                        snapshot("assistant-panel", in: URL(fileURLWithPath: dir))
+                    }
                 }
                 if let followUp {
                     await ai.chat.undo(followUp.id)
@@ -1098,6 +1456,86 @@ enum SelfTest {
             }
         } else {
             check(false, "the smoke page is available for ChatGPT and Antigravity")
+        }
+
+        // FLOTION_DOCSHOTS=<dir>: the README's figures, from its own Flow sources, set on a page as the app shows them.
+        if let dir = ProcessInfo.processInfo.environment["FLOTION_DOCSHOTS"], let workspace = model.workspace,
+           let ai = model.ai, let controller = findController() {
+            let pipeline = """
+                flow right
+                push: Push commit {shape: pill}
+                build: Build
+                test: Tests pass? {shape: diamond}
+                deploy: Deploy
+                fix: Fix failure
+
+                push -> build -> test
+                test -> deploy: yes
+                test -> fix: no
+                fix -> build {style: dashed}
+                """
+            let cache = """
+                flow right
+                browser: Browser {shape: pill}
+                api: Feed API
+                group storage "Storage" {
+                  redis: Redis {shape: database}
+                  db: Postgres {shape: database}
+                }
+
+                browser -> api
+                api -> redis
+                api -> db
+
+                step "Request": The browser asks for its feed.
+                  send browser -> api: GET /feed
+
+                step "Cache miss": The API checks Redis and finds no cached feed.
+                  focus api, redis
+                  send api -> redis: lookup
+                  tag redis: miss
+                  mark redis: warn
+
+                step "Read from storage": The API fetches the feed from Postgres.
+                  focus api, db
+                  send api -> db: read feed
+
+                step "Respond": The API returns the feed to the browser.
+                  send api -> browser: 200 OK
+                  tag browser: feed loaded
+                  mark browser: good
+                """
+            ai.isPanelOpen = false
+            let shots: [(file: String, title: String, source: String, step: Int)] = [
+                ("flow-release-pipeline", "Release pipeline", pipeline, 0),
+                ("flow-cache-miss", "Feed request with a cache miss", cache, 1),
+                ("flow-cache-response", "Feed request with a cache miss", cache, 3),
+            ]
+            for shot in shots {
+                guard let page = try? workspace.createPage(title: shot.title),
+                      (try? workspace.createDiagram(pageID: page.id, title: shot.title, format: .flow, source: shot.source)) != nil else { continue }
+                await model.reloadPages()
+                await model.open(page.id)
+                await pause(500)
+                guard let cell = visibleCells(DiagramBlockCell.self, in: controller.table).first, let web = cell.webView,
+                      let root = window()?.contentView else { continue }
+                for _ in 0..<100 {
+                    if (try? await web.evaluateJavaScript("!!window.flotion") as? Bool) == true { break }
+                    await pause(50)
+                }
+                _ = try? await web.evaluateJavaScript("window.flotion.go(\(shot.step))")
+                await pause(2500) // the step's messages land and its transitions finish
+                window()?.displayIfNeeded()
+                // The figure with a margin of page around it: from the caption to the end of the step controls.
+                let column = Theme.contentColumn(in: cell.bounds.width)
+                let area = root.convert(NSRect(x: column.x - 24, y: 0, width: column.width + 48, height: cell.bounds.height + 8), from: cell)
+                if let rep = root.bitmapImageRepForCachingDisplay(in: area) {
+                    root.cacheDisplay(in: area, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(shot.file + ".png"))
+                }
+            }
+            ai.isPanelOpen = true
+            await pause(300)
         }
 
         // Render the Settings window after the tests that use the editor's first responder.
@@ -1224,7 +1662,7 @@ enum SelfTest {
                   "a successful retry records the status")
             await retryController.refreshStatus(force: true)
             check(retryController.failedStatusChecks == [.claude],
-                  "Couldn't check returns when a forced retry fails again")
+                  "Could not check returns when a forced retry fails again")
 
             let stubFolder = FileManager.default.temporaryDirectory.appendingPathComponent("flotion-codex-\(UUID().uuidString)")
             try? FileManager.default.createDirectory(at: stubFolder, withIntermediateDirectories: true)
@@ -1619,5 +2057,12 @@ private final class ControllableProbeProvider: AIProvider, @unchecked Sendable {
     func run(_ request: AIRequest) -> AsyncStream<AIEvent> {
         AsyncStream { $0.finish() }
     }
+}
+
+/// Counts the edits a text view reports to its delegate.
+@MainActor
+private final class EditCounter: NSObject, NSTextViewDelegate {
+    var edits = 0
+    func textDidChange(_ notification: Notification) { edits += 1 }
 }
 #endif

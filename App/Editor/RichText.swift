@@ -25,16 +25,13 @@ enum RichText {
         if marks.contains(.italic) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
         var attrs: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: dimmed ? Theme.secondary : Theme.text,
+            .foregroundColor: dimmed ? Theme.secondary : Theme.ink,
             .paragraphStyle: paragraphStyle(style),
             // Centre glyphs in the taller line box instead of sitting on its floor.
             .baselineOffset: (style.lineHeight - (font.ascender - font.descender + font.leading)) / 2,
             marksKey: marks.rawValue,
         ]
-        if marks.contains(.code) {
-            attrs[.foregroundColor] = Theme.codeText
-            attrs[.backgroundColor] = Theme.codeBackground
-        }
+        if marks.contains(.code) { attrs[.backgroundColor] = Theme.wash }
         if marks.contains(.strike) || dimmed { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         if let link {
             attrs[linkKey] = link

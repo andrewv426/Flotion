@@ -12,30 +12,48 @@ extension NSColor {
     }
 }
 
-/// Notion-style design tokens: colours, type scale and spacing.
+extension NSView {
+    /// Layer colours are plain CGColors and do not follow the appearance by themselves. Runs `apply`
+    /// with this view's appearance current; call it again from `viewDidChangeEffectiveAppearance`.
+    func withEffectiveAppearance(_ apply: () -> Void) {
+        effectiveAppearance.performAsCurrentDrawingAppearance(apply)
+    }
+}
+
+/// The "Textbook" design: colours, type scale and spacing.
+/// The accent marks only where you are and what is moving or selected, checked boxes, links and send.
 @MainActor
 enum Theme {
-    static let text = NSColor.dynamic(light: NSColor(hex: 0x37352F), dark: NSColor(white: 1, alpha: 0.81))
-    static let page = NSColor.dynamic(light: .white, dark: NSColor(hex: 0x191919))
-    static let sidebar = NSColor.dynamic(light: NSColor(hex: 0xF7F7F5), dark: NSColor(hex: 0x202020))
-    static let secondary = NSColor.dynamic(light: NSColor(hex: 0x787774), dark: NSColor(white: 1, alpha: 0.44))
-    static let placeholder = NSColor.dynamic(light: NSColor(hex: 0x37352F, alpha: 0.3), dark: NSColor(white: 1, alpha: 0.28))
-    static let hover = NSColor.dynamic(light: NSColor(hex: 0x37352F, alpha: 0.08), dark: NSColor(white: 1, alpha: 0.055))
-    static let divider = NSColor.dynamic(light: NSColor(hex: 0x37352F, alpha: 0.09), dark: NSColor(white: 1, alpha: 0.094))
-    /// Floating menus: a surface a step lighter than the page in dark mode, and the shadow under it.
-    static let menuBackground = NSColor.dynamic(light: .white, dark: NSColor(hex: 0x252525))
-    static let menuShadow = NSColor.dynamic(light: NSColor(white: 0, alpha: 0.14), dark: NSColor(white: 0, alpha: 0.5))
-    static let accent = NSColor(hex: 0x2383E2)
-    static let codeText = NSColor(hex: 0xEB5757)
-    static let codeBackground = NSColor(hex: 0x878378, alpha: 0.15)
+    // MARK: Colour
 
-    static let contentWidth: CGFloat = 708
-    static let sidebarWidth: CGFloat = 240
-    static let minimumSideMargin: CGFloat = 64
-    static let indentStep: CGFloat = 24
-    static let markerWidth: CGFloat = 24
-    /// The least empty space below a page's last block (it grows to half the window).
-    static let minimumEndSpace: CGFloat = 160
+    static let page = NSColor.dynamic(light: NSColor(hex: 0xFCFBF8), dark: NSColor(hex: 0x181715))
+    static let sidebar = NSColor.dynamic(light: NSColor(hex: 0xF7F5F0), dark: NSColor(hex: 0x1D1C19))
+    /// Menus, quick find, the composer.
+    static let raised = NSColor.dynamic(light: .white, dark: NSColor(hex: 0x23211E))
+    static let ink = NSColor.dynamic(light: NSColor(hex: 0x1C1B18), dark: NSColor(hex: 0xE9E6DF))
+    /// Labels, idle rows, meta lines.
+    static let secondary = NSColor.dynamic(light: NSColor(hex: 0x69655C), dark: NSColor(hex: 0xA09B90))
+    /// Placeholders, unchecked boxes, resting outlines. Never for real text.
+    static let quiet = NSColor.dynamic(light: NSColor(hex: 0x8C877B), dark: NSColor(hex: 0x777268))
+    /// Hairlines.
+    static let rule = NSColor.dynamic(light: NSColor(hex: 0xE3DFD6), dark: NSColor(hex: 0x312F2A))
+    /// Hover and the code background.
+    static let wash = NSColor.dynamic(light: NSColor(hex: 0x1C1B18, alpha: 0.05), dark: NSColor(hex: 0xE9E6DF, alpha: 0.07))
+    static let accent = NSColor.dynamic(light: NSColor(hex: 0x2F45C5), dark: NSColor(hex: 0x9DAAFF))
+    /// The selected row in a menu, the selected figure.
+    static let accentWash = NSColor.dynamic(light: NSColor(hex: 0x2F45C5, alpha: 0.09), dark: NSColor(hex: 0x9DAAFF, alpha: 0.13))
+    /// A glyph on the accent.
+    static let onAccent = NSColor.dynamic(light: .white, dark: NSColor(hex: 0x15141F))
+    /// Under floating menus, the only things with a shadow.
+    static let shadow = NSColor.dynamic(light: NSColor(white: 0, alpha: 0.12), dark: NSColor(white: 0, alpha: 0.5))
+
+    // MARK: Type
+
+    /// New York, the system serif, for the title, headings 1 and 2, quotes and figure numbers.
+    static func serif(_ size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        let font = NSFont.systemFont(ofSize: size, weight: weight)
+        return font.fontDescriptor.withDesign(.serif).flatMap { NSFont(descriptor: $0, size: size) } ?? font
+    }
 
     struct BlockStyle {
         var font: NSFont
@@ -44,29 +62,63 @@ enum Theme {
         var bottom: CGFloat
     }
 
-    static let titleStyle = BlockStyle(font: .systemFont(ofSize: 40, weight: .bold), lineHeight: 48, top: 72, bottom: 12)
+    // Fonts are looked up for every row measured, so each style is made once.
+    static let titleStyle = BlockStyle(font: serif(34, weight: .medium), lineHeight: 42, top: 28, bottom: 0)
+    private static let heading1 = BlockStyle(font: serif(26, weight: .semibold), lineHeight: 34, top: 28, bottom: 4)
+    private static let heading2 = BlockStyle(font: serif(21, weight: .semibold), lineHeight: 28, top: 22, bottom: 3)
+    private static let heading3 = BlockStyle(font: .systemFont(ofSize: 17, weight: .semibold), lineHeight: 24, top: 16, bottom: 3)
+    private static let code = BlockStyle(font: .monospacedSystemFont(ofSize: 13.5, weight: .regular), lineHeight: 21, top: 14, bottom: 14)
+    private static let quote = BlockStyle(font: serif(17), lineHeight: 26, top: 6, bottom: 6)
+    private static let body = BlockStyle(font: .systemFont(ofSize: 16), lineHeight: 25, top: 3, bottom: 3)
 
     static func style(for type: BlockType) -> BlockStyle {
         switch type {
-        case .heading1: BlockStyle(font: .systemFont(ofSize: 30, weight: .semibold), lineHeight: 39, top: 28, bottom: 4)
-        case .heading2: BlockStyle(font: .systemFont(ofSize: 24, weight: .semibold), lineHeight: 31, top: 22, bottom: 3)
-        case .heading3: BlockStyle(font: .systemFont(ofSize: 20, weight: .semibold), lineHeight: 26, top: 16, bottom: 3)
-        case .code: BlockStyle(font: .monospacedSystemFont(ofSize: 13.6, weight: .regular), lineHeight: 21, top: 14, bottom: 14)
-        case .quote: BlockStyle(font: .systemFont(ofSize: 16), lineHeight: 24, top: 5, bottom: 5)
-        default: BlockStyle(font: .systemFont(ofSize: 16), lineHeight: 24, top: 3, bottom: 3)
+        case .heading1: heading1
+        case .heading2: heading2
+        case .heading3: heading3
+        case .code: code
+        case .quote: quote
+        default: body
         }
     }
 
+    /// The "Edited today at 14:02" line under the title: its font, line and the gap above it.
+    static let metaFont = NSFont.systemFont(ofSize: 12.5)
+    static let metaLineHeight: CGFloat = 18
+    static let metaGap: CGFloat = 4
+    /// Below the meta line, before the first block.
+    static let titleRowBottom: CGFloat = 14
+
+    /// The figure number and the figure's title above every diagram.
+    static let figureNumberFont = serif(13, weight: .medium)
+    static let figureTitleFont = NSFont.systemFont(ofSize: 13)
+
+    // MARK: Spacing
+
+    static let contentWidth: CGFloat = 708
+    static let sidebarWidth: CGFloat = 240
+    static let assistantWidth: CGFloat = 360
+    /// The bar above the page (breadcrumb, Assistant) and the panel headers level with it.
+    static let barHeight: CGFloat = 44
+    static let minimumSideMargin: CGFloat = 24
+    static let maximumSideMargin: CGFloat = 64
+    static let indentStep: CGFloat = 24
+    static let markerWidth: CGFloat = 24
+    /// The least empty space below a page's last block (it grows to half the window).
+    static let minimumEndSpace: CGFloat = 160
+
     /// The horizontal extent of the centred content column in a view of the given width.
+    /// The side margins give way first when the editor is narrow (the assistant open in a small window).
     static func contentColumn(in width: CGFloat) -> (x: CGFloat, width: CGFloat) {
-        let w = max(200, min(contentWidth, width - 2 * minimumSideMargin))
-        return ((width - w) / 2, w)
+        let margin = max(minimumSideMargin, min(maximumSideMargin, (width - contentWidth) / 2))
+        let w = max(120, min(contentWidth, width - 2 * margin))
+        return (((width - w) / 2).rounded(), w)
     }
 
     /// Where a block's text sits inside the content column.
     static func textInset(for block: Block) -> CGFloat {
         let hasMarker = block.type == .bullet || block.type == .numbered || block.type == .todo
-        let quoteOrCode: CGFloat = block.type == .quote ? 16 : block.type == .code ? 16 : 0
+        let quoteOrCode: CGFloat = block.type == .quote ? 18 : block.type == .code ? 16 : 0
         return CGFloat(block.depth) * indentStep + (hasMarker ? markerWidth : 0) + quoteOrCode
     }
 }

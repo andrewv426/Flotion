@@ -10,7 +10,7 @@ flowchart TB
         sidebar["Sidebar<br/>page tree, Trash"]
         editor["Editor<br/>NSTableView, one NSTextView per block"]
         diagram["Diagram blocks<br/>sandboxed WKWebView, no network"]
-        panel["Assistant panel<br/>and Edit with AI"]
+        panel["Assistant panel<br/>and Edit with assistant"]
     end
 
     cli["claude CLI<br/>the user's own install,<br/>signed in with their subscription"]
@@ -118,10 +118,10 @@ flowchart LR
 | Stage | What it decides |
 |---|---|
 | `FlowParser` | What the source means. Every problem is reported with its line and, where it can guess, the fix |
-| `FlowDiagram.states()` | What is visible, labelled, coloured and dimmed at each step. `tag`, `mark`, `set`, `hide` and `show` carry forward; `send` and `focus` last one step |
-| `FlowLayout` | Where things go, once, over everything the diagram ever shows, so nothing moves between steps. Layered: rank by longest path, order to avoid crossings, then align so chains are straight. Arrows run outline to outline |
-| `FlowScene` | The SVG paths and per-step states, as JSON |
-| The player (`DiagramTemplate`) | Nothing. It draws the scene and moves between states with CSS transitions |
+| `FlowDiagram.states()` | What is visible, labelled, coloured and dimmed at each step, and which nodes the step is about (they draw in ink, the rest at rest). `tag`, `mark`, `set`, `hide` and `show` carry forward; `send` and `focus` last one step |
+| `FlowLayout` | Where things go, once, over everything the diagram ever shows, so nothing moves between steps. Layered: rank by longest path, order to avoid crossings, then align so chains are straight. Ports and tracks come before the spacing along the flow: each arrow runs level and plumb, turning on a track in the gap between two ranks, and each gap widens to hold its tracks and labels. Labels sit beside the longest free straight run |
+| `FlowScene` | The SVG paths (straight runs with 8pt rounded corners) and per-step states, as JSON. Also the figure's height at a given width: the drawing, the step line and room for the longest caption, measured with CoreText |
+| The player (`DiagramTemplate`) | Nothing. It draws the scene and moves between states with CSS transitions. Under the drawing it sets the step line (a station per step, titled, or numbered when the titles do not fit) and the caption with the step controls. The app draws "Fig. N" and the title above it |
 
 ## How diagrams are contained
 

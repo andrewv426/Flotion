@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Everything the player needs to draw and animate one diagram, already resolved: outlines as SVG paths,
 /// arrows cut to the node edges, and the full picture at every step. The player decides nothing; it only
@@ -40,6 +41,8 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var label: String
         public var tag: String
         public var tone: String?
+        /// The step is about this node, so it draws in ink rather than at rest.
+        public var active: Bool
     }
     public struct EdgeState: Codable, Sendable, Equatable {
         public var on: Bool
@@ -74,22 +77,49 @@ public struct FlowScene: Codable, Sendable, Equatable {
     public var y: Double
     public var w: Double
     public var h: Double
-    /// False for a diagram without steps: it shows one picture and no caption or controls.
+    /// False for a diagram without steps: it shows one picture and no step line, caption or controls.
     public var stepped: Bool
+    /// The widest step title on the step line. When a title does not fit its station's column, the
+    /// stations show numbers and the current title leads the caption instead.
+    public var titleWidth: Double
     public var nodes: [Node]
     public var edges: [Edge]
     public var groups: [Group]
     public var steps: [Step]
+    private let heights = HeightCache()
 
-    /// Space under the drawing for the step title and caption, and for the step controls.
-    public static let captionHeight = 66.0
-    public static let controlsHeight = 34.0
+    private enum CodingKeys: String, CodingKey { case x, y, w, h, stepped, titleWidth, nodes, edges, groups, steps }
 
-    /// The height the diagram needs in a column `width` points wide. The drawing is never enlarged,
-    /// only scaled down to fit, so text stays at its designed size wherever there is room.
+    /// The step line under the drawing with the space around it, and the caption under that: as many lines
+    /// of `captionLine` points as the longest caption needs, next to the step controls, which take `controlsWidth`.
+    public static let stripHeight = 58.0
+    public static let captionLine = 21.0
+    public static let controlsWidth = 96.0
+
+    /// The height the diagram needs in a column `width` points wide: the drawing, which is never enlarged,
+    /// only scaled down to fit, then the step line and room for the longest caption at that width.
     public func displayHeight(forWidth width: Double) -> Double {
         let scale = w > 0 ? min(1, max(0.1, width / w)) : 1
-        return (h * scale).rounded(.up) + (stepped ? Self.captionHeight + Self.controlsHeight : 0)
+        let drawing = (h * scale).rounded(.up)
+        guard stepped else { return drawing }
+        // An unbounded column, as when a diagram's stored height is worked out, sets captions as wide as the drawing.
+        let column = width.isFinite ? width : max(w, 420)
+        return drawing + Self.stripHeight + heights.value(for: column) { captionHeight(forWidth: column) }
+    }
+
+    /// Whether the step titles are too wide for their stations, so numbers show instead.
+    public func numbered(forWidth width: Double) -> Bool { width / Double(max(1, steps.count)) - 8 < titleWidth }
+
+    private func captionHeight(forWidth width: Double) -> Double {
+        // A little narrower than the web view's column, which may set the same words a fraction wider.
+        let measure = max(80, width - Self.controlsWidth) * 0.97 - 4
+        let numbered = numbered(forWidth: width)
+        let lines = steps.map { step in
+            numbered && !step.title.isEmpty
+                ? FlowText.lines(step.title + "  " + step.caption, size: 14, width: measure, boldPrefix: step.title.utf16.count)
+                : FlowText.lines(step.caption, size: 14, width: measure)
+        }.max() ?? 0
+        return Double(max(1, lines)) * Self.captionLine + 4
     }
 
     /// Parses and lays out Flow source. Throws `FlotionError.invalid` listing every problem by line.
@@ -101,19 +131,19 @@ public struct FlowScene: Codable, Sendable, Equatable {
 
     public init(diagram: FlowDiagram, layout: FlowLayout? = nil) {
         let layout = layout ?? FlowLayout.compute(diagram)
-        let H = layout.horizontal
         x = layout.bounds.x; y = layout.bounds.y; w = layout.bounds.w; h = layout.bounds.h
         stepped = !diagram.steps.isEmpty
+        titleWidth = diagram.steps.map { FlowText.width($0.title, size: 12, medium: true) }.max() ?? 0
         nodes = zip(diagram.nodes, layout.nodes).map { node, box in
             Node(x: box.x, y: box.y, d: Self.outline(node.shape, w: box.w, h: box.h),
                  sink: node.shape == .database ? FlowMetrics.databaseRy / 2 : 0)
         }
         edges = zip(diagram.edges, layout.edges).map { edge, path in
-            Edge(lineHi: Self.line(path.points, horizontal: H, trimStart: false, trimEnd: true),
-                 lineLo: Self.line(path.points, horizontal: H, trimStart: true, trimEnd: false),
-                 lineBoth: Self.line(path.points, horizontal: H, trimStart: true, trimEnd: true),
-                 lineNone: Self.line(path.points, horizontal: H, trimStart: false, trimEnd: false),
-                 headHi: Self.head(path.points, horizontal: H, atEnd: true), headLo: Self.head(path.points, horizontal: H, atEnd: false),
+            Edge(lineHi: Self.line(path.points, trimStart: false, trimEnd: true),
+                 lineLo: Self.line(path.points, trimStart: true, trimEnd: false),
+                 lineBoth: Self.line(path.points, trimStart: true, trimEnd: true),
+                 lineNone: Self.line(path.points, trimStart: false, trimEnd: false),
+                 headHi: Self.head(path.points, atEnd: true), headLo: Self.head(path.points, atEnd: false),
                  lx: path.label.x, ly: path.label.y, anchor: path.labelAnchor.rawValue,
                  solid: !edge.dashed, inGroup: path.insideGroup)
         }
@@ -124,7 +154,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
         steps = diagram.states().enumerated().map { i, state in
             Step(title: i < diagram.steps.count ? diagram.steps[i].title : "",
                  caption: i < diagram.steps.count ? diagram.steps[i].caption : "",
-                 nodes: state.nodes.map { NodeState(on: $0.visible, dim: $0.dim, label: $0.label, tag: $0.tag, tone: $0.tone?.rawValue) },
+                 nodes: state.nodes.map { NodeState(on: $0.visible, dim: $0.dim, label: $0.label, tag: $0.tag, tone: $0.tone?.rawValue, active: $0.active) },
                  edges: zip(state.edges, layout.edges).map {
                      EdgeState(on: $0.visible, dim: $0.dim, live: $0.live, label: $0.label,
                                heads: Self.resolvedHeads($0.heads, flipped: $1.flipped))
@@ -152,39 +182,34 @@ public struct FlowScene: Codable, Sendable, Equatable {
         return r == r.rounded() ? String(Int(r)) : String(r)
     }
 
-    /// The edge as a run of smooth curves through its waypoints. Each end carrying an arrowhead stops short of it.
-    static func line(_ points: [FlowPoint], horizontal: Bool, trimStart: Bool, trimEnd: Bool) -> String {
+    /// The route as straight runs with rounded corners. Each end carrying an arrowhead stops short of it.
+    static func line(_ points: [FlowPoint], trimStart: Bool, trimEnd: Bool) -> String {
+        func toward(_ a: FlowPoint, _ b: FlowPoint, _ d: Double) -> FlowPoint {
+            let length = distance(a, b)
+            return length > 0 ? FlowPoint(x: a.x + (b.x - a.x) / length * d, y: a.y + (b.y - a.y) / length * d) : a
+        }
         var p = points
         let cut = FlowMetrics.tipGap + FlowMetrics.headLength - 1.5
-        if trimEnd {
-            if horizontal { p[p.count - 1].x -= cut } else { p[p.count - 1].y -= cut }
+        if trimEnd { p[p.count - 1] = toward(p[p.count - 1], p[p.count - 2], cut) }
+        if trimStart { p[0] = toward(p[0], p[1], cut) }
+        func xy(_ q: FlowPoint) -> String { "\(n(q.x)),\(n(q.y))" }
+        var d = "M" + xy(p[0])
+        for i in p.indices.dropFirst().dropLast() {
+            let r = min(FlowMetrics.cornerRadius, distance(p[i - 1], p[i]) / 2, distance(p[i], p[i + 1]) / 2)
+            d += "L" + xy(toward(p[i], p[i - 1], r)) + "Q" + xy(p[i]) + " " + xy(toward(p[i], p[i + 1], r))
         }
-        if trimStart {
-            if horizontal { p[0].x += cut } else { p[0].y += cut }
-        }
-        var d = "M\(n(p[0].x)),\(n(p[0].y))"
-        for (a, b) in zip(p, p.dropFirst()) {
-            if horizontal {
-                let mx = n((a.x + b.x) / 2)
-                d += "C\(mx),\(n(a.y)) \(mx),\(n(b.y)) \(n(b.x)),\(n(b.y))"
-            } else {
-                let my = n((a.y + b.y) / 2)
-                d += "C\(n(a.x)),\(my) \(n(b.x)),\(my) \(n(b.x)),\(n(b.y))"
-            }
-        }
-        return d
+        return d + "L" + xy(p[p.count - 1])
     }
 
-    /// A small solid triangle whose tip stops just short of the node outline.
-    static func head(_ points: [FlowPoint], horizontal: Bool, atEnd: Bool) -> String {
-        let q = atEnd ? points[points.count - 1] : points[0]
-        let s: Double = atEnd ? 1 : -1, half = FlowMetrics.headHalf
-        if horizontal {
-            let tip = q.x - s * FlowMetrics.tipGap, base = tip - s * FlowMetrics.headLength
-            return "M\(n(tip)),\(n(q.y))L\(n(base)),\(n(q.y - half))L\(n(base)),\(n(q.y + half))Z"
-        }
-        let tip = q.y - s * FlowMetrics.tipGap, base = tip - s * FlowMetrics.headLength
-        return "M\(n(q.x)),\(n(tip))L\(n(q.x - half)),\(n(base))L\(n(q.x + half)),\(n(base))Z"
+    private static func distance(_ a: FlowPoint, _ b: FlowPoint) -> Double { ((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)).squareRoot() }
+
+    /// A small solid triangle along the end run, its tip just short of the node outline.
+    static func head(_ points: [FlowPoint], atEnd: Bool) -> String {
+        let q = atEnd ? points[points.count - 1] : points[0], from = atEnd ? points[points.count - 2] : points[1]
+        let length = max(distance(from, q), 0.001), ux = (q.x - from.x) / length, uy = (q.y - from.y) / length
+        let tip = FlowPoint(x: q.x - ux * FlowMetrics.tipGap, y: q.y - uy * FlowMetrics.tipGap)
+        let base = FlowPoint(x: tip.x - ux * FlowMetrics.headLength, y: tip.y - uy * FlowMetrics.headLength), half = FlowMetrics.headHalf
+        return "M\(n(tip.x)),\(n(tip.y))L\(n(base.x - uy * half)),\(n(base.y + ux * half))L\(n(base.x + uy * half)),\(n(base.y - ux * half))Z"
     }
 
     static func outline(_ shape: FlowShape, w: Double, h: Double) -> String {
@@ -195,7 +220,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
                 + "V\(n(y + r))A\(n(r)),\(n(r)) 0 0 1 \(n(x + r)),\(n(y))Z"
         }
         switch shape {
-        case .box: return roundRect(8)
+        case .box: return roundRect(FlowMetrics.boxRadius)
         case .pill: return roundRect(h / 2)
         case .circle:
             let r = n(w / 2)
@@ -218,6 +243,23 @@ public struct FlowScene: Codable, Sendable, Equatable {
                 + "M\(n(x)),\(n(y + ry))A\(rx),\(n(ry)) 0 0 0 \(n(x + w)),\(n(y + ry))"
         }
     }
+}
+
+/// Caption heights by column width. Not part of the scene's value: two scenes are equal whatever they have measured.
+private final class HeightCache: Sendable, Equatable {
+    private let byWidth = Mutex<[Double: Double]>([:])
+
+    func value(for width: Double, _ compute: () -> Double) -> Double {
+        if let hit = byWidth.withLock({ $0[width] }) { return hit }
+        let value = compute()
+        byWidth.withLock { cache in
+            if cache.count > 64 { cache.removeAll() }
+            cache[width] = value
+        }
+        return value
+    }
+
+    static func == (_: HeightCache, _: HeightCache) -> Bool { true }
 }
 
 public extension FlowIssue {

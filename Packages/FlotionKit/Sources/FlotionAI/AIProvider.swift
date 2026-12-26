@@ -15,6 +15,9 @@ public enum AIFailure: Sendable, Equatable {
     case notSignedIn
     case rateLimited
     case other
+
+    /// Shown in chat and in the inline editor, whichever provider hit its limit.
+    public static let usageLimitMessage = "You have reached the usage limit for this provider. Try again later, or switch models."
 }
 
 public struct AIResult: Sendable, Equatable {
