@@ -828,7 +828,7 @@ public enum DiagramTemplate {
               setLive(e, s.on && s.live && !carriers.has(k), isNew);
               updateText(e.label, s.label, animate, direction * 4);
             });
-            if (marks.length) updateMarks(step.marks || [], animate);
+            if (marks.length) updateMarks(step.marks || [], animate && !stage.classList.contains('no-anim'));
             dots.forEach((dot, k) => {
               dot.classList.toggle('past', k < index);
               dot.classList.toggle('now', k === index);
