@@ -1214,6 +1214,109 @@ enum SelfTest {
                 check(false, "the nested pages with every block type are created")
             }
 
+            // Toggles: the rows inside must come and go with the page around them in place.
+            let study = """
+                Cover the answers, then check.
+
+                <details open>
+                <summary>What does the **TLB** cache?</summary>
+
+                Recent page-table entries, so most translations skip the page table.
+
+                - Hit: no page-table read
+                - Miss: walk the page table
+
+                </details>
+
+                <details>
+                <summary>When does a page fault happen?</summary>
+
+                When the entry is not valid.
+
+                </details>
+
+                The last line.
+                """
+            if let page = try? workspace.createPage(title: "Paging quiz", blocks: MarkdownCodec.parse(study)),
+               (try? workspace.createDiagram(pageID: page.id, title: "Lookup", format: .flow, source: flow,
+                                             at: .after(workspace.blocks(pageID: page.id)[6].id))) != nil {
+                await model.reloadPages()
+                await model.open(page.id)
+                await pause(400)
+                let table = controller.table
+                func shown() -> [String] { visibleCells(TextBlockCell.self, in: table).map(\.blockTextView.string) }
+                func title(_ prefix: String) -> TextBlockCell? { visibleCells(TextBlockCell.self, in: table).first { $0.blockTextView.string.hasPrefix(prefix) } }
+                let answer = "When the entry is not valid."
+                check(shown().contains("Hit: no page-table read") && !shown().contains(answer) && visibleCells(DiagramBlockCell.self, in: table).isEmpty,
+                      "an open toggle shows what is inside and a closed one hides it, figures too")
+                snapshot("15-toggles")
+
+                let edited = model.pages.first { $0.id == page.id }?.updatedAt
+                title("When does")?.arrow.performClick(nil)
+                await waitFor { shown().contains(answer) && !visibleCells(DiagramBlockCell.self, in: table).isEmpty }
+                let row = title("When does").map { table.row(for: $0) } ?? 0
+                check(shown().contains(answer) && title("When does")?.arrow.isOpen == true, "the arrow opens the toggle")
+                check(table.rect(ofRow: row).maxY <= table.rect(ofRow: row + 1).minY + 0.5 && table.rect(ofRow: row + 1).height > 20,
+                      "the opened lines take up room below the title")
+                await pause(400)
+                window()?.displayIfNeeded()
+                snapshot("15b-toggle-opened")
+
+                // The caret cannot stay in a line that is about to be hidden.
+                if let line = visibleCells(TextBlockCell.self, in: table).first(where: { $0.blockTextView.string == answer }) {
+                    window()?.makeFirstResponder(line.blockTextView)
+                    line.blockTextView.toggleFolding(nil)
+                    check(!shown().contains(answer) && responder()?.string.hasPrefix("When does") == true,
+                          "Open or Close Toggle closes the toggle around the caret and leaves the caret on its title")
+                }
+                await model.flush()
+                await model.reloadPages()
+                check(model.pages.first { $0.id == page.id }?.updatedAt == edited && title("When does")?.arrow.isOpen == false,
+                      "opening and closing does not count as editing the page")
+                title("What does")?.arrow.performClick(nil)
+                // Back and forth, since page switches hand cells on from one page's rows to the next's.
+                for _ in 0..<3 {
+                    await model.open(parent.id)
+                    await pause(150)
+                    await model.open(page.id)
+                    await pause(300)
+                }
+                snapshot("15c-toggles-closed")
+                check(shown() == ["Cover the answers, then check.", "What does the TLB cache?", "When does a page fault happen?", "The last line."],
+                      "every row has its text after switching pages, got \(shown())")
+                check(title("What does")?.arrow.isOpen == false && title("When does")?.arrow.isOpen == false && !shown().contains("Hit: no page-table read"),
+                      "a toggle is still closed when the page is opened again, got \(shown()), \(table.numberOfRows) rows")
+
+                // Deleting the title takes what is inside along; one undo brings it back.
+                if let editor = model.editor, let cell = title("When does") {
+                    let before = editor.blocks
+                    window()?.makeFirstResponder(cell.blockTextView)
+                    cell.blockTextView.selectAll(nil)
+                    cell.blockTextView.insertText("", replacementRange: cell.blockTextView.selectedRange())
+                    cell.blockTextView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+                    check(editor.blocks.count == before.count - 3 && shown().last == "The last line.",
+                          "Backspace in an empty title deletes the toggle and what is inside, got \(before.count) to \(editor.blocks.count) blocks")
+                    editor.undo()
+                    check(editor.blocks.map(\.id) == before.map(\.id) && !shown().contains(answer),
+                          "one undo brings the toggle back with everything inside, still closed")
+
+                    // With both closed, row 4 is the last line and row 2 the first toggle.
+                    let dragged = controller.tableView(table, pasteboardWriterForRow: 4) as? NSPasteboardItem
+                    let source = dragged?.types.first.flatMap { dragged?.string(forType: $0) }.flatMap(Int.init)
+                    check(source == before.count - 1, "a row below closed toggles drags its own block, got \(source ?? -1) of \(before.count)")
+                    controller.drop(block: before.count - 1, aboveRow: 2)
+                    check(shown().prefix(3) == ["Cover the answers, then check.", "The last line.", "What does the TLB cache?"],
+                          "and lands above the row it is dropped on, got \(shown())")
+                    editor.undo()
+                    controller.drop(block: 1, aboveRow: controller.endRow)
+                    check(shown().suffix(2) == ["The last line.", "What does the TLB cache?"] && editor.blocks.count == before.count
+                          && editor.blocks.last?.id == before[4].id, "a closed toggle dragged to the end takes along what is inside, got \(shown())")
+                    editor.undo()
+                }
+            } else {
+                check(false, "the page with toggles is created")
+            }
+
             // Figures are numbered from the top; changing only the number never reloads a drawing.
             if let figures = try? workspace.createPage(title: "Figures", blocks: MarkdownCodec.parse("Two small figures.")),
                let (_, first) = try? workspace.createDiagram(pageID: figures.id, title: "First", format: .flow, source: flow),
@@ -1869,6 +1972,30 @@ extension SelfTest {
         record("open 500-block page (median of 6)", percentile(open500, 0.5), budget: 50)
         record("open 5,000-block page (median of 6)", percentile(open5000, 0.5), budget: 150)
         record("open 5,000-block page (worst of 6)", open5000.max() ?? -1, budget: 150)
+
+        // A toggle around half of a 5,000-block page, opened and closed.
+        if let folder = controller(), let page = try? workspace.createPage(title: "Large toggle"), var blocks = try? workspace.blocks(pageID: large) {
+            for i in blocks.indices {
+                blocks[i].id = UUID().uuidString
+                if (1..<2_500).contains(i) { blocks[i].depth = 1 }
+            }
+            blocks[0] = Block(.toggle, "Half of the page")
+            _ = try? workspace.insertBlocks(pageID: page.id, blocks)
+            await model.reloadPages()
+            _ = await timeOpen(page.id)
+            try? await Task.sleep(for: .milliseconds(400))
+            var folds: [Double] = []
+            for _ in 0..<10 {
+                let start = CACurrentMediaTime()
+                if let id = model.editor?.blocks[0].id { folder.toggleFolded(id) }
+                window()?.displayIfNeeded()
+                folds.append((CACurrentMediaTime() - start) * 1000)
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            record("open or close a toggle holding 2,499 blocks (median of 10)", percentile(folds, 0.5), budget: 50)
+            record("open or close a toggle holding 2,499 blocks (worst of 10)", folds.max() ?? -1, budget: 150)
+            _ = await timeOpen(large)
+        }
 
         // Typing in the 5,000-block page: insert, model update, row re-measure, draw.
         if let editorController = controller(), let first = model.editor?.blocks.first(where: { $0.type.hasText }) {

@@ -17,7 +17,9 @@ private func boolean(_ description: String) -> Value { ["type": "boolean", "desc
 private let markdownNote = """
     Markdown supports headings (#, ##, ###), paragraphs, bulleted and numbered lists (nest by indenting), \
     to-dos (- [ ] / - [x]), quotes (>), fenced code blocks, dividers (---), and inline bold, italic, \
-    strikethrough, code and links. Link to another page with [Title](flotion://page/<page_id>) on its own line.
+    strikethrough, code and links. Link to another page with [Title](flotion://page/<page_id>) on its own line. \
+    A toggle, whose contents the user can hide, is <details><summary>Title</summary>, a blank line, ordinary \
+    Markdown, a blank line, </details>. It starts closed; write <details open> to start it open.
     """
 
 private let diagramGuide = """
@@ -128,13 +130,13 @@ public extension FlotionTools {
         Tool(name: "append_blocks",
              description: "Insert Markdown content into a page: at the end by default, after a given block, or at the start. " + markdownNote,
              inputSchema: object(["page_id": string("The page to add to."), "markdown": string("Content to insert."),
-                                  "after_block_id": string("Insert directly after this block."),
+                                  "after_block_id": string("Insert directly after this block. After a block inside a toggle, the content goes inside too; after a toggle, below everything in it."),
                                   "at_start": boolean("Insert at the top of the page.")], required: ["page_id", "markdown"])),
         Tool(name: "update_block",
-             description: "Replace one block with new Markdown. If the Markdown has several blocks, the first replaces the block and the rest follow it.",
+             description: "Replace one block with new Markdown. If the Markdown has several blocks, the first replaces the block and the rest follow it. For a toggle, this replaces its title and keeps the blocks inside, which have their own ids.",
              inputSchema: object(["block_id": string("The block to replace (from get_page)."), "markdown": string("Replacement content.")], required: ["block_id", "markdown"])),
         Tool(name: "delete_block",
-             description: "Remove one block from its page.",
+             description: "Remove one block from its page. Removing a toggle also removes everything inside it.",
              inputSchema: object(["block_id": string("The block to remove (from get_page).")], required: ["block_id"]),
              annotations: .init(destructiveHint: true)),
         Tool(name: "archive_page",

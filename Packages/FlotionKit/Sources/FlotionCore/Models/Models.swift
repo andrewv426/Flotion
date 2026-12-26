@@ -24,7 +24,7 @@ public struct Page: Codable, Sendable, Identifiable, Equatable {
 // MARK: - Blocks
 
 public enum BlockType: String, Codable, Sendable, CaseIterable {
-    case paragraph, heading1, heading2, heading3, bullet, numbered, todo, quote, code, divider, pageLink, diagram
+    case paragraph, heading1, heading2, heading3, bullet, numbered, todo, toggle, quote, code, divider, pageLink, diagram
 
     /// Blocks that carry editable inline text.
     public var hasText: Bool {
@@ -95,12 +95,18 @@ public struct BlockProps: Codable, Sendable, Equatable {
     public var language: String?
     public var diagramID: String?
     public var targetPageID: String?
+    /// True for a closed toggle. An open one leaves this nil.
+    public var collapsed: Bool?
 
-    public init(checked: Bool? = nil, language: String? = nil, diagramID: String? = nil, targetPageID: String? = nil) {
+    public init(checked: Bool? = nil, language: String? = nil, diagramID: String? = nil, targetPageID: String? = nil,
+                collapsed: Bool? = nil) {
         self.checked = checked; self.language = language; self.diagramID = diagramID; self.targetPageID = targetPageID
+        self.collapsed = collapsed
     }
 
-    public var isEmpty: Bool { checked == nil && language == nil && diagramID == nil && targetPageID == nil }
+    public var isEmpty: Bool {
+        checked == nil && language == nil && diagramID == nil && targetPageID == nil && collapsed == nil
+    }
 }
 
 public struct Block: Codable, Sendable, Identifiable, Equatable {
@@ -124,6 +130,43 @@ public struct Block: Codable, Sendable, Identifiable, Equatable {
     }
 
     public var plainText: String { runs.plainText }
+}
+
+/// A page is a flat list, and what a toggle holds is worked out from it: every block after the toggle
+/// that is indented deeper, up to the first that is not.
+public extension Array where Element == Block {
+    /// The blocks indented under the one at `i`. Empty when there are none.
+    func contents(at i: Int) -> Range<Int> {
+        var end = i + 1
+        while end < count, self[end].depth > self[i].depth { end += 1 }
+        return i + 1..<end
+    }
+
+    /// The innermost toggle that holds the block at `i`.
+    func enclosingToggle(of i: Int) -> Int? {
+        var depth = self[i].depth
+        var j = i - 1
+        while j >= 0, depth > 0 {
+            if self[j].depth < depth {
+                if self[j].type == .toggle { return j }
+                depth = self[j].depth
+            }
+            j -= 1
+        }
+        return nil
+    }
+
+    /// The blocks that do not show because a toggle around them is closed.
+    var hiddenIndexes: IndexSet {
+        var hidden = IndexSet()
+        var i = 0
+        while i < count {
+            let inside = self[i].type == .toggle && self[i].props.collapsed == true ? contents(at: i) : i + 1..<i + 1
+            hidden.insert(integersIn: inside)
+            i = inside.upperBound
+        }
+        return hidden
+    }
 }
 
 // MARK: - Diagrams

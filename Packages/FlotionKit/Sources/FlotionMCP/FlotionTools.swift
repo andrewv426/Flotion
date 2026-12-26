@@ -141,8 +141,8 @@ public struct FlotionTools: Sendable {
     }
 
     private func deleteBlock(_ a: Args) throws -> String {
-        try workspace.deleteBlock(id: try a.string("block_id"), context: context)
-        return "Deleted."
+        let count = try workspace.deleteBlock(id: try a.string("block_id"), context: context)
+        return count == 1 ? "Deleted." : "Deleted the toggle and the \(count - 1) block\(count == 2 ? "" : "s") inside it."
     }
 
     // MARK: Diagrams

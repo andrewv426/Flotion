@@ -47,6 +47,7 @@ public enum SlashMenu {
         SlashCommand(title: "Bulleted list", detail: "List with bullet points", keywords: ["bullet", "ul", "unordered"], shortcut: "- ", action: .turnInto(.bullet)),
         SlashCommand(title: "Numbered list", detail: "List with numbers", keywords: ["ol", "ordered", "number"], shortcut: "1. ", action: .turnInto(.numbered)),
         SlashCommand(title: "To-do list", detail: "Checklist of tasks", keywords: ["todo", "task", "checkbox", "check"], shortcut: "[] ", action: .turnInto(.todo)),
+        SlashCommand(title: "Toggle", detail: "Title that hides what is inside", keywords: ["collapse", "fold", "details", "dropdown"], shortcut: ">> ", action: .turnInto(.toggle)),
         SlashCommand(title: "Quote", detail: "Quoted passage", keywords: ["blockquote", "citation"], shortcut: "> ", action: .turnInto(.quote)),
         SlashCommand(title: "Code", detail: "Monospaced code snippet", keywords: ["snippet", "pre"], shortcut: "```", action: .turnInto(.code)),
         SlashCommand(title: "Divider", detail: "Line between blocks", keywords: ["hr", "rule", "separator", "line"], shortcut: "---", action: .turnInto(.divider)),

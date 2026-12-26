@@ -14,8 +14,9 @@ public extension Workspace {
 
     // MARK: Editor saves (the user's own edits: not logged, no cross-process ping)
 
-    /// Applies one debounced editor save in a single transaction.
-    func saveEditorChanges(pageID: String, upserts: [Block], deletes: [String]) throws {
+    /// Applies one debounced editor save in a single transaction. Opening or closing a toggle is saved with
+    /// `isEdit` false, so that reading a page does not change when it was last edited.
+    func saveEditorChanges(pageID: String, upserts: [Block], deletes: [String], isEdit: Bool = true) throws {
         guard !upserts.isEmpty || !deletes.isEmpty else { return }
         try pool.write { db in
             let upsert = try db.cachedStatement(sql: Block.upsertSQL)
@@ -27,7 +28,7 @@ public extension Workspace {
                 let remove = try db.cachedStatement(sql: "DELETE FROM blocks WHERE id = ? AND page_id = ?")
                 for id in deletes { try remove.execute(arguments: [id, pageID]) }
             }
-            try Self.touchPage(db, pageID)
+            if isEdit { try Self.touchPage(db, pageID) }
         }
     }
 
@@ -38,7 +39,8 @@ public extension Workspace {
                       context: ChangeContext? = nil) throws -> [Block] {
         let inserted = try pool.write { db -> [Block] in
             guard try Self.fetchPage(db, pageID) != nil else { throw FlotionError.notFound("page \(pageID)") }
-            let blocks = try Self.insert(db, pageID: pageID, drafts: drafts, at: position, context: context)
+            let place = try Self.keepingToggles(db, pageID: pageID, drafts: drafts, at: position)
+            let blocks = try Self.insert(db, pageID: pageID, drafts: place.drafts, at: place.position, context: context)
             try Self.touchPage(db, pageID)
             return blocks
         }
@@ -47,6 +49,7 @@ public extension Workspace {
     }
 
     /// Replaces one block with one or more blocks (the first keeps the original id and position).
+    /// A toggle that stays a toggle keeps its contents and whether it is open.
     @discardableResult
     func replaceBlock(id: String, with drafts: [Block], context: ChangeContext? = nil) throws -> [Block] {
         guard let first = drafts.first else { throw FlotionError.invalid("Replacement content is empty.") }
@@ -55,6 +58,7 @@ public extension Workspace {
             var head = first
             head.id = before.id; head.pageID = before.pageID; head.position = before.position
             head.depth = first.depth + before.depth
+            if before.type == .toggle, head.type == .toggle { head.props.collapsed = before.props.collapsed }
             head.updatedAt = Date()
             try db.execute(sql: Block.upsertSQL, arguments: try head.arguments())
             try Self.log(db, entity: "block", id: id, pageID: before.pageID, before: before, after: head, context)
@@ -87,14 +91,25 @@ public extension Workspace {
         return block
     }
 
-    func deleteBlock(id: String, context: ChangeContext? = nil) throws {
-        try pool.write { db in
+    /// Deletes a block and, for a toggle, everything inside it. Returns how many blocks went.
+    @discardableResult
+    func deleteBlock(id: String, context: ChangeContext? = nil) throws -> Int {
+        let count = try pool.write { db -> Int in
             guard let before = try Self.fetchBlock(db, id) else { throw FlotionError.notFound("block \(id)") }
-            try db.execute(sql: "DELETE FROM blocks WHERE id = ?", arguments: [id])
-            try Self.log(db, entity: "block", id: id, pageID: before.pageID, before: before, after: nil as Block?, context)
+            var gone = [before]
+            if before.type == .toggle {
+                let blocks = try Self.fetchBlocks(db, before.pageID)
+                if let i = blocks.firstIndex(where: { $0.id == id }) { gone += blocks[blocks.contents(at: i)] }
+            }
+            for block in gone {
+                try db.execute(sql: "DELETE FROM blocks WHERE id = ?", arguments: [block.id])
+                try Self.log(db, entity: "block", id: block.id, pageID: before.pageID, before: block, after: nil as Block?, context)
+            }
             try Self.touchPage(db, before.pageID)
+            return gone.count
         }
         notifyIfExternal(context)
+        return count
     }
 }
 
@@ -110,6 +125,19 @@ extension Workspace {
 
     static func fetchBlock(_ db: Database, _ id: String) throws -> Block? {
         try Row.fetchOne(db, sql: "SELECT \(Block.columns) FROM blocks WHERE id = ?", arguments: [id]).map { try Block(row: $0) }
+    }
+
+    /// Where new blocks go so that they never push a toggle's contents out of it: after a toggle means after
+    /// everything inside it, and after a block inside one means inside it too.
+    static func keepingToggles(_ db: Database, pageID: String, drafts: [Block],
+                               at position: InsertPosition) throws -> (drafts: [Block], position: InsertPosition) {
+        guard case .after(let id) = position, let anchor = try fetchBlock(db, id), anchor.pageID == pageID,
+              anchor.type == .toggle || anchor.depth > 0 else { return (drafts, position) }
+        let blocks = try fetchBlocks(db, pageID)
+        guard let i = blocks.firstIndex(where: { $0.id == id }) else { return (drafts, position) }
+        let last = anchor.type == .toggle ? blocks.contents(at: i).upperBound - 1 : i
+        let base = blocks.enclosingToggle(of: i).map { blocks[$0].depth + 1 } ?? (anchor.type == .toggle ? anchor.depth : 0)
+        return (drafts.map { d in var d = d; d.depth += base; return d }, .after(blocks[last].id))
     }
 
     /// Assigns ids and positions to `drafts` and writes them at `position`.

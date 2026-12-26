@@ -6,6 +6,7 @@ A minimal, native notes app for macOS in the style of Notion, built so that LLMs
 - **Native and fast.** SwiftUI and AppKit, no web runtime for the editor. A 5,000-block page opens in under 30 ms.
 - **MCP built in.** A bundled server lets Claude Code, Claude Desktop or any MCP client search, read and edit the workspace.
 - **Diagrams in your notes.** Flow describes a system and how it changes over time. Flotion lays out the nodes and arrows and plays the steps in the page.
+- **Toggles.** Put an answer or a long aside under a line that opens and closes. Type `>>` and a space, or pick Toggle from the `/` menu.
 - **An assistant in the app.** A side panel that knows the open page, and "Edit with assistant" on selected text. Choose Claude, ChatGPT, or Antigravity from the Assistant panel.
 
 ## Diagrams with Flow
@@ -80,6 +81,12 @@ step "Respond": The API returns the feed to the browser.
 - `send` always uses `->` to animate a message along any declared edge in either direction (temporarily pointing the arrowhead that way), and `focus` dims the surrounding nodes for that step. Multiple `send` lines in one step travel concurrently (at most one per edge); put sequential hops in separate steps. `show` and `hide` take `a -> b` (an edge pointing that way, else a symmetric one, else one pointing back) or `a -> b {type: ...}` for one specific edge. Changes made with `tag`, `mark`, `set`, `hide`, and `show` carry forward.
 
 To try an example, open the assistant with ⌘J and ask it to insert a diagram in the current page using the pasted Flow source. From an MCP client, call `create_diagram` with `page_id`, `title`, and the Flow text as `source`.
+
+## Toggles
+
+A toggle holds the lines indented under it: text, lists, figures or other toggles. Click its arrow or press ⌘Return to open or close it, and it stays that way after you quit. Deleting an empty toggle title deletes what is inside too; Undo brings all of it back.
+
+<img src="docs/images/toggles.png" alt="A page of quiz questions with the second answer closed, then the same page with it open, showing a figure" width="756">
 
 ## Requirements
 
