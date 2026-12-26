@@ -81,6 +81,50 @@ step "Exam week": Study time doubles and sleep drops.
 - Labels and values sit outside the circle; small or crowded slices move vertically without overlapping and connect with a thin leader line.
 - `plot pie` takes no extra arguments after the header.
 
+## `flow mind`
+
+A mind map where distance from the center shows detail. The first node named is the root, drawn as a pill in the center. Main branches split between right and left, balanced by leaf count, in source order (right side top to bottom, then left).
+
+```flow
+flow mind
+Memory -> Paging, Segments
+Memory -> Allocation, Eviction
+Paging -> TLB, Faults
+Segments -> Base, Limit
+Allocation -> Buddy, Lists
+Eviction -> LRU, Clock
+TLB: Translation buffer
+mark Paging: accent
+```
+
+- Arrows declare nodes on first use, using the id as the label. Chains (`a -> b -> c`) and fan-out (`a -> b, c`) both work.
+- `id: Longer label` may come before or after the first arrow using `id`; declaring a label twice is an error. Quoted names at arrow ends are not supported.
+- Root and main branches draw at 14 pt; deeper levels draw at 12 pt muted. Long labels wrap up to 3 lines near 22 characters.
+- `mark id: tone` colors the node's text, the line into it, and its whole subtree; a mark on a deeper node overrides it there.
+- Errors: a second parent, a cycle, a second root, and unknown names in verbs. `send` and `unit` are not supported here.
+- Limits: 80 nodes, 8 levels.
+
+## `flow sankey`
+
+A Sankey diagram where band thickness equals value on one fixed scale across every step. Columns follow the longest path from sources, with sinks aligned on the right.
+
+```flow
+flow sankey
+unit MW
+Coal -> Plant = 60
+Gas -> Plant = 40
+Plant -> Power = 38
+Plant -> Heat = 62
+mark Power: accent
+```
+
+- Every arrow needs `= <number>` (zero or more). Arrows declare nodes on first use; `id: Longer label` may come before or after.
+- In a chain or fan-out, the number applies to each arrow: `a -> b, c = 5` means 5 each.
+- `mark id: tone` colors the node and the bands into it (or out of it if it has none in). `mark a -> b: tone` colors one band. `focus`, `hide`, and `show` also accept bands. `set a -> b = 50` changes a band smoothly across steps.
+- An inner node whose incoming and outgoing totals differ is allowed; the difference shows as bar without a band.
+- Errors: cycles, self arrows, missing or negative numbers, and duplicate `a -> b` arrows (add them up into one arrow).
+- Limits: 40 nodes, 100 arrows.
+
 ## Forms registry
 
 Forms are registered in `FlowForms.all` (`Packages/FlotionKit/Sources/FlotionCore/Diagrams/Flow/FlowForms.swift`). New forms plug into `FlowSyntax`, `FlowItems`, and `FlowScene.Mark` without changing the player.
