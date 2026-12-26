@@ -1,6 +1,9 @@
 import Foundation
 
 extension Cells {
+    /// Half of the label halo: `.elabel` paints a 5 px stroke behind the text.
+    private static let labelHalo = 2.5
+
     private struct ArrowGeometry {
         let segs: [[Seg]]
         let bboxes: [PlacedText]
@@ -241,7 +244,7 @@ extension Cells {
             for (aj, sList) in geo.segs.enumerated() {
                 if aj == ai {
                     for s in sList {
-                        if segHitsRect(s, rect, pad: 0.8) { hitLine = true }
+                        if segHitsRect(s, rect, pad: labelHalo + 0.8) { hitLine = true }
                         ownDist = min(ownDist, rectSegDist(rect, s))
                     }
                 } else {
@@ -251,14 +254,14 @@ extension Cells {
                     let bbDist = hypot(bbDx, bbDy)
                     if bbDist < otherDist || bbDist <= 1.0 {
                         for s in sList {
-                            if segHitsRect(s, rect, pad: 0.8) { hitLine = true }
+                            if segHitsRect(s, rect, pad: labelHalo + 0.8) { hitLine = true }
                             otherDist = min(otherDist, rectSegDist(rect, s))
                         }
                     }
-                    if rectsOverlap(rect, geo.headBoxes[aj], pad: 1.0) { hitLine = true }
+                    if rectsOverlap(rect, geo.headBoxes[aj], pad: labelHalo + 1.0) { hitLine = true }
                 }
             }
-            if rectsOverlap(rect, geo.headBoxes[ai], pad: 0.8) { hitLine = true }
+            if rectsOverlap(rect, geo.headBoxes[ai], pad: labelHalo + 0.8) { hitLine = true }
 
             let clean = (!hitObstacle && !hitLine) ? 1 : 0
             let nearer = (ownDist + 0.1 < otherDist) ? 1 : 0

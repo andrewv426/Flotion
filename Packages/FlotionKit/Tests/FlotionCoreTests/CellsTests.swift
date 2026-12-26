@@ -290,6 +290,9 @@ private func segIntersectsTri(_ s: GeoSeg, _ pts: [(x: Double, y: Double)], pad:
     return segIntersectsRect(s, r)
 }
 
+/// Half of the `.elabel` halo (5 px stroke, painted behind the text).
+private let arrowLabelHalo = 2.5
+
 private func checkArrowGeometry(source: String, label: String) throws -> [String] {
     let scene = try FlowScene(source: source)
     var errs: [String] = []
@@ -349,12 +352,12 @@ private func checkArrowGeometry(source: String, label: String) throws -> [String
                 errs.append("\(label) s\(si): arrow \(ai) head size \(String(format: "%.2f", len))x\(String(format: "%.2f", half)) != \(FlowMetrics.headLength)x\(FlowMetrics.headHalf)")
             }
         }
-        // 4. Arrow labels touch no line and are nearer to their own arrow than any other.
+        // 4. Arrow labels, with their halo, touch no line and are nearer to their own arrow than any other.
         for (ai, a) in arrows.enumerated() {
             guard let rect = a.labelRect else { continue }
             var ownDist = Double.infinity
             for s in a.segments {
-                if segIntersectsRect(s, rect, pad: 0.5) {
+                if segIntersectsRect(s, rect, pad: arrowLabelHalo + 0.5) {
                     errs.append("\(label) s\(si): label `\(a.label)` on arrow \(ai) touches its own line")
                 }
                 ownDist = min(ownDist, rectSegDist(rect, s))
@@ -362,7 +365,7 @@ private func checkArrowGeometry(source: String, label: String) throws -> [String
             for (aj, other) in arrows.enumerated() where aj != ai {
                 var otherDist = Double.infinity
                 for s in other.segments {
-                    if segIntersectsRect(s, rect, pad: 0.5) {
+                    if segIntersectsRect(s, rect, pad: arrowLabelHalo + 0.5) {
                         errs.append("\(label) s\(si): label `\(a.label)` on arrow \(ai) touches arrow \(aj) line")
                     }
                     otherDist = min(otherDist, rectSegDist(rect, s))
