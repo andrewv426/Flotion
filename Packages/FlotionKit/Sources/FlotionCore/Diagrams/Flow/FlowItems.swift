@@ -264,6 +264,7 @@ public enum FlowItems {
         readLine: ((FlowLine, Int, inout FlowItemDoc) -> Bool)? = nil,
         resolveTarget: ((String, Int, FlowItemDoc) -> (ids: [String], issues: [FlowIssue])?)? = nil,
         validateNumbers: ((String, [Double], Int, FlowItemDoc) -> [FlowIssue])? = nil,
+        readSetValue: ((String, String, Int, FlowItemDoc) -> (numbers: [Double], issues: [FlowIssue]))? = nil,
         finish: ((inout FlowItemDoc) -> Void)? = nil
     ) -> FlowItemDoc {
         var doc = FlowItemDoc()
@@ -314,7 +315,7 @@ public enum FlowItems {
             }
             if sharedVerbs.contains(word), !rest.hasPrefix(":"), !rest.hasPrefix("=") {
                 readVerb(word, body: rest, line: line.number, step: step, allowNumbers: allowNumbers,
-                         doc: &doc, resolveTarget: resolveTarget, validateNumbers: validateNumbers)
+                         doc: &doc, resolveTarget: resolveTarget, validateNumbers: validateNumbers, readSetValue: readSetValue)
                 continue
             }
             if let readLine, readLine(line, step, &doc) {
@@ -343,7 +344,8 @@ public enum FlowItems {
         allowNumbers: Bool,
         doc: inout FlowItemDoc,
         resolveTarget: ((String, Int, FlowItemDoc) -> (ids: [String], issues: [FlowIssue])?)?,
-        validateNumbers: ((String, [Double], Int, FlowItemDoc) -> [FlowIssue])?
+        validateNumbers: ((String, [Double], Int, FlowItemDoc) -> [FlowIssue])?,
+        readSetValue: ((String, String, Int, FlowItemDoc) -> (numbers: [Double], issues: [FlowIssue]))?
     ) {
         if step < 0 && !preStepVerbs.contains(verb) {
             doc.fail(line, "`\(verb)` only works inside a step")
@@ -381,10 +383,20 @@ public enum FlowItems {
             doc.appendOp(.mark(ids, parsed.tone), step: step)
         case "set":
             readSet(body: body, line: line, step: step, allowNumbers: allowNumbers,
-                    doc: &doc, resolveTarget: resolveTarget, validateNumbers: validateNumbers)
+                    doc: &doc, resolveTarget: resolveTarget, validateNumbers: validateNumbers, readSetValue: readSetValue)
         default:
             break
         }
+    }
+
+    /// Short on purpose: a block of bad lines would repeat a long hint on every line.
+    /// A name that starts with a digit gets the same line with a letter in front, built from the reader's values.
+    static func badNameMessage(head: String, statement: String) -> String {
+        let fix = "k" + head
+        if !head.isEmpty, FlowSyntax.isID(fix) {
+            return "`\(head)` is not a name, since names start with a letter. Try `\(fix): \(statement)`"
+        }
+        return "cannot read this line. Write an item as `id: Label = 8` or `id = 8`"
     }
 
     private static func readSet(
@@ -394,7 +406,8 @@ public enum FlowItems {
         allowNumbers: Bool,
         doc: inout FlowItemDoc,
         resolveTarget: ((String, Int, FlowItemDoc) -> (ids: [String], issues: [FlowIssue])?)?,
-        validateNumbers: ((String, [Double], Int, FlowItemDoc) -> [FlowIssue])?
+        validateNumbers: ((String, [Double], Int, FlowItemDoc) -> [FlowIssue])?,
+        readSetValue: ((String, String, Int, FlowItemDoc) -> (numbers: [Double], issues: [FlowIssue]))?
     ) {
         let head: String
         var newLabel: String?
@@ -402,7 +415,7 @@ public enum FlowItems {
 
         if let colon = FlowSyntax.splitFirst(body, on: ":") {
             head = colon.head
-            if allowNumbers, let eq = FlowSyntax.splitFirst(colon.tail, on: "=") {
+            if allowNumbers, let eq = FlowSyntax.splitLast(colon.tail, on: "=") {
                 newLabel = FlowSyntax.unquote(eq.head)
                 rawNumbers = eq.tail
             } else {
@@ -444,15 +457,22 @@ public enum FlowItems {
 
         var parsedNumbers: [Double]?
         if let rawNumbers {
-            let parsed = FlowSyntax.parseNumberList(rawNumbers, line: line)
-            doc.issues.append(contentsOf: parsed.issues)
-            guard parsed.issues.isEmpty else { return }
-            if let validateNumbers {
-                let extra = validateNumbers(id, parsed.values, line, doc)
-                doc.issues.append(contentsOf: extra)
-                guard extra.isEmpty else { return }
+            if let readSetValue {
+                let parsed = readSetValue(id, rawNumbers, line, doc)
+                doc.issues.append(contentsOf: parsed.issues)
+                guard parsed.issues.isEmpty else { return }
+                parsedNumbers = parsed.numbers
+            } else {
+                let parsed = FlowSyntax.parseNumberList(rawNumbers, line: line)
+                doc.issues.append(contentsOf: parsed.issues)
+                guard parsed.issues.isEmpty else { return }
+                if let validateNumbers {
+                    let extra = validateNumbers(id, parsed.values, line, doc)
+                    doc.issues.append(contentsOf: extra)
+                    guard extra.isEmpty else { return }
+                }
+                parsedNumbers = parsed.values
             }
-            parsedNumbers = parsed.values
         }
 
         switch (newLabel, parsedNumbers) {
@@ -521,7 +541,7 @@ public enum FlowItems {
 
         if let colon = FlowSyntax.splitFirst(s, on: ":") {
             head = colon.head
-            if allowNumbers, let eq = FlowSyntax.splitFirst(colon.tail, on: "=") {
+            if allowNumbers, let eq = FlowSyntax.splitLast(colon.tail, on: "=") {
                 label = FlowSyntax.unquote(eq.head)
                 rawNumbers = eq.tail
             } else {
@@ -535,7 +555,7 @@ public enum FlowItems {
         }
 
         guard FlowSyntax.isID(head) else {
-            doc.fail(line, "cannot read this line. Write an item as `id: Label = 8` or `id = 8`")
+            doc.fail(line, badNameMessage(head: head, statement: s))
             return
         }
         if reserved.contains(head) {

@@ -618,7 +618,7 @@ private func checkArrowGeometry(source: String, label: String) throws -> [String
 
     @Test(arguments: [
         ("cells", 1, "at least one `row` or `column`"),
-        ("cells extra\nrow a: 1, 2", 1, "no extra words"),
+        ("cells extra\nrow a: 1, 2", 1, "unknown form `cells extra`"),
         ("cells\ncol a: 1, 2", 2, "did you mean `column`"),
         ("cells\nrow mem: 1, 2\nmark mem[5]: accent", 3, "has 2 cells"),
         ("cells\nrow mem: 1, 2\nmark mem[1..0]: accent", 3, "greater than end"),
