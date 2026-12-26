@@ -18,7 +18,7 @@ enum TestHost {
     private static let environment = ProcessInfo.processInfo.environment
 
     /// True for any scripted test run.
-    static let isActive = ["FLOTION_SELFTEST", "FLOTION_PERFTEST", "FLOTION_MEMTEST"].contains { environment[$0] != nil }
+    static let isActive = ["FLOTION_SELFTEST", "FLOTION_PERFTEST", "FLOTION_MEMTEST", "FLOTION_FIGURES"].contains { environment[$0] != nil }
     static let isBackground = isActive && environment["FLOTION_FOREGROUND"] != "1"
 
     /// Test runs read and write preferences here, never in the user's own domain.
