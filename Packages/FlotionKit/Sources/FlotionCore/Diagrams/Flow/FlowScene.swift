@@ -62,9 +62,29 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var forward: Bool
         /// Index of the receiving node, which pulses when the message lands.
         public var to: Int
+        /// Optional index of the sending node. When omitted, the player picks the node nearest the path start.
+        public var from: Int?
 
-        public init(edge: Int, forward: Bool, to: Int) {
-            self.edge = edge; self.forward = forward; self.to = to
+        private enum CodingKeys: String, CodingKey { case edge, forward, to, from }
+
+        public init(edge: Int, forward: Bool, to: Int, from: Int? = nil) {
+            self.edge = edge; self.forward = forward; self.to = to; self.from = from
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            edge = try c.decode(Int.self, forKey: .edge)
+            forward = try c.decode(Bool.self, forKey: .forward)
+            to = try c.decode(Int.self, forKey: .to)
+            from = try c.decodeIfPresent(Int.self, forKey: .from)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(edge, forKey: .edge)
+            try c.encode(forward, forKey: .forward)
+            try c.encode(to, forKey: .to)
+            if let from { try c.encode(from, forKey: .from) }
         }
     }
     /// Simple primitives drawn behind (`back`) or in front of (`front`) graph elements.

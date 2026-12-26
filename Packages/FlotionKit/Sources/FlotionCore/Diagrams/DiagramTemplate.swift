@@ -610,6 +610,12 @@ public enum DiagramTemplate {
             return best;
           }
 
+          function senderNode(send) {
+            if (send.from != null && nodes[send.from]) return nodes[send.from];
+            const path = send.forward ? edges[send.edge].hi : edges[send.edge].lo;
+            return nodeAt(path.getPointAtLength(send.forward ? 0 : path.getTotalLength()));
+          }
+
           function updateNode(n, state, animate, direction, highlight) {
             const changed = n.label.textContent !== state.label || n.tag.textContent !== state.tag ||
                             (n.e.dataset.tone || null) !== (state.tone || null);
@@ -649,10 +655,7 @@ public enum DiagramTemplate {
             const receivers = new Set(animate ? step.sends.map(send => send.to) : []);
             const carriers = new Set(animate ? step.sends.map(send => send.edge) : []);
             // A sender lights at once; a receiver when its message lands.
-            const senders = new Set(step.sends.map(send => {
-              const path = send.forward ? edges[send.edge].hi : edges[send.edge].lo;
-              return nodes.indexOf(nodeAt(path.getPointAtLength(send.forward ? 0 : path.getTotalLength())));
-            }));
+            const senders = new Set(step.sends.map(send => nodes.indexOf(senderNode(send))));
             step.nodes.forEach((s, k) => {
               const n = nodes[k];
               n.e.classList.toggle('off', !s.on);
@@ -696,7 +699,7 @@ public enum DiagramTemplate {
                 const length = path.getTotalLength();
                 const duration = Math.min(M.travelMax, Math.max(M.travelMin, length * M.travelPerPx));
                 maxDuration = Math.max(maxDuration, duration);
-                const sender = nodeAt(path.getPointAtLength(send.forward ? 0 : length)), receiver = nodes[send.to];
+                const sender = senderNode(send), receiver = nodes[send.to];
                 travel(send, tokens, path, length, startAt, duration, () => {
                   setLive(edge, true);
                   // A faint ring as the sender emits, guarded so fan-out emits a single ring.
