@@ -125,20 +125,8 @@ private enum CellsTreemap {
         return (layout(doc), [])
     }
 
-    private struct WidthCache {
-        private var cache: [String: Double] = [:]
-        mutating func width(_ text: String, size: Double, medium: Bool) -> Double {
-            if text.isEmpty { return 0 }
-            let key = "\(medium ? "m" : "r")\(Int(size)):\(text)"
-            if let hit = cache[key] { return hit }
-            let w = FlowText.width(text, size: size, medium: medium)
-            cache[key] = w
-            return w
-        }
-    }
-
     private static func layout(_ doc: FlowItemDoc) -> FlowScene {
-        var measurer = WidthCache()
+        var measurer = Cells.WidthCache()
         let states = doc.states()
         let unitSuffix = doc.unit.map { " \($0)" } ?? ""
         let itemCount = doc.items.count

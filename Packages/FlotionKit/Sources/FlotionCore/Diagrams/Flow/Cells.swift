@@ -191,32 +191,15 @@ enum Cells {
         let h: Double
     }
 
+    /// Per-figure memo over `FlowText.width`: the same label is measured once per layout.
     struct WidthCache {
-        // CoreText font lookup dominates cold layout time; cache the three immutable fonts once.
-        private static let fonts = Mutex<[Int: CTFont]>([:])
         private var cache: [String: Double] = [:]
-
-        private static func font(size: Double, medium: Bool) -> CTFont {
-            let key = Int(size) * 2 + (medium ? 1 : 0)
-            return fonts.withLock { table in
-                if let hit = table[key] { return hit }
-                var f = CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica Neue" as CFString, size, nil)
-                if medium {
-                    let traits = [kCTFontTraitsAttribute: [kCTFontWeightTrait: 0.23]] as CFDictionary
-                    f = CTFontCreateWithFontDescriptor(CTFontDescriptorCreateCopyWithAttributes(CTFontCopyFontDescriptor(f), traits), size, nil)
-                }
-                table[key] = f
-                return f
-            }
-        }
 
         mutating func width(_ text: String, size: Double, medium: Bool) -> Double {
             if text.isEmpty { return 0 }
             let key = "\(medium ? "m" : "r")\(Int(size)):\(text)"
             if let hit = cache[key] { return hit }
-            let font = Self.font(size: size, medium: medium)
-            let string = NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
-            let w = ceil(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil) * 1.03)
+            let w = FlowText.width(text, size: size, medium: medium)
             cache[key] = w
             return w
         }
