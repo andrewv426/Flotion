@@ -220,6 +220,30 @@ public enum DiagramTemplate {
         .node[data-tone="muted"] .shape { stroke: var(--fl-line); stroke-dasharray: 3 3; }
         .node[data-tone="muted"] .label { fill: var(--fl-muted); }
 
+        .node.shape-start .shape { fill: var(--fl-muted); stroke: var(--fl-muted); }
+        .node.shape-start.active .shape { fill: var(--fl-text); stroke: var(--fl-text); }
+        .node.shape-start[data-tone]:not([data-tone="muted"]) .shape { fill: var(--tone); stroke: var(--tone); }
+        .node.shape-start[data-tone="muted"] .shape { fill: var(--fl-line); stroke: var(--fl-line); stroke-dasharray: none; }
+        .end-core { fill: var(--fl-muted); transition: fill .26s ease; }
+        .node.shape-end.active .end-core { fill: var(--fl-text); }
+        .node.shape-end[data-tone]:not([data-tone="muted"]) .end-core { fill: var(--tone); }
+        .node.shape-end[data-tone="muted"] .end-core { fill: var(--fl-line); }
+
+        .tsep { stroke: var(--fl-rule); stroke-width: 1; }
+        .trow-bg { fill: transparent; transition: fill .24s ease; }
+        .trow[data-tone="accent"] { --tone: var(--fl-accent); --area: var(--fl-area-accent); }
+        .trow[data-tone="good"] { --tone: var(--fl-good); --area: var(--fl-area-good); }
+        .trow[data-tone="warn"] { --tone: var(--fl-warn); --area: var(--fl-area-warn); }
+        .trow[data-tone="bad"] { --tone: var(--fl-bad); --area: var(--fl-area-bad); }
+        .trow[data-tone="muted"] { --tone: var(--fl-muted); --area: var(--fl-area-muted); }
+        .trow[data-tone] .trow-bg { fill: var(--area); }
+        .trow[data-tone]:not([data-tone="muted"]) .tname { fill: var(--tone); font-weight: 500; }
+        .trow[data-tone]:not([data-tone="muted"]) .ttype { fill: var(--tone); opacity: .82; }
+        .tname { fill: var(--fl-text); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .ttype { fill: var(--fl-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .eend { fill: var(--fl-muted); font-size: 11px; font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--fl-bg);
+                stroke-width: 4px; stroke-linejoin: round; transition: opacity .26s var(--motion-ease); }
+
         .line { fill: none; stroke: var(--fl-line); stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round;
                 transition: stroke .18s ease, stroke-width .18s ease, stroke-dashoffset .32s ease; }
         .edge.solid .line { stroke-dasharray: 1; stroke-dashoffset: 0; }
@@ -380,17 +404,48 @@ public enum DiagramTemplate {
             direction('both', d.lineBoth, [d.headHi, d.headLo]);
             direction('none', d.lineNone, []);
             const label = gLabels.appendChild(el('text', { class: 'elabel' + (d.inGroup ? ' in-group' : ''), x: d.lx, y: d.ly, dy: '.35em', 'text-anchor': d.anchor }));
-            return { e, hi, lo, label, lift: null };
+            const ends = [];
+            if (d.fromText) ends.push(gLabels.appendChild(el('text', { class: 'eend', x: d.fx, y: d.fy, dy: '.35em', 'text-anchor': d.fa || 'start' }, d.fromText)));
+            if (d.toText) ends.push(gLabels.appendChild(el('text', { class: 'eend', x: d.tx, y: d.ty, dy: '.35em', 'text-anchor': d.ta || 'start' }, d.toText)));
+            return { e, hi, lo, label, ends, lift: null };
           });
           const nodes = S.nodes.map(d => {
-            const e = gNodes.appendChild(el('g', { class: 'node', transform: 'translate(' + d.x + ',' + d.y + ')' }));
+            const cls = 'node' + (d.kind ? ' shape-' + d.kind : '');
+            const e = gNodes.appendChild(el('g', { class: cls, transform: 'translate(' + d.x + ',' + d.y + ')' }));
             const inner = e.appendChild(el('g', { class: 'inner' }));
             const ring = el('path', { class: 'ring', d: d.d });
-            const label = el('text', { class: 'label', 'text-anchor': 'middle', dy: '.35em', y: d.sink });
-            const tag = el('text', { class: 'tag', 'text-anchor': 'middle', dy: '.35em', y: d.sink + 10 });
             const shape = el('path', { class: 'shape', d: d.d });
-            inner.append(shape, ring, label, tag);
-            return { e, inner, shape, ring, label, tag, x: d.x, y: d.y };
+            let label, tag, rowEls = [];
+            if (d.kind === 'table') {
+              const hw = d.w / 2, hh = d.h / 2, headerH = d.headerH, rowH = d.rowH;
+              const titleY = -hh + headerH / 2;
+              const sep = el('line', { class: 'tsep', x1: -hw, y1: -hh + headerH, x2: hw, y2: -hh + headerH });
+              label = el('text', { class: 'label', 'text-anchor': 'middle', dy: '.35em', y: titleY });
+              tag = el('text', { class: 'tag', 'text-anchor': 'middle', dy: '.35em', y: titleY + 10 });
+              inner.append(shape, ring, sep);
+              (d.rows || []).forEach((row, r) => {
+                const ry = -hh + headerH + r * rowH;
+                const rg = el('g', { class: 'trow' });
+                rg.appendChild(el('rect', { class: 'trow-bg', x: -hw + 2, y: ry + 2, width: d.w - 4, height: rowH - 2, rx: 2 }));
+                rg.appendChild(el('text', { class: 'tname', x: -hw + 12, y: ry + rowH / 2 + 1, dy: '.35em', 'text-anchor': 'start' }, row.name));
+                if (row.type) rg.appendChild(el('text', { class: 'ttype', x: hw - 12, y: ry + rowH / 2 + 1, dy: '.35em', 'text-anchor': 'end' }, row.type));
+                inner.appendChild(rg);
+                rowEls.push(rg);
+              });
+              inner.append(label, tag);
+            } else if (d.kind === 'start' || d.kind === 'end') {
+              const lx = d.lx ?? 0, ly = d.ly ?? 0, la = d.la || 'middle';
+              label = el('text', { class: 'label', 'text-anchor': la, dy: '.35em', x: lx, y: ly });
+              tag = el('text', { class: 'tag', 'text-anchor': la, dy: '.35em', x: lx, y: ly });
+              inner.append(shape);
+              if (d.kind === 'end') inner.appendChild(el('circle', { class: 'end-core', r: 5, cx: 0, cy: 0 }));
+              inner.append(ring, label, tag);
+            } else {
+              label = el('text', { class: 'label', 'text-anchor': 'middle', dy: '.35em', y: d.sink });
+              tag = el('text', { class: 'tag', 'text-anchor': 'middle', dy: '.35em', y: d.sink + 10 });
+              inner.append(shape, ring, label, tag);
+            }
+            return { e, inner, shape, ring, label, tag, x: d.x, y: d.y, kind: d.kind, ly: d.ly ?? 0, rowEls };
           });
           const stations = $('dots'), fill = $('fill');
           const dots = S.steps.map((step, i) => {
@@ -611,12 +666,24 @@ public enum DiagramTemplate {
           }
 
           function updateNode(n, state, animate, direction, highlight) {
+            const tonesChanged = (n.rowEls || []).some((rg, r) => (rg.dataset.tone || null) !== (state.rowTones?.[r] || null));
             const changed = n.label.textContent !== state.label || n.tag.textContent !== state.tag ||
-                            (n.e.dataset.tone || null) !== (state.tone || null);
+                            (n.e.dataset.tone || null) !== (state.tone || null) || tonesChanged;
             if (state.tone) n.e.dataset.tone = state.tone; else delete n.e.dataset.tone;
             updateText(n.label, state.label, animate, direction * 4);
             updateText(n.tag, state.tag, animate, direction * 5);
-            n.label.style.transform = state.tag ? 'translateY(-8px)' : '';
+            if (n.kind === 'start' || n.kind === 'end') {
+              n.tag.setAttribute('y', state.label ? n.ly + 15 : n.ly);
+              n.label.style.transform = '';
+            } else {
+              n.label.style.transform = state.tag ? 'translateY(-8px)' : '';
+            }
+            if (n.rowEls?.length) {
+              n.rowEls.forEach((rg, r) => {
+                const t = state.rowTones?.[r];
+                if (t) rg.dataset.tone = t; else delete rg.dataset.tone;
+              });
+            }
             n.e.classList.toggle('active', state.active);
             if (animate && highlight && changed && state.on && !state.dim) pulse(n.ring, M.changeOpacity);
           }
@@ -671,6 +738,7 @@ public enum DiagramTemplate {
               e.e.classList.toggle('at-none', s.heads === 'none');
               e.label.classList.toggle('off', !s.on);
               e.label.classList.toggle('dim', s.dim);
+              e.ends.forEach(et => { et.classList.toggle('off', !s.on); et.classList.toggle('dim', s.dim); });
               // An arrow carrying a message lights up as the message leaves, not before.
               setLive(e, s.live && !carriers.has(k));
               updateText(e.label, s.label, animate, direction * 4);
