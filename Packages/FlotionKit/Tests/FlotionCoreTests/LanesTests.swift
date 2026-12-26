@@ -836,6 +836,19 @@ enum LanesGitHistory {
                 }
             }
         }
+        // No git line runs through a commit label; a label may sit at its own commit's dot only.
+        let labels: [LanesGeo.Box] = scene.marks.indices.compactMap { mi in
+            let st = marks[mi]
+            guard scene.marks[mi].role == .value, st.on, !st.text.isEmpty else { return nil }
+            return LanesTestGeo.boxForMark(scene.marks[mi], st)
+        }
+        for (i, segs) in lines.enumerated() {
+            for seg in segs {
+                for box in labels {
+                    #expect(!box.padded(-0.5).intersectsSegment(seg.a, seg.b), "\(label): line \(i) runs through a commit label at \(box)")
+                }
+            }
+        }
         for (i, segs) in lines.enumerated() {
             for seg in segs {
                 for dot in dots where hypot(dot.x - seg.a.x, dot.y - seg.a.y) > 0.5 && hypot(dot.x - seg.b.x, dot.y - seg.b.y) > 0.5 {
