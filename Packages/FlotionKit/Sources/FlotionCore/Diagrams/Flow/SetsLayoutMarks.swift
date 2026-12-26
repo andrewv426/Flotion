@@ -121,7 +121,7 @@ extension SetsLayout.Context {
         leaders: (sets: [Int: String], regions: [SetsLayout.LeaderSlot: SetsLayout.LeaderRoute]),
         frame: SetsLayout.Frame
     ) -> [FlowScene.Step] {
-        let states = model.doc.states()
+        let states = model.states
         let boxPath = frame.boxRect.map(SetsGeometry.rectPath) ?? ""
         let circlePaths = model.circles.map(SetsGeometry.circlePath)
         var regionPathCache: [SetsLayout.PathCacheKey: String] = [:]

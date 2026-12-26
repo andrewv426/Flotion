@@ -98,6 +98,8 @@ struct SetsModel: Sendable {
     /// Maps each step index (0..<max(1, steps.count)) to exact ordered mark operations
     /// so overlapping marks always obey "later mark wins" accurately.
     var stepMaskTones: [[Int: String]]
+    /// The FlowItems picture at every step, computed once and shared with the layout.
+    var states: [FlowItemState]
 }
 
 enum SetsForm {
@@ -492,7 +494,8 @@ enum SetsForm {
             universeLabel: universeLabel,
             showBox: showBox,
             doc: doc,
-            stepMaskTones: stepMaskTones
+            stepMaskTones: stepMaskTones,
+            states: states
         )
         return (SetsLayout.layout(model), [])
     }
