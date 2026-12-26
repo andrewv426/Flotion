@@ -8,7 +8,9 @@ import WebKit
 /// or putting anything on screen.
 @MainActor
 enum FigureRenderer {
-    static func run(input: String, output: String, widths: [Double] = [708, 390]) async -> Int32 {
+    /// With `motion`, renders what plays between steps instead: frames through every change of step, at the
+    /// first width only.
+    static func run(input: String, output: String, motion: Bool = false, widths: [Double] = [708, 390]) async -> Int32 {
         let fm = FileManager.default
         let inputURL = URL(fileURLWithPath: input)
         let outputURL = URL(fileURLWithPath: output)
@@ -73,7 +75,7 @@ enum FigureRenderer {
             }
 
             let html = DiagramTemplate.flowDocument(scene)
-            for width in widths {
+            for width in motion ? Array(widths.prefix(1)) : widths {
                 let totalWidth = width + 2 * DiagramTemplate.flowBleed
                 let height = max(40, scene.displayHeight(forWidth: width))
                 win.setContentSize(NSSize(width: totalWidth, height: height))
@@ -98,6 +100,39 @@ enum FigureRenderer {
                 let bgColor = appearance == "dark"
                     ? NSColor(srgbRed: 0x18 / 255.0, green: 0x17 / 255.0, blue: 0x15 / 255.0, alpha: 1)
                     : NSColor(srgbRed: 0xFC / 255.0, green: 0xFB / 255.0, blue: 0xF8 / 255.0, alpha: 1)
+                let config = WKSnapshotConfiguration()
+                config.rect = NSRect(x: 0, y: 0, width: totalWidth, height: height)
+                func write(_ name: String) async {
+                    guard let image = try? await web.takeSnapshot(configuration: config),
+                          let png = Self.flattenPNG(image, background: bgColor) else {
+                        fputs("figures: snapshot failed for \(name)\n", stderr)
+                        exitCode = 1
+                        return
+                    }
+                    do {
+                        try png.write(to: outputURL.appendingPathComponent(name + ".png"))
+                    } catch {
+                        fputs("figures: failed writing \(name).png: \(error.localizedDescription)\n", stderr)
+                        exitCode = 1
+                    }
+                }
+                if motion {
+                    _ = try? await web.evaluateJavaScript(
+                        "document.documentElement.style.background = document.body.style.background = '\(bg)';" + Self.heldClock)
+                    let count = scene.steps.count
+                    // Every step forward, then back to the first, as pressing Play at the end does.
+                    for step in count > 1 ? Array(1..<count) + [0] : [] {
+                        let from = step == 0 ? count - 1 : step - 1
+                        _ = try? await web.evaluateJavaScript("window.flotion.go(\(step)); heldClock.start()")
+                        let sends = step > 0 && !scene.steps[step].sends.isEmpty
+                        for time in sends ? Self.sendFrames : Self.changeFrames {
+                            _ = try? await web.evaluateJavaScript("heldClock.advance(\(time))")
+                            await write("\(stem)-\(from)to\(step)-\(String(format: "%04d", time))ms-\(appearance)")
+                        }
+                        _ = try? await web.evaluateJavaScript("heldClock.advance(4000)")
+                    }
+                    continue
+                }
                 for step in 0..<max(1, scene.steps.count) {
                     _ = try? await web.evaluateJavaScript("""
                         (() => {
@@ -113,28 +148,48 @@ enum FigureRenderer {
                     try? await Task.sleep(for: .milliseconds(60))
                     // Finish any rAF-driven morph that started on the step change.
                     _ = try? await web.evaluateJavaScript("document.getAnimations().forEach(a => a.finish())")
-                    let config = WKSnapshotConfiguration()
-                    config.rect = NSRect(x: 0, y: 0, width: totalWidth, height: height)
-                    guard let image = try? await web.takeSnapshot(configuration: config),
-                          let png = Self.flattenPNG(image, background: bgColor) else {
-                        fputs("figures: snapshot failed for \(stem) step \(step)\n", stderr)
-                        exitCode = 1
-                        continue
-                    }
-                    let name = scene.stepped
-                        ? "\(stem)-step\(step)-\(appearance)-\(Int(width)).png"
-                        : "\(stem)-\(appearance)-\(Int(width)).png"
-                    do {
-                        try png.write(to: outputURL.appendingPathComponent(name))
-                    } catch {
-                        fputs("figures: failed writing \(name): \(error.localizedDescription)\n", stderr)
-                        exitCode = 1
-                    }
+                    await write(scene.stepped
+                        ? "\(stem)-step\(step)-\(appearance)-\(Int(width))"
+                        : "\(stem)-\(appearance)-\(Int(width))")
                 }
             }
         }
         return exitCode
     }
+
+    /// Milliseconds after the change at which a frame is taken.
+    private static let changeFrames = [0, 50, 100, 150, 220, 320, 450, 700]
+    private static let sendFrames = [0, 100, 200, 350, 500, 700, 900, 1100, 1300]
+
+    /// Replaces the page's clock with one that moves only when told to, so a frame shows an exact moment
+    /// however slowly snapshots are taken. It drives the player's own frames, CSS transitions and Web Animations.
+    private static let heldClock = """
+        window.heldClock = (() => {
+          let now = 0, began = 0, frames = [];
+          const starts = new Map();
+          performance.now = () => now;
+          window.requestAnimationFrame = f => frames.push(f);
+          const place = () => {
+            for (const a of document.getAnimations()) {
+              if (!starts.has(a)) { a.pause(); starts.set(a, now); }
+              const t = now - starts.get(a);
+              if (t >= a.effect.getComputedTiming().endTime) a.finish(); else a.currentTime = t;
+            }
+          };
+          return {
+            start() { began = now; place(); },
+            advance(time) {
+              while (now < began + time) {
+                now = Math.min(now + 1000 / 60, began + time);
+                const due = frames;
+                frames = [];
+                due.forEach(f => f(now));
+                place();
+              }
+            },
+          };
+        })();
+        """
 
     private static func flattenPNG(_ image: NSImage, background: NSColor) -> Data? {
         guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }

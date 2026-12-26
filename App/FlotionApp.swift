@@ -126,7 +126,10 @@ struct FlotionApp: App {
                     if !reopened,
                        let input = ProcessInfo.processInfo.environment["FLOTION_FIGURES"],
                        let output = ProcessInfo.processInfo.environment["FLOTION_FIGURES_OUT"] {
-                        let status = await FigureRenderer.run(input: input, output: output)
+                        let status = await FigureRenderer.run(
+                            input: input, output: output,
+                            motion: ProcessInfo.processInfo.environment["FLOTION_FIGURES_MOTION"] != nil
+                        )
                         exit(status)
                     }
                     #endif

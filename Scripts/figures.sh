@@ -2,12 +2,20 @@
 # Renders one .flow file or a folder of .flow files to PNGs in an off-screen WKWebView,
 # every step, light and dark, at 708 pt and 390 pt wide.
 # Shows nothing on screen and never opens the user's database.
-# Usage: Scripts/figures.sh <file.flow or folder> <out folder>
+# With --motion it renders what plays between steps instead: frames through every change of step, light, 708 pt.
+# Usage: Scripts/figures.sh [--motion] <file.flow or folder> <out folder>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+APPEARANCES="light dark"
+if [[ ${1:-} == --motion ]]; then
+  export FLOTION_FIGURES_MOTION=1
+  APPEARANCES=light
+  shift
+fi
+
 if [[ $# -ne 2 ]]; then
-  echo "usage: Scripts/figures.sh <file.flow or folder> <out folder>" >&2
+  echo "usage: Scripts/figures.sh [--motion] <file.flow or folder> <out folder>" >&2
   exit 2
 fi
 
@@ -21,7 +29,7 @@ mkdir -p "$OUT"
 ABS_IN=$(cd "$(dirname "$IN")" && pwd)/$(basename "$IN")
 ABS_OUT=$(cd "$OUT" && pwd)
 
-for APPEARANCE in light dark; do
+for APPEARANCE in $APPEARANCES; do
   FLOTION_FIGURES="$ABS_IN" FLOTION_FIGURES_OUT="$ABS_OUT" FLOTION_APPEARANCE="$APPEARANCE" \
     "$APP" -ApplePersistenceIgnoreState YES >/dev/null 2>"$ABS_OUT/.figures-$APPEARANCE.log" || {
       cat "$ABS_OUT/.figures-$APPEARANCE.log" >&2
