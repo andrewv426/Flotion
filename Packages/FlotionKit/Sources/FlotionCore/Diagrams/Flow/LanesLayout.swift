@@ -117,11 +117,9 @@ enum LanesLayout {
 
         // Collect all text boxes so vertical grid lines and `at` marker lines never pass through text.
         var allTextBoxes = placedMarkers.filter { !$0.marker.label.isEmpty }.map(\.textBox)
-        for pb in placedBars {
-            allTextBoxes.append(pb.box)
-            if !pb.labelInside {
-                allTextBoxes.append(pb.textBox)
-            }
+        // Bars are not blockers: they are opaque and sit above the lines, so lines run unbroken behind them.
+        for pb in placedBars where !pb.labelInside {
+            allTextBoxes.append(pb.textBox)
         }
         for ps in placedSignals {
             for bl in ps.labels {

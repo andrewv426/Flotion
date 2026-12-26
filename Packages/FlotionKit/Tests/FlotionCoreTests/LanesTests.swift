@@ -440,6 +440,26 @@ private enum LanesTestGeo {
         #expect(labels.filter { second[$0].tone == "good" }.map { second[$0].text } == ["P1", "P1 · waiting"])
     }
 
+    /// Vertical grid lines run unbroken behind bars, including bars that only appear in a later step.
+    @Test func gridLinesRunUnbrokenBehindBars() throws {
+        let source = """
+            lanes
+            cpu: CPU
+            on cpu: A = 0..4, B = 4..8
+            step "Later": Another bar appears.
+              on cpu: C = 8..10
+            """
+        let scene = try FlowScene(source: source)
+        let verticals = scene.marks.indices
+            .filter { scene.marks[$0].role == .grid }
+            .map { scene.steps[0].marks[$0].d }
+            .filter { $0.contains("V") && !$0.contains("H") }
+        #expect(verticals.count >= 4)
+        for d in verticals {
+            #expect(d.filter { $0 == "M" }.count == 1, "\(d)")
+        }
+    }
+
     @Test func laneTargetConnectsOneLanesBarToAnother() throws {
         let source = """
             lanes
