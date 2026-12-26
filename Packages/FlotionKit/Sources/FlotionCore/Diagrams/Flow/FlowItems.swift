@@ -264,6 +264,7 @@ public enum FlowItems {
         readLine: ((FlowLine, Int, inout FlowItemDoc) -> Bool)? = nil,
         resolveTarget: ((String, Int, FlowItemDoc) -> (ids: [String], issues: [FlowIssue])?)? = nil,
         validateNumbers: ((String, [Double], Int, FlowItemDoc) -> [FlowIssue])? = nil,
+        readSetValue: ((String, String, Int, FlowItemDoc) -> (numbers: [Double], issues: [FlowIssue]))? = nil,
         finish: ((inout FlowItemDoc) -> Void)? = nil
     ) -> FlowItemDoc {
         var doc = FlowItemDoc()
@@ -314,7 +315,7 @@ public enum FlowItems {
             }
             if sharedVerbs.contains(word), !rest.hasPrefix(":"), !rest.hasPrefix("=") {
                 readVerb(word, body: rest, line: line.number, step: step, allowNumbers: allowNumbers,
-                         doc: &doc, resolveTarget: resolveTarget, validateNumbers: validateNumbers)
+                         doc: &doc, resolveTarget: resolveTarget, validateNumbers: validateNumbers, readSetValue: readSetValue)
                 continue
             }
             if let readLine, readLine(line, step, &doc) {
@@ -343,7 +344,8 @@ public enum FlowItems {
         allowNumbers: Bool,
         doc: inout FlowItemDoc,
         resolveTarget: ((String, Int, FlowItemDoc) -> (ids: [String], issues: [FlowIssue])?)?,
-        validateNumbers: ((String, [Double], Int, FlowItemDoc) -> [FlowIssue])?
+        validateNumbers: ((String, [Double], Int, FlowItemDoc) -> [FlowIssue])?,
+        readSetValue: ((String, String, Int, FlowItemDoc) -> (numbers: [Double], issues: [FlowIssue]))?
     ) {
         if step < 0 && !preStepVerbs.contains(verb) {
             doc.fail(line, "`\(verb)` only works inside a step")
@@ -381,7 +383,7 @@ public enum FlowItems {
             doc.appendOp(.mark(ids, parsed.tone), step: step)
         case "set":
             readSet(body: body, line: line, step: step, allowNumbers: allowNumbers,
-                    doc: &doc, resolveTarget: resolveTarget, validateNumbers: validateNumbers)
+                    doc: &doc, resolveTarget: resolveTarget, validateNumbers: validateNumbers, readSetValue: readSetValue)
         default:
             break
         }
@@ -394,7 +396,8 @@ public enum FlowItems {
         allowNumbers: Bool,
         doc: inout FlowItemDoc,
         resolveTarget: ((String, Int, FlowItemDoc) -> (ids: [String], issues: [FlowIssue])?)?,
-        validateNumbers: ((String, [Double], Int, FlowItemDoc) -> [FlowIssue])?
+        validateNumbers: ((String, [Double], Int, FlowItemDoc) -> [FlowIssue])?,
+        readSetValue: ((String, String, Int, FlowItemDoc) -> (numbers: [Double], issues: [FlowIssue]))?
     ) {
         let head: String
         var newLabel: String?
@@ -444,15 +447,22 @@ public enum FlowItems {
 
         var parsedNumbers: [Double]?
         if let rawNumbers {
-            let parsed = FlowSyntax.parseNumberList(rawNumbers, line: line)
-            doc.issues.append(contentsOf: parsed.issues)
-            guard parsed.issues.isEmpty else { return }
-            if let validateNumbers {
-                let extra = validateNumbers(id, parsed.values, line, doc)
-                doc.issues.append(contentsOf: extra)
-                guard extra.isEmpty else { return }
+            if let readSetValue {
+                let parsed = readSetValue(id, rawNumbers, line, doc)
+                doc.issues.append(contentsOf: parsed.issues)
+                guard parsed.issues.isEmpty else { return }
+                parsedNumbers = parsed.numbers
+            } else {
+                let parsed = FlowSyntax.parseNumberList(rawNumbers, line: line)
+                doc.issues.append(contentsOf: parsed.issues)
+                guard parsed.issues.isEmpty else { return }
+                if let validateNumbers {
+                    let extra = validateNumbers(id, parsed.values, line, doc)
+                    doc.issues.append(contentsOf: extra)
+                    guard extra.isEmpty else { return }
+                }
+                parsedNumbers = parsed.values
             }
-            parsedNumbers = parsed.values
         }
 
         switch (newLabel, parsedNumbers) {

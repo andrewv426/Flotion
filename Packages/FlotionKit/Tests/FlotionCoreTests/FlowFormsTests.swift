@@ -255,6 +255,29 @@ import Testing
         #expect(html.contains(".mark.halo text"))
         #expect(html.contains("d.halo ? ' halo' : ''"))
     }
+
+    @Test func supportsCustomSetValueHook() {
+        var payloads: [String] = []
+        let body = FlowBody(form: "expr", lines: FlowSyntax.lines("""
+            f: Base
+            step "Shift"
+              set f: Shifted = x + 1
+            step "Bad"
+              set f = bad
+            """))
+        let doc = FlowItems.parse(
+            body,
+            readSetValue: { _, raw, line, _ in
+                if raw == "bad" { return ([], [FlowIssue(line: line, message: "bad payload")]) }
+                payloads.append(raw)
+                return ([Double(payloads.count)], [])
+            }
+        )
+        #expect(doc.issues.count == 1 && doc.issues[0].line == 5 && doc.issues[0].message == "bad payload")
+        #expect(payloads == ["x + 1"])
+        let state = doc.states()[0].items[0]
+        #expect(state.label == "Shifted" && state.numbers == [1] && state.active)
+    }
 }
 
 @Suite struct PlotPieTests {
