@@ -17,6 +17,8 @@ public enum FlowParser {
     public static let maxEdges = 200
     public static let maxSteps = 60
 
+    private static let directionAliases = ["lr": "right", "tb": "down", "td": "down", "horizontal": "right", "vertical": "down"]
+
     public static func parse(_ source: String) -> (diagram: FlowDiagram, issues: [FlowIssue]) {
         var reader = Reader()
         for (index, line) in source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
@@ -24,6 +26,26 @@ public enum FlowParser {
         }
         reader.finish()
         return (reader.diagram, reader.issues)
+    }
+
+    static func directionIssue(
+        for rest: String,
+        line: Int,
+        flowFormNames: [String] = FlowForms.all.map(\.name).filter { $0.hasPrefix("flow ") }
+    ) -> FlowIssue {
+        let value = rest.lowercased()
+        if flowFormNames.isEmpty {
+            let alias = directionAliases[value]
+            return FlowIssue(line: line, message: "direction must be `right` or `down`" + (alias.map { ", did you mean `flow \($0)`?" } ?? ""))
+        }
+        let subforms = flowFormNames.map { String($0.dropFirst("flow ".count)) }
+        let options = ["right", "down"] + subforms
+        let word = value.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? value
+        let guess = directionAliases[value] ?? directionAliases[word] ?? FlowSyntax.closest(word, in: options)
+        let listed = options.map { "`flow \($0)`" }.joined(separator: ", ")
+        let lead = rest.isEmpty ? "missing `flow` direction or form" : "unknown form `flow \(rest)`"
+        let guessText = guess.map { ", did you mean `flow \($0)`?" } ?? ""
+        return FlowIssue(line: line, message: "\(lead). Expected one of \(listed)" + guessText)
     }
 }
 
@@ -81,8 +103,7 @@ private struct Reader {
     private mutating func readDirection(_ rest: String, _ line: Int) {
         let value = rest.lowercased()
         if let direction = FlowDiagram.Direction(rawValue: value) { diagram.direction = direction; return }
-        let alias = ["lr": "right", "tb": "down", "td": "down", "horizontal": "right", "vertical": "down"][value]
-        fail(line, "direction must be `right` or `down`" + (alias.map { ", did you mean `flow \($0)`?" } ?? ""))
+        issues.append(FlowParser.directionIssue(for: rest, line: line))
     }
 
     private mutating func readGroup(_ rest: String, _ line: Int) {
