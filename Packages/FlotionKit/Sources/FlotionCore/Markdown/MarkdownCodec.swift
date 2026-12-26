@@ -15,7 +15,7 @@ public enum MarkdownCodec {
 
     public static func parse(_ markdown: String) -> [Block] {
         var out: [Block] = []
-        appendBlocks(Document(parsing: markdown).children, depth: 0, into: &out)
+        appendBlocks(Document(parsing: markdown, options: .disableSmartOpts).children, depth: 0, into: &out)
         return out
     }
 
@@ -34,7 +34,7 @@ public enum MarkdownCodec {
                     case .close:
                         open = max(0, open - 1)
                     case .markdown(let text):
-                        appendBlocks(Document(parsing: text).children, depth: depth + open, into: &out)
+                        appendBlocks(Document(parsing: text, options: .disableSmartOpts).children, depth: depth + open, into: &out)
                     }
                 }
             } else {
@@ -76,7 +76,7 @@ public enum MarkdownCodec {
         let line = title.replacing(/\s*\n\s*/, with: " ").trimmingCharacters(in: .whitespaces)
             .replacing(/<br\s*\/?>/.ignoresCase(), with: "\\\n")
         // Text in front keeps Markdown from reading the line as a block; it is taken off again.
-        guard !line.isEmpty, let paragraph = Document(parsing: "x " + line).child(at: 0) as? Paragraph else { return [] }
+        guard !line.isEmpty, let paragraph = Document(parsing: "x " + line, options: .disableSmartOpts).child(at: 0) as? Paragraph else { return [] }
         var out = runs(of: paragraph)
         out[0].text.removeFirst(min(2, out[0].text.count))
         return out.normalized()

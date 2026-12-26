@@ -126,6 +126,45 @@ private func roundTrip(_ blocks: [Block], sourceLocation: SourceLocation = #_sou
         #expect(blocks[11].plainText.contains("|1|2|"), "tables degrade to plain text, not dropped")
     }
 
+    // Text sent as Markdown is stored as sent: no smart dashes, ellipses or curly quotes.
+    static let punctuation = #"run --flag a---b wait... it's "quoted" and 'single'"#
+
+    @Test func punctuationIsKeptAsWritten() {
+        let p = Self.punctuation
+        let blocks = MarkdownCodec.parse("""
+            # \(p)
+
+            \(p)
+
+            - \(p)
+
+            **\(p)**
+
+            [\(p)](https://example.com)
+            """)
+        #expect(blocks.map(\.type) == [.heading1, .paragraph, .bullet, .paragraph, .paragraph])
+        #expect(blocks.map(\.plainText) == Array(repeating: p, count: 5))
+        #expect(blocks[3].runs == [TextRun(p, marks: .bold)])
+        #expect(blocks[4].runs == [TextRun(p, link: "https://example.com")])
+    }
+
+    @Test func punctuationRoundTrips() {
+        let p = Self.punctuation
+        roundTrip([
+            Block(.heading2, p),
+            Block(.paragraph, p),
+            Block(.paragraph, "--flag at the start of a line"),
+            Block(.bullet, p),
+            Block(type: .paragraph, runs: [TextRun("see "), TextRun(p, marks: .bold), TextRun(" and "), TextRun(p, link: "https://example.com")]),
+        ])
+    }
+
+    @Test func typedTypographyIsKept() {
+        let typed = "it\u{2019}s \u{201C}curly\u{201D} \u{2018}single\u{2019} en\u{2013}dash em\u{2014}dash wait\u{2026}"
+        #expect(MarkdownCodec.parse(typed).map(\.plainText) == [typed])
+        roundTrip([Block(.paragraph, typed), Block(.bullet, typed)])
+    }
+
     @Test func unanchoredDepthDoesNotBecomeACodeBlock() {
         // A depth-1 paragraph with no list above it must not render as 4-space-indented code.
         let markdown = MarkdownCodec.render([Block(.paragraph, "orphan", depth: 1)])
