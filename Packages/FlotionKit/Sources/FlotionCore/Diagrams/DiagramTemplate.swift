@@ -37,7 +37,7 @@ public enum DiagramTemplate {
                   --fl-area-warn: rgba(221,170,76,0.24); --fl-area-bad: rgba(232,143,134,0.24); --fl-area-muted: rgba(233,230,223,0.08); }
         }
         html, body { margin: 0; height: 100%; background: transparent; color: var(--fl-text);
-                     font-family: var(--fl-font); font-size: 14px; -webkit-font-smoothing: antialiased; }
+                     font-family: var(--fl-font); font-size: 14px; -webkit-font-smoothing: antialiased; text-rendering: geometricPrecision; }
         </style>
         """
 

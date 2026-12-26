@@ -44,6 +44,8 @@ public enum FlowForms {
         plotPieForm,
         cellsForm,
         cellsTreemapForm,
+        flowMindForm,
+        flowSankeyForm,
     ]
 
     /// The family words that claim the first line when followed by a subform (even an unknown one).
