@@ -570,9 +570,12 @@ public enum DiagramTemplate {
           }
 
           // Leaves a fading copy of what an element showed, so a change is a cross-fade and never a blink.
-          function leaveGhost(m, e, duration) {
+          function leaveGhost(m, e, duration, tone) {
             const ghost = e.cloneNode(true);
             ghost.classList.add('ghost');
+            // The mark already wears its new color; what leaves keeps the old one.
+            if (tone) ghost.dataset.tone = tone;
+            else ['--tone', '--area'].forEach(name => ghost.style.setProperty(name, 'initial'));
             e.after(ghost);
             m.ghosts.push(ghost);
             ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration, easing: M.ease, fill: 'forwards' }).onfinish = () => ghost.remove();
@@ -601,6 +604,7 @@ public enum DiagramTemplate {
               m.placed = s.on || !!s.d;
               // A mark that leaves keeps its look while it fades.
               const leaves = animate && !s.on;
+              const oldTone = m.e.dataset.tone;
               if (leaves && !s.d) return;
               if (!leaves) {
                 m.e.classList.toggle('dim', s.dim);
@@ -609,7 +613,7 @@ public enum DiagramTemplate {
               }
               const x = s.x ?? m.x, y = s.y ?? m.y, d = s.d || '';
               if (!leaves && m.text.textContent !== s.text) {
-                if (moves && m.text.textContent) leaveGhost(m, m.text, M.textOut);
+                if (moves && m.text.textContent) leaveGhost(m, m.text, M.textOut, oldTone);
                 if (moves && !enters && s.text) newText.push([m, !m.text.textContent]);
                 m.text.textContent = s.text;
               }
@@ -617,7 +621,7 @@ public enum DiagramTemplate {
               const slides = moves && (x !== m.x || y !== m.y);
               if (enters && !path && !slides) entering.push([m, moves]);
               if (d !== m.d && !path) {
-                if (moves && m.d) leaveGhost(m, m.path, M.text);
+                if (moves && m.d) leaveGhost(m, m.path, M.text, oldTone);
                 m.d = d;
                 m.path.setAttribute('d', d);
                 if (moves && d) m.motions.push(m.path.animate([{ opacity: 0 }, { opacity: 1 }], { duration: M.text, easing: M.ease }));
