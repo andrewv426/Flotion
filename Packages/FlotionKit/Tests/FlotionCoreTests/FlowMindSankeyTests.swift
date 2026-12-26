@@ -377,10 +377,101 @@ import Testing
         for (name, source) in Self.examples {
             let scene = try FlowScene(source: source)
             try assertTextClean(scene, name: "sankey/\(name)")
+            try assertBandsClearOfBars(scene, name: "sankey/\(name)")
+            try assertInnerLabelsClearOfBandsAndBars(scene, name: "sankey/\(name)")
             let encoded = try JSONEncoder().encode(scene)
             let decoded = try JSONDecoder().decode(FlowScene.self, from: encoded)
             #expect(decoded == scene)
             #expect(encoded.count < 2_000_000)
+        }
+    }
+
+    @Test func skippingBandsStayClearOfOtherBarsAcrossGeneratedGraphsAndSteps() throws {
+        // Explicit probe case that failed on d68b7d7.
+        let skip = """
+            flow sankey
+            unit TB
+            coal -> grid = 40
+            gas -> grid = 25
+            gas -> homes = 30
+            solar -> grid = 5
+            wind -> grid = 1
+            grid -> homes = 30
+            grid -> industry = 28
+            grid -> loss = 13
+            """
+        try assertBandsClearOfBars(try FlowScene(source: skip), name: "sankey/skip-probe")
+        try assertInnerLabelsClearOfBandsAndBars(try FlowScene(source: skip), name: "sankey/skip-probe")
+
+        // Deterministic generated DAGs with 1-, 2-, and 3-column skipping bands across multiple steps.
+        var rng: UInt64 = 0x5A1C_E100_4242
+        func next(_ bound: Int) -> Int {
+            rng = rng &* 6364136223846793005 &+ 1442695040888963407
+            return Int((rng >> 33) % UInt64(max(1, bound)))
+        }
+
+        for g in 0..<40 {
+            let cols = 3 + (g % 4) // 3, 4, 5, or 6 columns
+            var colNodes: [[String]] = []
+            for c in 0..<cols {
+                let count = 1 + next(3) // 1..3 nodes per column
+                colNodes.append((0..<count).map { "c\(c)n\($0)" })
+            }
+            var lines = ["flow sankey"]
+            var added = Set<String>()
+            var skippingEdges: [(String, String)] = []
+
+            // Chain adjacent columns so column depths are realized.
+            for c in 0..<(cols - 1) {
+                for u in colNodes[c] {
+                    let v = colNodes[c + 1][next(colNodes[c + 1].count)]
+                    let key = "\(u)->\(v)"
+                    if added.insert(key).inserted {
+                        lines.append("\(u) -> \(v) = \(5 + next(30))")
+                    }
+                }
+                for v in colNodes[c + 1] where !added.contains(where: { $0.hasSuffix("->\(v)") }) {
+                    let u = colNodes[c][next(colNodes[c].count)]
+                    let key = "\(u)->\(v)"
+                    if added.insert(key).inserted {
+                        lines.append("\(u) -> \(v) = \(5 + next(30))")
+                    }
+                }
+            }
+            // Add 1 to 4 skipping edges across non-adjacent columns.
+            let skipCount = 1 + next(4)
+            for _ in 0..<(skipCount * 3) where skippingEdges.count < skipCount {
+                let c1 = next(cols - 2)
+                let c2 = c1 + 2 + next(cols - c1 - 2)
+                let u = colNodes[c1][next(colNodes[c1].count)]
+                let v = colNodes[c2][next(colNodes[c2].count)]
+                let key = "\(u)->\(v)"
+                if added.insert(key).inserted {
+                    lines.append("\(u) -> \(v) = \(3 + next(25))")
+                    skippingEdges.append((u, v))
+                }
+            }
+            guard !skippingEdges.isEmpty else { continue }
+
+            // Vary the skipping band across steps on half the graphs.
+            if g % 2 == 0 {
+                let (u, v) = skippingEdges[0]
+                lines.append("step \"Grow\": Band grows.")
+                lines.append("  set \(u) -> \(v) = \(20 + next(40))")
+                lines.append("step \"Zero\": Band drops to zero.")
+                lines.append("  set \(u) -> \(v) = 0")
+                lines.append("step \"Return\": Band returns.")
+                lines.append("  set \(u) -> \(v) = \(8 + next(20))")
+            }
+
+            let scene = try FlowScene(source: lines.joined(separator: "\n"))
+            try assertBandsClearOfBars(scene, name: "sankey/gen-\(g)")
+            try assertInnerLabelsClearOfBandsAndBars(scene, name: "sankey/gen-\(g)")
+            // Also verify identical SVG path command signatures across steps for every band.
+            for bi in scene.marks.indices where scene.marks[bi].role == .band {
+                let sigs = scene.steps.map { pathSignature($0.marks[bi].d) }
+                #expect(Set(sigs).count == 1, "gen-\(g) band \(bi) path commands changed: \(sigs)")
+            }
         }
     }
 
@@ -621,10 +712,212 @@ private func pathSignature(_ d: String) -> String {
 }
 
 private func rectHeight(_ d: String) -> Double {
+    guard let r = parseRect(d) else { return 0 }
+    return r.bottom - r.top
+}
+
+private struct RectBox {
+    var left: Double
+    var right: Double
+    var top: Double
+    var bottom: Double
+}
+
+private struct Point {
+    var x: Double
+    var y: Double
+}
+
+private func parseRect(_ d: String) -> RectBox? {
     // Expects "Mx,yHx2Vy2HxZ"
-    guard let vRange = d.range(of: "V"), let hRange = d.range(of: "H", range: vRange.upperBound..<d.endIndex),
-          let mComma = d.range(of: ","), let firstH = d.range(of: "H") else { return 0 }
-    let y1 = Double(d[mComma.upperBound..<firstH.lowerBound]) ?? 0
-    let y2 = Double(d[vRange.upperBound..<hRange.lowerBound]) ?? 0
-    return y2 - y1
+    let nums = parsePathNumbers(d)
+    guard nums.count >= 4 else { return nil }
+    let x1 = nums[0], y1 = nums[1], x2 = nums[2], y2 = nums[3]
+    return RectBox(left: min(x1, x2), right: max(x1, x2), top: min(y1, y2), bottom: max(y1, y2))
+}
+
+private func parsePathNumbers(_ d: String) -> [Double] {
+    var out: [Double] = []
+    var cur = ""
+    func flush() {
+        if let v = Double(cur) { out.append(v) }
+        cur = ""
+    }
+    for c in d {
+        if c.isNumber || c == "." || c == "-" || c == "e" || c == "E" {
+            if c == "-", !cur.isEmpty, cur.last != "e", cur.last != "E" { flush() }
+            cur.append(c)
+        } else {
+            flush()
+        }
+    }
+    flush()
+    return out
+}
+
+/// Samples a Sankey band outline (`M (C|H)* V (C|H)* Z`) into top and bottom `(x, y)` polylines left-to-right.
+private func parseBandPolylines(_ d: String) -> (top: [Point], bottom: [Point])? {
+    struct Cmd { var op: Character; var vals: [Double] }
+    var cmds: [Cmd] = []
+    var curOp: Character?
+    var curBuf = ""
+    func finishCmd() {
+        if let op = curOp {
+            cmds.append(Cmd(op: op, vals: parsePathNumbers(curBuf)))
+        }
+        curBuf = ""
+    }
+    for c in d {
+        if c.isLetter && c != "e" && c != "E" {
+            finishCmd()
+            curOp = c
+        } else {
+            curBuf.append(c)
+        }
+    }
+    finishCmd()
+
+    guard let first = cmds.first, first.op == "M", first.vals.count >= 2 else { return nil }
+    var top: [Point] = [Point(x: first.vals[0], y: first.vals[1])]
+    var bottom: [Point] = []
+    var cur = top[0]
+    var inBottom = false
+
+    func appendLine(to p: Point) {
+        if inBottom { bottom.append(p) } else { top.append(p) }
+        cur = p
+    }
+    func appendCubic(c1: Point, c2: Point, end: Point, steps: Int = 20) {
+        let p0 = cur
+        for k in 1...steps {
+            let t = Double(k) / Double(steps)
+            let mt = 1 - t
+            let x = mt * mt * mt * p0.x + 3 * mt * mt * t * c1.x + 3 * mt * t * t * c2.x + t * t * t * end.x
+            let y = mt * mt * mt * p0.y + 3 * mt * mt * t * c1.y + 3 * mt * t * t * c2.y + t * t * t * end.y
+            let p = Point(x: x, y: y)
+            if inBottom { bottom.append(p) } else { top.append(p) }
+        }
+        cur = end
+    }
+
+    for cmd in cmds.dropFirst() {
+        switch cmd.op {
+        case "C":
+            guard cmd.vals.count >= 6 else { return nil }
+            appendCubic(
+                c1: Point(x: cmd.vals[0], y: cmd.vals[1]),
+                c2: Point(x: cmd.vals[2], y: cmd.vals[3]),
+                end: Point(x: cmd.vals[4], y: cmd.vals[5])
+            )
+        case "H":
+            guard cmd.vals.count >= 1 else { return nil }
+            let endX = cmd.vals[0]
+            appendLine(to: Point(x: (cur.x + endX) / 2, y: cur.y))
+            appendLine(to: Point(x: endX, y: cur.y))
+        case "V":
+            guard cmd.vals.count >= 1 else { return nil }
+            let end = Point(x: cur.x, y: cmd.vals[0])
+            inBottom = true
+            bottom.append(end)
+            cur = end
+        case "Z":
+            break
+        default:
+            return nil
+        }
+    }
+    guard top.count >= 2, bottom.count >= 2 else { return nil }
+    return (top, bottom.reversed())
+}
+
+/// Evaluates `y` along a monotonically-x-increasing polyline at `x`.
+private func sampleY(_ poly: [Point], at x: Double) -> Double? {
+    guard let first = poly.first, let last = poly.last else { return nil }
+    if x < first.x - 1e-6 || x > last.x + 1e-6 { return nil }
+    if x <= first.x { return first.y }
+    if x >= last.x { return last.y }
+    for i in 0..<(poly.count - 1) {
+        let a = poly[i], b = poly[i + 1]
+        if x >= a.x - 1e-9 && x <= b.x + 1e-9 {
+            let span = b.x - a.x
+            if abs(span) < 1e-9 { return a.y }
+            let t = (x - a.x) / span
+            return a.y + (b.y - a.y) * t
+        }
+    }
+    return last.y
+}
+
+private func assertBandsClearOfBars(_ scene: FlowScene, name: String) throws {
+    let bandIndices = scene.marks.indices.filter { scene.marks[$0].role == .band }
+    let barIndices = scene.marks.indices.filter { scene.marks[$0].role == .dot }
+    for stepIdx in scene.steps.indices {
+        let ms = scene.steps[stepIdx].marks
+        let bars: [(idx: Int, rect: RectBox)] = barIndices.compactMap { i in
+            guard ms[i].on, let r = parseRect(ms[i].d), r.bottom > r.top else { return nil }
+            return (i, r)
+        }
+        for bi in bandIndices {
+            let st = ms[bi]
+            guard st.on, let poly = parseBandPolylines(st.d) else { continue }
+            guard let t0 = poly.top.first, let t1 = poly.top.last,
+                  let b0 = poly.bottom.first, let b1 = poly.bottom.last else { continue }
+            // Band's own ends: source bar touches left edge, target bar touches right edge.
+            let srcBar = bars.first { abs($0.rect.right - t0.x) < 0.5 && $0.rect.top <= t0.y + 0.5 && $0.rect.bottom >= b0.y - 0.5 }?.idx
+            let dstBar = bars.first { abs($0.rect.left - t1.x) < 0.5 && $0.rect.top <= t1.y + 0.5 && $0.rect.bottom >= b1.y - 0.5 }?.idx
+
+            for bar in bars where bar.idx != srcBar && bar.idx != dstBar {
+                if bar.rect.right <= t0.x + 0.05 || bar.rect.left >= t1.x - 0.05 { continue }
+                let xs = [bar.rect.left, (bar.rect.left + bar.rect.right) / 2, bar.rect.right]
+                for x in xs {
+                    guard let yt = sampleY(poly.top, at: x), let yb = sampleY(poly.bottom, at: x) else { continue }
+                    let overlapsY = yb > bar.rect.top - 0.1 && yt < bar.rect.bottom + 0.1
+                    #expect(!overlapsY,
+                            "\(name) step \(stepIdx): band \(bi) hits bar \(bar.idx) at x=\(x) (band \(yt)...\(yb) vs bar \(bar.rect.top)...\(bar.rect.bottom))")
+                }
+            }
+        }
+    }
+}
+
+private func assertInnerLabelsClearOfBandsAndBars(_ scene: FlowScene, name: String) throws {
+    let bandIndices = scene.marks.indices.filter { scene.marks[$0].role == .band }
+    let barIndices = scene.marks.indices.filter { scene.marks[$0].role == .dot }
+    for stepIdx in scene.steps.indices {
+        let ms = scene.steps[stepIdx].marks
+        let bars: [RectBox] = barIndices.compactMap { i in
+            guard ms[i].on, let r = parseRect(ms[i].d), r.bottom > r.top else { return nil }
+            return r
+        }
+        let bands: [(top: [Point], bottom: [Point])] = bandIndices.compactMap { bi in
+            guard ms[bi].on else { return nil }
+            return parseBandPolylines(ms[bi].d)
+        }
+        // Inner labels have anchor == "middle".
+        let innerLabels = textMarks(in: scene, step: stepIdx).filter { tb in
+            scene.marks.indices.contains { i in
+                scene.marks[i].anchor == "middle" && (scene.marks[i].role == .title || scene.marks[i].role == .note) && ms[i].on && ms[i].text == tb.text && ms[i].x == tb.x && ms[i].y == tb.y
+            }
+        }
+        for lbl in innerLabels {
+            for bar in bars {
+                let ox = min(lbl.right, bar.right) - max(lbl.left, bar.left)
+                let oy = min(lbl.bottom, bar.bottom) - max(lbl.top, bar.top)
+                #expect(ox <= 0.1 || oy <= 0.1,
+                        "\(name) step \(stepIdx): inner label `\(lbl.text)` hits bar (\(ox)x\(oy))")
+            }
+            for (bi, poly) in bands.enumerated() {
+                guard let t0 = poly.top.first, let t1 = poly.top.last else { continue }
+                let lo = max(lbl.left, t0.x), hi = min(lbl.right, t1.x)
+                guard hi >= lo else { continue }
+                for k in 0...6 {
+                    let x = lo + (hi - lo) * Double(k) / 6.0
+                    guard let yt = sampleY(poly.top, at: x), let yb = sampleY(poly.bottom, at: x) else { continue }
+                    let overlaps = yb > lbl.top + 0.1 && yt < lbl.bottom - 0.1
+                    #expect(!overlaps,
+                            "\(name) step \(stepIdx): inner label `\(lbl.text)` overlaps band \(bi) at x=\(x) (label \(lbl.top)...\(lbl.bottom) vs band \(yt)...\(yb))")
+                }
+            }
+        }
+    }
 }

@@ -1,6 +1,8 @@
 import Foundation
 
-/// Layout passes for `flow sankey`: columns, ordering, positions, bands, and labels.
+/// Layout passes for `flow sankey`: columns, dummy slots for skipping bands,
+/// crossing-reduced ordering, positions with reserved inner label space,
+/// adjacent band ordering, label placement, and morph-compatible band emission.
 enum FlowSankeyLayout {
     static let barWidth = 8.0
     static let labelSize = 14.0
@@ -8,10 +10,15 @@ enum FlowSankeyLayout {
     static let tagHeight = 15.0
     static let labelLineHeight = 17.0
     static let labelGap = 8.0
+    static let labelBarPad = 5.0
+    static let bandClearPad = 6.0
     static let edgeNodeGap = 16.0
-    static let innerNodeGap = 32.0
+    static let innerNodeGap = 18.0
+    static let dummySlotGap = 10.0
     static let margin = 18.0
     static let sweeps = 6
+
+    private enum LabelSide { case above, below }
 
     private struct Graph {
         var nodeCount: Int
@@ -29,12 +36,28 @@ enum FlowSankeyLayout {
         var nodeHasTag: [Bool]
     }
 
+    /// Expanded graph where skipping edges get one dummy slot per intermediate column,
+    /// so every segment connects strictly adjacent columns `c` and `c + 1`.
+    private struct SlotGraph {
+        var realCount: Int
+        var slotCount: Int
+        var numCols: Int
+        var slotCol: [Int]
+        var slotPeak: [Double]
+        var slotEdge: [Int] // -1 for real nodes, edge index for dummy slots
+        var edgeSlots: [[Int]] // [src, dummy..., dst]
+        var segSrc: [Int]
+        var segDst: [Int]
+        var segEdge: [Int]
+        var segWeight: [Double]
+        var inSegs: [[Int]]
+        var outSegs: [[Int]]
+    }
+
     private struct NodeLayout {
         var id: String
         var itemIndex: Int
         var col: Int
-        var order: Int
-        var peakVal: Double
         var x: Double
         var y: Double
         var peakH: Double
@@ -42,13 +65,64 @@ enum FlowSankeyLayout {
         var labelY: Double = 0
         var anchor: String = "start"
         var hasTag: Bool = false
+        var labelSide: LabelSide = .above
     }
 
-    private struct LabelCandidate {
-        var x: Double
-        var y: Double
-        var anchor: String
-        var penalty: Double
+    private struct BandSegment {
+        var x1: Double
+        var y1a: Double
+        var y1b: Double
+        var x2: Double
+        var y2a: Double
+        var y2b: Double
+    }
+
+    private struct LabelInfo {
+        var widths: [Double]
+        var tagWidths: [Double]
+        var maxWidths: [Double]
+        var heights: [Double]
+    }
+
+    /// A reserved rectangle for an inner label, used to keep later labels apart.
+    private struct Box {
+        var x1: Double
+        var y1: Double
+        var x2: Double
+        var y2: Double
+    }
+
+    /// Everything the emission pass reads. Positions are fixed across steps.
+    private struct Plan {
+        var doc: FlowItemDoc
+        var edges: [FlowSankey.Edge]
+        var unitSuffix: String
+        var graph: Graph
+        var slotGraph: SlotGraph
+        var nodes: [NodeLayout]
+        var slotY: [Double]
+        var slotPeakH: [Double]
+        var colXs: [Double]
+        var scale: Double
+        var orderedInSegs: [[Int]]
+        var orderedOutSegs: [[Int]]
+    }
+
+    /// One step's values: which edges show, how much flows on each, and node sums.
+    private struct StepFlow {
+        var edgeVisible: [Bool]
+        var edgeVal: [Double]
+        var inSum: [Double]
+        var outSum: [Double]
+        var hasVisibleIn: [Bool]
+    }
+
+    /// Bounds of everything drawn, across all steps.
+    private struct Extent {
+        var minX: Double
+        var maxX: Double
+        var minY: Double
+        var maxY: Double
     }
 
     static func layout(doc: FlowItemDoc, nodeIDs: [String], edges: [FlowSankey.Edge]) -> FlowScene {
@@ -57,42 +131,48 @@ enum FlowSankeyLayout {
         let graph = makeGraph(doc: doc, nodeIDs: nodeIDs, edges: edges)
         let (col, numCols) = assignColumns(graph: graph)
         let peaks = measurePeaks(graph: graph, edges: edges, states: states)
-        let (columns, posInCol) = orderColumns(graph: graph, col: col, numCols: numCols, edgePeak: peaks.edgePeak)
-        var (nodes, colXs, scale, maxColTotalH) = placeNodes(
+        let slotGraph = expandSkippingSlots(graph: graph, col: col, numCols: numCols, peaks: peaks)
+        let (columns, posInCol) = orderColumns(slotGraph: slotGraph)
+        let labels = measureLabels(doc: doc, states: states, unitSuffix: unitSuffix, graph: graph, peaks: peaks)
+        let placed = placeNodes(
             nodeIDs: nodeIDs,
             graph: graph,
-            col: col,
-            numCols: numCols,
+            slotGraph: slotGraph,
             columns: columns,
             posInCol: posInCol,
-            peaks: peaks
-        )
-        let (orderedIn, orderedOut) = orderBands(graph: graph, col: col, nodes: nodes)
-        placeLabels(
-            doc: doc,
-            states: states,
-            unitSuffix: unitSuffix,
-            graph: graph,
-            numCols: numCols,
-            columns: columns,
             peaks: peaks,
-            scale: scale,
-            orderedOut: orderedOut,
+            labels: labels
+        )
+        var nodes = placed.nodes
+        var slotY = placed.slotY
+        let (orderedInSegs, orderedOutSegs) = orderBands(slotGraph: slotGraph, posInCol: posInCol)
+        placeLabels(
+            slotGraph: slotGraph,
+            columns: columns,
+            labels: labels,
+            colXs: placed.colXs,
+            scale: placed.scale,
+            orderedInSegs: orderedInSegs,
+            orderedOutSegs: orderedOutSegs,
+            slotY: &slotY,
+            slotPeakH: placed.slotPeakH,
             nodes: &nodes
         )
-        return buildBandsAndSteps(
+        let plan = Plan(
             doc: doc,
             edges: edges,
-            states: states,
             unitSuffix: unitSuffix,
             graph: graph,
+            slotGraph: slotGraph,
             nodes: nodes,
-            colXs: colXs,
-            scale: scale,
-            maxColTotalH: maxColTotalH,
-            orderedIn: orderedIn,
-            orderedOut: orderedOut
+            slotY: slotY,
+            slotPeakH: placed.slotPeakH,
+            colXs: placed.colXs,
+            scale: placed.scale,
+            orderedInSegs: orderedInSegs,
+            orderedOutSegs: orderedOutSegs
         )
+        return buildScene(plan: plan, states: states)
     }
 
     private static func makeGraph(doc: FlowItemDoc, nodeIDs: [String], edges: [FlowSankey.Edge]) -> Graph {
@@ -182,46 +262,140 @@ enum FlowSankeyLayout {
         return PeakData(edgePeak: edgePeak, nodePeak: nodePeak, nodeHasTag: nodeHasTag)
     }
 
-    // MARK: - Ordering pass
-
-    /// Orders nodes in each column to reduce crossings via deterministic weighted barycenter sweeps.
-    private static func orderColumns(
+    /// Reserves a dummy slot in every intermediate column a skipping edge passes through.
+    private static func expandSkippingSlots(
         graph: Graph,
         col: [Int],
         numCols: Int,
-        edgePeak: [Double]
-    ) -> (columns: [[Int]], posInCol: [Int]) {
-        var columns = Array(repeating: [Int](), count: numCols)
-        for u in 0..<graph.nodeCount { columns[col[u]].append(u) }
-        var posInCol = Array(repeating: 0, count: graph.nodeCount)
+        peaks: PeakData
+    ) -> SlotGraph {
+        var slotCol = col
+        var slotPeak = peaks.nodePeak
+        var slotEdge = Array(repeating: -1, count: graph.nodeCount)
+        var edgeSlots: [[Int]] = []
+        edgeSlots.reserveCapacity(graph.edgeCount)
 
-        func syncPositions(_ cols: [[Int]]) {
-            for c in cols {
-                for (i, u) in c.enumerated() { posInCol[u] = i }
+        var segSrc: [Int] = []
+        var segDst: [Int] = []
+        var segEdge: [Int] = []
+        var segWeight: [Double] = []
+
+        for ei in 0..<graph.edgeCount {
+            let u = graph.edgeSrc[ei], v = graph.edgeDst[ei]
+            var chain = [u]
+            if col[v] - col[u] > 1 {
+                for c in (col[u] + 1)..<col[v] {
+                    let dummy = slotCol.count
+                    slotCol.append(c)
+                    slotPeak.append(peaks.edgePeak[ei])
+                    slotEdge.append(ei)
+                    chain.append(dummy)
+                }
+            }
+            chain.append(v)
+            edgeSlots.append(chain)
+
+            let w = peaks.edgePeak[ei]
+            for k in 0..<(chain.count - 1) {
+                segSrc.append(chain[k])
+                segDst.append(chain[k + 1])
+                segEdge.append(ei)
+                segWeight.append(w)
             }
         }
+
+        let slotCount = slotCol.count
+        var inSegs = Array(repeating: [Int](), count: slotCount)
+        var outSegs = Array(repeating: [Int](), count: slotCount)
+        for si in 0..<segSrc.count {
+            outSegs[segSrc[si]].append(si)
+            inSegs[segDst[si]].append(si)
+        }
+
+        return SlotGraph(
+            realCount: graph.nodeCount,
+            slotCount: slotCount,
+            numCols: numCols,
+            slotCol: slotCol,
+            slotPeak: slotPeak,
+            slotEdge: slotEdge,
+            edgeSlots: edgeSlots,
+            segSrc: segSrc,
+            segDst: segDst,
+            segEdge: segEdge,
+            segWeight: segWeight,
+            inSegs: inSegs,
+            outSegs: outSegs
+        )
+    }
+
+    // MARK: - Ordering pass
+
+    /// Orders real nodes and dummy slots in each column using weighted barycenter sweeps
+    /// and an O(S log S) Fenwick-tree crossing counter across adjacent column pairs.
+    private static func orderColumns(slotGraph: SlotGraph) -> (columns: [[Int]], posInCol: [Int]) {
+        var columns = Array(repeating: [Int](), count: slotGraph.numCols)
+        for s in 0..<slotGraph.slotCount {
+            columns[slotGraph.slotCol[s]].append(s)
+        }
+        var colSegs = Array(repeating: [Int](), count: max(0, slotGraph.numCols - 1))
+        for si in 0..<slotGraph.segSrc.count {
+            let c = slotGraph.slotCol[slotGraph.segSrc[si]]
+            if c < colSegs.count { colSegs[c].append(si) }
+        }
+
+        var posInCol = Array(repeating: 0, count: slotGraph.slotCount)
+        func syncPositions(_ cols: [[Int]]) {
+            for c in cols {
+                for (i, s) in c.enumerated() { posInCol[s] = i }
+            }
+        }
+
         func weightedCrossings(_ cols: [[Int]]) -> Double {
             syncPositions(cols)
             var total = 0.0
-            for i in 0..<graph.edgeCount {
-                for j in (i + 1)..<graph.edgeCount {
-                    let ui = graph.edgeSrc[i], vi = graph.edgeDst[i]
-                    let uj = graph.edgeSrc[j], vj = graph.edgeDst[j]
-                    if col[ui] == col[uj], col[vi] == col[vj] {
-                        let d1 = posInCol[ui] - posInCol[uj]
-                        let d2 = posInCol[vi] - posInCol[vj]
-                        if d1 * d2 < 0 {
-                            total += max(1.0, edgePeak[i] * edgePeak[j])
-                        }
-                    } else if col[ui] < col[vj], col[uj] < col[vi] {
-                        let s1 = Double(posInCol[ui]) / Double(max(1, cols[col[ui]].count))
-                        let s2 = Double(posInCol[uj]) / Double(max(1, cols[col[uj]].count))
-                        let t1 = Double(posInCol[vi]) / Double(max(1, cols[col[vi]].count))
-                        let t2 = Double(posInCol[vj]) / Double(max(1, cols[col[vj]].count))
-                        if (s1 - s2) * (t1 - t2) < 0 {
-                            total += max(0.5, edgePeak[i] * edgePeak[j] * 0.5)
-                        }
+            for c in 0..<colSegs.count {
+                let segs = colSegs[c]
+                if segs.count <= 1 { continue }
+                let m = cols[c + 1].count
+                if m <= 1 { continue }
+                let sorted = segs.sorted { a, b in
+                    let pa = posInCol[slotGraph.segSrc[a]], pb = posInCol[slotGraph.segSrc[b]]
+                    if pa != pb { return pa < pb }
+                    let da = posInCol[slotGraph.segDst[a]], db = posInCol[slotGraph.segDst[b]]
+                    if da != db { return da < db }
+                    return a < b
+                }
+                var bit = Array(repeating: 0.0, count: m + 1)
+                var totalWeight = 0.0
+                func prefixSum(_ idx: Int) -> Double {
+                    var i = idx, s = 0.0
+                    while i > 0 { s += bit[i]; i -= i & -i }
+                    return s
+                }
+                func add(_ idx: Int, _ delta: Double) {
+                    var i = idx
+                    while i <= m { bit[i] += delta; i += i & -i }
+                }
+                var i = 0
+                while i < sorted.count {
+                    let srcPos = posInCol[slotGraph.segSrc[sorted[i]]]
+                    var j = i
+                    while j < sorted.count && posInCol[slotGraph.segSrc[sorted[j]]] == srcPos {
+                        let si = sorted[j]
+                        let d = posInCol[slotGraph.segDst[si]] + 1
+                        let w = max(1.0, slotGraph.segWeight[si])
+                        total += w * (totalWeight - prefixSum(d))
+                        j += 1
                     }
+                    for k in i..<j {
+                        let si = sorted[k]
+                        let d = posInCol[slotGraph.segDst[si]] + 1
+                        let w = max(1.0, slotGraph.segWeight[si])
+                        add(d, w)
+                        totalWeight += w
+                    }
+                    i = j
                 }
             }
             return total
@@ -231,29 +405,33 @@ enum FlowSankeyLayout {
         var bestScore = weightedCrossings(columns)
 
         for _ in 0..<sweeps {
-            for c in 1..<numCols {
+            for c in 1..<slotGraph.numCols {
                 syncPositions(columns)
-                let current = columns[c]
-                columns[c] = current.sorted { a, b in
-                    let ka = barycenter(a, edges: graph.inEdges[a], other: graph.edgeSrc, weights: edgePeak, pos: posInCol, cols: columns, col: col)
-                    let kb = barycenter(b, edges: graph.inEdges[b], other: graph.edgeSrc, weights: edgePeak, pos: posInCol, cols: columns, col: col)
-                    if ka != kb { return ka < kb }
-                    return posInCol[a] < posInCol[b]
+                let prevCount = Double(max(1, columns[c - 1].count))
+                let ownCount = Double(max(1, columns[c].count))
+                let keys = columns[c].map { slot in
+                    (slot, barycenter(slot, segs: slotGraph.inSegs[slot], other: slotGraph.segSrc, weights: slotGraph.segWeight, pos: posInCol, denom: prevCount, ownDenom: ownCount))
                 }
+                columns[c] = keys.sorted { a, b in
+                    if a.1 != b.1 { return a.1 < b.1 }
+                    return posInCol[a.0] < posInCol[b.0]
+                }.map(\.0)
             }
             let fwdScore = weightedCrossings(columns)
             if fwdScore < bestScore { bestScore = fwdScore; bestColumns = columns }
 
-            if numCols >= 2 {
-                for c in (0..<(numCols - 1)).reversed() {
+            if slotGraph.numCols >= 2 {
+                for c in (0..<(slotGraph.numCols - 1)).reversed() {
                     syncPositions(columns)
-                    let current = columns[c]
-                    columns[c] = current.sorted { a, b in
-                        let ka = barycenter(a, edges: graph.outEdges[a], other: graph.edgeDst, weights: edgePeak, pos: posInCol, cols: columns, col: col)
-                        let kb = barycenter(b, edges: graph.outEdges[b], other: graph.edgeDst, weights: edgePeak, pos: posInCol, cols: columns, col: col)
-                        if ka != kb { return ka < kb }
-                        return posInCol[a] < posInCol[b]
+                    let nextCount = Double(max(1, columns[c + 1].count))
+                    let ownCount = Double(max(1, columns[c].count))
+                    let keys = columns[c].map { slot in
+                        (slot, barycenter(slot, segs: slotGraph.outSegs[slot], other: slotGraph.segDst, weights: slotGraph.segWeight, pos: posInCol, denom: nextCount, ownDenom: ownCount))
                     }
+                    columns[c] = keys.sorted { a, b in
+                        if a.1 != b.1 { return a.1 < b.1 }
+                        return posInCol[a.0] < posInCol[b.0]
+                    }.map(\.0)
                 }
                 let bwdScore = weightedCrossings(columns)
                 if bwdScore < bestScore { bestScore = bwdScore; bestColumns = columns }
@@ -264,28 +442,48 @@ enum FlowSankeyLayout {
     }
 
     private static func barycenter(
-        _ u: Int,
-        edges: [Int],
+        _ slot: Int,
+        segs: [Int],
         other: [Int],
         weights: [Double],
         pos: [Int],
-        cols: [[Int]],
-        col: [Int]
+        denom: Double,
+        ownDenom: Double
     ) -> Double {
         var weighted = 0.0
         var total = 0.0
-        for ei in edges {
-            let v = other[ei]
-            let w = max(0.001, weights[ei])
-            let denom = Double(max(1, cols[col[v]].count))
+        for si in segs {
+            let v = other[si]
+            let w = max(0.001, weights[si])
             weighted += (Double(pos[v]) + 0.5) / denom * w
             total += w
         }
         guard total > 0 else {
-            let denom = Double(max(1, cols[col[u]].count))
-            return (Double(pos[u]) + 0.5) / denom
+            return (Double(pos[slot]) + 0.5) / ownDenom
         }
         return weighted / total
+    }
+
+    // MARK: - Label measurement
+
+    private static func measureLabels(
+        doc: FlowItemDoc,
+        states: [FlowItemState],
+        unitSuffix: String,
+        graph: Graph,
+        peaks: PeakData
+    ) -> LabelInfo {
+        let texts: [String] = (0..<graph.nodeCount).map { u in
+            let widestLabel = states.map { $0.items[graph.nodeItemIdx[u]].label }.max(by: { $0.count < $1.count }) ?? doc.items[graph.nodeItemIdx[u]].label
+            return nodeLabelText(label: widestLabel, val: peaks.nodePeak[u], unitSuffix: unitSuffix)
+        }
+        let widths = texts.map { FlowText.width($0, size: labelSize, medium: true) }
+        let tagWidths: [Double] = (0..<graph.nodeCount).map { u in
+            states.map { FlowText.width($0.items[graph.nodeItemIdx[u]].tag, size: tagSize, medium: false) }.max() ?? 0
+        }
+        let maxWidths = (0..<graph.nodeCount).map { max(widths[$0], tagWidths[$0]) }
+        let heights = (0..<graph.nodeCount).map { labelLineHeight + (peaks.nodeHasTag[$0] ? tagHeight : 0) }
+        return LabelInfo(widths: widths, tagWidths: tagWidths, maxWidths: maxWidths, heights: heights)
     }
 
     // MARK: - Positions pass
@@ -293,412 +491,625 @@ enum FlowSankeyLayout {
     private static func placeNodes(
         nodeIDs: [String],
         graph: Graph,
-        col: [Int],
-        numCols: Int,
+        slotGraph: SlotGraph,
         columns: [[Int]],
         posInCol: [Int],
-        peaks: PeakData
-    ) -> (nodes: [NodeLayout], colXs: [Double], scale: Double, maxColTotalH: Double) {
-        let colPeaks = columns.map { $0.reduce(0.0) { $0 + peaks.nodePeak[$1] } }
+        peaks: PeakData,
+        labels: LabelInfo
+    ) -> (nodes: [NodeLayout], slotY: [Double], slotPeakH: [Double], colXs: [Double], scale: Double) {
+        let colPeaks = columns.map { $0.reduce(0.0) { $0 + slotGraph.slotPeak[$1] } }
         let maxColSum = colPeaks.max() ?? 0
-        let maxNodesInCol = columns.map(\.count).max() ?? 1
-        let targetFlowH = max(160.0, min(320.0, 120.0 + Double(maxNodesInCol) * 24.0))
+        let maxRealInCol = columns.map { col in col.filter { $0 < slotGraph.realCount }.count }.max() ?? 1
+        let targetFlowH = max(160.0, min(320.0, 120.0 + Double(maxRealInCol) * 24.0))
         let scale = maxColSum > 0 ? targetFlowH / maxColSum : 1.0
 
+        let numCols = slotGraph.numCols
         let colGap: Double
         if numCols <= 2 { colGap = 200 }
-        else if numCols == 3 { colGap = 152 }
-        else if numCols == 4 { colGap = 132 }
-        else { colGap = max(84, 520.0 / Double(numCols - 1)) }
-
+        else if numCols == 3 { colGap = 160 }
+        else if numCols == 4 { colGap = 140 }
+        else { colGap = max(100, 560.0 / Double(numCols - 1)) }
         let colXs = (0..<numCols).map { Double($0) * colGap }
 
+        let slotPeakH = slotGraph.slotPeak.map { $0 * scale }
+
+        // Choose default above/below side for each inner real node and reserve its label height in the column.
         var nodes: [NodeLayout] = (0..<graph.nodeCount).map { u in
-            NodeLayout(
+            let c = slotGraph.slotCol[u]
+            let isInner = c > 0 && c < numCols - 1
+            let side: LabelSide
+            if isInner {
+                let list = columns[c]
+                if posInCol[u] == 0 { side = .above }
+                else if posInCol[u] == list.count - 1 { side = .below }
+                else if posInCol[u] * 2 < list.count { side = .above }
+                else { side = .below }
+            } else {
+                side = .above
+            }
+            return NodeLayout(
                 id: nodeIDs[u],
                 itemIndex: graph.nodeItemIdx[u],
-                col: col[u],
-                order: posInCol[u],
-                peakVal: peaks.nodePeak[u],
-                x: colXs[col[u]],
+                col: c,
+                x: colXs[c],
                 y: 0,
-                peakH: peaks.nodePeak[u] * scale,
-                hasTag: peaks.nodeHasTag[u]
+                peakH: slotPeakH[u],
+                hasTag: peaks.nodeHasTag[u],
+                labelSide: side
             )
         }
-        var maxColTotalH = 0.0
+
+        var slotY = Array(repeating: 0.0, count: slotGraph.slotCount)
         for c in 0..<numCols {
-            let gap = (c == 0 || c == numCols - 1) ? edgeNodeGap : innerNodeGap
             let list = columns[c]
-            let totalH = list.reduce(0.0) { $0 + nodes[$1].peakH } + gap * Double(max(0, list.count - 1))
-            maxColTotalH = max(maxColTotalH, totalH)
+            let isOuter = c == 0 || c == numCols - 1
+            var topRes = list.map { _ in 0.0 }
+            var botRes = list.map { _ in 0.0 }
+            if !isOuter {
+                for (i, s) in list.enumerated() where s < slotGraph.realCount {
+                    let reserve = labels.heights[s] + labelBarPad + bandClearPad
+                    if nodes[s].labelSide == .above { topRes[i] = reserve }
+                    else { botRes[i] = reserve }
+                }
+            }
+            func gap(_ i: Int) -> Double {
+                let prev = list[i - 1], s = list[i]
+                if isOuter { return edgeNodeGap }
+                if prev >= slotGraph.realCount && s >= slotGraph.realCount { return dummySlotGap }
+                return innerNodeGap
+            }
+            var totalH = 0.0
+            for (i, s) in list.enumerated() {
+                if i > 0 { totalH += max(gap(i), botRes[i - 1] + topRes[i]) }
+                totalH += slotPeakH[s]
+            }
             var cy = -totalH / 2
-            for u in list {
-                nodes[u].y = cy
-                cy += nodes[u].peakH + gap
+            for (i, s) in list.enumerated() {
+                if i > 0 { cy += max(gap(i), botRes[i - 1] + topRes[i]) }
+                slotY[s] = cy
+                if s < slotGraph.realCount { nodes[s].y = cy }
+                cy += slotPeakH[s]
             }
         }
-        return (nodes, colXs, scale, maxColTotalH)
+        return (nodes, slotY, slotPeakH, colXs, scale)
     }
 
     // MARK: - Band ordering pass
 
-    /// Sort bands at each node's ends by the other endpoint's vertical center so
-    /// bands skipping a column never cross unnecessarily.
+    /// Orders bands at every slot by the adjacent slot's vertical order so bands
+    /// leaving the same bar never cross each other unless forced by later columns.
     private static func orderBands(
-        graph: Graph,
-        col: [Int],
-        nodes: [NodeLayout]
-    ) -> (inEdges: [[Int]], outEdges: [[Int]]) {
-        func nodeCenterY(_ u: Int) -> Double { nodes[u].y + nodes[u].peakH / 2 }
-        var inEdges = graph.inEdges
-        var outEdges = graph.outEdges
-        for u in 0..<graph.nodeCount {
-            outEdges[u].sort { a, b in
-                let ya = nodeCenterY(graph.edgeDst[a]), yb = nodeCenterY(graph.edgeDst[b])
-                if ya != yb { return ya < yb }
-                if col[graph.edgeDst[a]] != col[graph.edgeDst[b]] { return col[graph.edgeDst[a]] < col[graph.edgeDst[b]] }
-                return a < b
+        slotGraph: SlotGraph,
+        posInCol: [Int]
+    ) -> (inSegs: [[Int]], outSegs: [[Int]]) {
+        var inSegs = slotGraph.inSegs
+        var outSegs = slotGraph.outSegs
+        for s in 0..<slotGraph.slotCount {
+            outSegs[s].sort { a, b in
+                let pa = posInCol[slotGraph.segDst[a]], pb = posInCol[slotGraph.segDst[b]]
+                if pa != pb { return pa < pb }
+                return slotGraph.segEdge[a] < slotGraph.segEdge[b]
             }
-            inEdges[u].sort { a, b in
-                let ya = nodeCenterY(graph.edgeSrc[a]), yb = nodeCenterY(graph.edgeSrc[b])
-                if ya != yb { return ya < yb }
-                if col[graph.edgeSrc[a]] != col[graph.edgeSrc[b]] { return col[graph.edgeSrc[a]] < col[graph.edgeSrc[b]] }
-                return a < b
+            inSegs[s].sort { a, b in
+                let pa = posInCol[slotGraph.segSrc[a]], pb = posInCol[slotGraph.segSrc[b]]
+                if pa != pb { return pa < pb }
+                return slotGraph.segEdge[a] < slotGraph.segEdge[b]
             }
         }
-        return (inEdges, outEdges)
+        return (inSegs, outSegs)
+    }
+
+    /// Top of every segment's band at its source and at its target. Bands leaving a slot
+    /// stack in `orderedOutSegs` order and bands entering it in `orderedInSegs` order.
+    /// Placement and emission both use these positions, so they agree.
+    private static func segmentEnds(
+        slotGraph: SlotGraph,
+        slotY: [Double],
+        orderedOutSegs: [[Int]],
+        orderedInSegs: [[Int]],
+        thickness: [Double]
+    ) -> (startY: [Double], endY: [Double]) {
+        var startY = Array(repeating: 0.0, count: slotGraph.segSrc.count)
+        var endY = startY
+        for s in 0..<slotGraph.slotCount {
+            var cursor = slotY[s]
+            for si in orderedOutSegs[s] {
+                startY[si] = cursor
+                cursor += thickness[si]
+            }
+            cursor = slotY[s]
+            for si in orderedInSegs[s] {
+                endY[si] = cursor
+                cursor += thickness[si]
+            }
+        }
+        return (startY, endY)
     }
 
     // MARK: - Labels pass
 
     private static func placeLabels(
-        doc: FlowItemDoc,
-        states: [FlowItemState],
-        unitSuffix: String,
-        graph: Graph,
-        numCols: Int,
+        slotGraph: SlotGraph,
         columns: [[Int]],
-        peaks: PeakData,
+        labels: LabelInfo,
+        colXs: [Double],
         scale: Double,
-        orderedOut: [[Int]],
+        orderedInSegs: [[Int]],
+        orderedOutSegs: [[Int]],
+        slotY: inout [Double],
+        slotPeakH: [Double],
         nodes: inout [NodeLayout]
     ) {
-        let peakLabelTexts: [String] = (0..<graph.nodeCount).map { u in
-            let widestLabel = states.map { $0.items[graph.nodeItemIdx[u]].label }.max(by: { $0.count < $1.count }) ?? doc.items[graph.nodeItemIdx[u]].label
-            return nodeLabelText(label: widestLabel, val: peaks.nodePeak[u], unitSuffix: unitSuffix)
-        }
-        let peakLabelWidths = peakLabelTexts.map { FlowText.width($0, size: labelSize, medium: true) }
-        let peakTagWidths: [Double] = (0..<graph.nodeCount).map { u in
-            states.map { FlowText.width($0.items[graph.nodeItemIdx[u]].tag, size: tagSize, medium: false) }.max() ?? 0
-        }
-        let peakMaxWidths = (0..<graph.nodeCount).map { max(peakLabelWidths[$0], peakTagWidths[$0]) }
-
-        var placedBoxes: [(x1: Double, y1: Double, x2: Double, y2: Double)] = []
+        let numCols = slotGraph.numCols
+        // Outer columns: left of col 0, right of last col, with vertical collision nudge.
         for c in [0, numCols - 1].uniqued() {
             let sideIsLeft = (c == 0)
-            var ys: [Double] = columns[c].map { nodes[$0].y + nodes[$0].peakH / 2 }
-            let heights: [Double] = columns[c].map { nodes[$0].hasTag ? labelLineHeight + tagHeight + 2 : labelLineHeight + 2 }
+            let realList = columns[c].filter { $0 < slotGraph.realCount }
+            var ys = realList.map { nodes[$0].y + nodes[$0].peakH / 2 }
+            let heights = realList.map { labels.heights[$0] + 2 }
             resolveVerticalOverlap(&ys, heights: heights)
-            for (idx, u) in columns[c].enumerated() {
-                let lx = sideIsLeft ? nodes[u].x - labelGap : nodes[u].x + barWidth + labelGap
-                let anchor = sideIsLeft ? "end" : "start"
-                let ly = ys[idx] - (nodes[u].hasTag ? tagHeight / 2 : 0)
-                nodes[u].labelX = lx
-                nodes[u].labelY = ly
-                nodes[u].anchor = anchor
-                let w = peakMaxWidths[u]
-                let x1 = anchor == "end" ? lx - w : lx
-                let x2 = anchor == "end" ? lx : lx + w
-                let y1 = ly - labelLineHeight / 2
-                let y2 = ly + labelLineHeight / 2 + (nodes[u].hasTag ? tagHeight : 0)
-                placedBoxes.append((x1, y1, x2, y2))
+            for (idx, u) in realList.enumerated() {
+                nodes[u].labelX = sideIsLeft ? nodes[u].x - labelGap : nodes[u].x + barWidth + labelGap
+                nodes[u].labelY = ys[idx] - (nodes[u].hasTag ? tagHeight / 2 : 0)
+                nodes[u].anchor = sideIsLeft ? "end" : "start"
             }
         }
 
-        // Precompute peak band segments for inner label clearance scoring.
-        var peakBandPolys: [(x1: Double, y1a: Double, y1b: Double, x2: Double, y2a: Double, y2b: Double)] = []
-        var peakOutCursor = nodes.map(\.y)
-        var peakInCursor = nodes.map(\.y)
-        for u in 0..<graph.nodeCount {
-            for ei in orderedOut[u] {
-                let v = graph.edgeDst[ei]
-                let h = peaks.edgePeak[ei] * scale
-                let y1a = peakOutCursor[u]
-                let y2a = peakInCursor[v]
-                peakBandPolys.append((nodes[u].x + barWidth, y1a, y1a + h, nodes[v].x, y2a, y2a + h))
-                peakOutCursor[u] += h
-                peakInCursor[v] += h
+        guard numCols >= 3 else { return }
+        var placer = InnerLabelPlacer(
+            slotGraph: slotGraph,
+            columns: columns,
+            labels: labels,
+            colXs: colXs,
+            scale: scale,
+            orderedInSegs: orderedInSegs,
+            orderedOutSegs: orderedOutSegs,
+            slotPeakH: slotPeakH,
+            slotY: slotY,
+            nodes: nodes
+        )
+        placer.placeAll()
+        slotY = placer.slotY
+        nodes = placer.nodes
+    }
+
+    /// Places inner labels directly above or below their own bar, in the space reserved for them.
+    /// Picks the side with less encroachment from neighboring bands and dummy slots. If a label
+    /// still touches a band or slot, it moves outward, and if that fails the neighbors in its
+    /// column are pushed away to make room.
+    private struct InnerLabelPlacer {
+        let slotGraph: SlotGraph
+        let columns: [[Int]]
+        let labels: LabelInfo
+        let colXs: [Double]
+        let scale: Double
+        let orderedInSegs: [[Int]]
+        let orderedOutSegs: [[Int]]
+        let slotPeakH: [Double]
+        var slotY: [Double]
+        var nodes: [NodeLayout]
+        var peakSegs: [BandSegment] = []
+        var placedInner: [Box] = []
+
+        mutating func placeAll() {
+            peakSegs = computePeakBandSegments()
+            for c in 1..<(slotGraph.numCols - 1) {
+                for u in columns[c] where u < slotGraph.realCount {
+                    placeOne(u)
+                }
             }
         }
 
-        for c in 1..<(numCols - 1) {
-            for u in columns[c] {
-                let n = nodes[u]
-                let w = peakMaxWidths[u]
-                let h = labelLineHeight + (n.hasTag ? tagHeight : 0)
-                let extraUp = n.hasTag ? tagHeight : 0
-                let candidates: [LabelCandidate] = [
-                    LabelCandidate(x: n.x + barWidth / 2, y: n.y - 10 - extraUp, anchor: "middle", penalty: 0),
-                    LabelCandidate(x: n.x + barWidth / 2, y: n.y + n.peakH + 12, anchor: "middle", penalty: 2),
-                    LabelCandidate(x: n.x + barWidth + labelGap, y: n.y + n.peakH / 2 - extraUp / 2, anchor: "start", penalty: 4),
-                    LabelCandidate(x: n.x - labelGap, y: n.y + n.peakH / 2 - extraUp / 2, anchor: "end", penalty: 4),
-                ]
-                var best = candidates[0]
-                var bestCost = Double.infinity
-                for cand in candidates {
-                    let x1 = cand.anchor == "middle" ? cand.x - w / 2 : (cand.anchor == "end" ? cand.x - w : cand.x)
-                    let x2 = x1 + w
-                    let y1 = cand.y - labelLineHeight / 2
-                    let y2 = y1 + h
-                    var cost = cand.penalty
-                    for b in placedBoxes {
-                        let ox = max(0, min(x2, b.x2) - max(x1, b.x1) + 4)
-                        let oy = max(0, min(y2, b.y2) - max(y1, b.y1) + 2)
-                        cost += ox * oy * 10
-                    }
-                    for other in nodes where other.peakH > 0 {
-                        let ox = max(0, min(x2, other.x + barWidth) - max(x1, other.x) + 3)
-                        let oy = max(0, min(y2, other.y + other.peakH) - max(y1, other.y) + 2)
-                        cost += ox * oy * 8
-                    }
-                    for band in peakBandPolys {
-                        if x2 <= band.x1 || x1 >= band.x2 { continue }
-                        let loX = max(band.x1, x1)
-                        let hiX = min(band.x2, x2)
-                        var maxBandOverlap = 0.0
-                        for f in [0.0, 0.5, 1.0] {
-                            let sx = loX + (hiX - loX) * f
-                            let t = band.x2 > band.x1 ? (sx - band.x1) / (band.x2 - band.x1) : 0.5
-                            let s = t * t * (3 - 2 * t)
-                            let by1 = band.y1a + (band.y2a - band.y1a) * s
-                            let by2 = band.y1b + (band.y2b - band.y1b) * s
-                            maxBandOverlap = max(maxBandOverlap, max(0, min(y2, by2) - max(y1, by1)))
-                        }
-                        cost += maxBandOverlap * 3.0
-                    }
-                    if cost < bestCost {
-                        bestCost = cost
-                        best = cand
+        private func computePeakBandSegments() -> [BandSegment] {
+            FlowSankeyLayout.computePeakBandSegments(
+                slotGraph: slotGraph, colXs: colXs, scale: scale,
+                orderedInSegs: orderedInSegs, orderedOutSegs: orderedOutSegs, slotY: slotY
+            )
+        }
+
+        /// Box for a label above or below node `u`, pushed `offset` further away from the bar.
+        private func box(_ u: Int, _ side: LabelSide, offset: Double, height h: Double) -> (yCenter: Double, y1: Double, y2: Double) {
+            let n = nodes[u]
+            if side == .above {
+                let y1 = n.y - FlowSankeyLayout.labelBarPad - h - offset
+                return (y1 + FlowSankeyLayout.labelLineHeight / 2, y1, y1 + h)
+            }
+            let y1 = n.y + n.peakH + FlowSankeyLayout.labelBarPad + offset
+            return (y1 + FlowSankeyLayout.labelLineHeight / 2, y1, y1 + h)
+        }
+
+        /// Weighted overlap of a label box with peak bands, bars, dummy slots and labels placed so far.
+        private func overlapCost(x1: Double, x2: Double, y1: Double, y2: Double) -> Double {
+            var total = 0.0
+            for seg in peakSegs where x2 > seg.x1 && x1 < seg.x2 {
+                total += FlowSankeyLayout.maxBandVerticalOverlap(seg: seg, x1: x1, x2: x2, y1: y1, y2: y2, pad: 2.0)
+            }
+            for s in 0..<slotGraph.slotCount where slotPeakH[s] > 0 {
+                let sx = colXs[slotGraph.slotCol[s]]
+                let ox = max(0, min(x2, sx + FlowSankeyLayout.barWidth) - max(x1, sx) + 2)
+                let oy = max(0, min(y2, slotY[s] + slotPeakH[s]) - max(y1, slotY[s]) + 2)
+                total += ox * oy * 10
+            }
+            for b in placedInner {
+                let ox = max(0, min(x2, b.x2) - max(x1, b.x1) + 4)
+                let oy = max(0, min(y2, b.y2) - max(y1, b.y1) + 2)
+                total += ox * oy * 10
+            }
+            return total
+        }
+
+        private mutating func placeOne(_ u: Int) {
+            let h = labels.heights[u]
+            let lx = nodes[u].x + FlowSankeyLayout.barWidth / 2
+            let w = labels.maxWidths[u]
+            let x1 = lx - w / 2, x2 = lx + w / 2
+
+            let preferred = nodes[u].labelSide
+            let alt: LabelSide = preferred == .above ? .below : .above
+            let pBox = box(u, preferred, offset: 0, height: h)
+            let aBox = box(u, alt, offset: 0, height: h)
+            let pCost = overlapCost(x1: x1, x2: x2, y1: pBox.y1, y2: pBox.y2)
+            let aCost = overlapCost(x1: x1, x2: x2, y1: aBox.y1, y2: aBox.y2)
+
+            let finalBox: (yCenter: Double, y1: Double, y2: Double)
+            if pCost <= 0.1 {
+                finalBox = pBox
+            } else if aCost <= 0.1 {
+                finalBox = aBox
+            } else {
+                let chosen = aCost < pCost ? alt : preferred
+                if let found = freeOffset(u, chosen: chosen, x1: x1, x2: x2, height: h) {
+                    nodes[u].labelSide = found.side
+                    finalBox = found.box
+                } else {
+                    pushNeighbors(u, away: chosen, height: h)
+                    finalBox = box(u, chosen, offset: 0, height: h)
+                }
+            }
+
+            nodes[u].labelX = lx
+            nodes[u].labelY = finalBox.yCenter
+            nodes[u].anchor = "middle"
+            placedInner.append(Box(x1: x1, y1: finalBox.y1, x2: x2, y2: finalBox.y2))
+        }
+
+        /// First box, moving outward on the chosen side and then the other, that is clear of everything.
+        private func freeOffset(
+            _ u: Int, chosen: LabelSide, x1: Double, x2: Double, height h: Double
+        ) -> (side: LabelSide, box: (yCenter: Double, y1: Double, y2: Double))? {
+            for side in [chosen, chosen == .above ? .below : .above] {
+                for stepOffset in stride(from: 2.0, through: 160.0, by: 2.0) {
+                    let cand = box(u, side, offset: stepOffset, height: h)
+                    if overlapCost(x1: x1, x2: x2, y1: cand.y1, y2: cand.y2) <= 0.1 {
+                        return (side, cand)
                     }
                 }
-                nodes[u].labelX = best.x
-                nodes[u].labelY = best.y
-                nodes[u].anchor = best.anchor
-                let x1 = best.anchor == "middle" ? best.x - w / 2 : (best.anchor == "end" ? best.x - w : best.x)
-                let y1 = best.y - labelLineHeight / 2
-                placedBoxes.append((x1, y1, x1 + w, y1 + h))
             }
+            return nil
+        }
+
+        /// Moves the slots above (or below) node `u` in its column out of the way.
+        private mutating func pushNeighbors(_ u: Int, away side: LabelSide, height h: Double) {
+            let colSlots = columns[nodes[u].col]
+            guard let pos = colSlots.firstIndex(of: u) else { return }
+            let shift = FlowSankeyLayout.bandClearPad + h
+            let others = side == .above ? Array(colSlots[0..<pos]) : Array(colSlots[(pos + 1)...])
+            for s in others {
+                slotY[s] += side == .above ? -shift : shift
+                if s < slotGraph.realCount { nodes[s].y = slotY[s] }
+            }
+            peakSegs = computePeakBandSegments()
         }
     }
 
-    // MARK: - Bands and scene emission pass
-
-    private static func buildBandsAndSteps(
-        doc: FlowItemDoc,
-        edges: [FlowSankey.Edge],
-        states: [FlowItemState],
-        unitSuffix: String,
-        graph: Graph,
-        nodes: [NodeLayout],
+    /// Bands at their peak size, so labels stay clear of every step.
+    private static func computePeakBandSegments(
+        slotGraph: SlotGraph,
         colXs: [Double],
         scale: Double,
-        maxColTotalH: Double,
-        orderedIn: [[Int]],
-        orderedOut: [[Int]]
-    ) -> FlowScene {
-        let nodeCount = graph.nodeCount
-        let edgeCount = graph.edgeCount
-
-        // Mark layout:
-        //   0..<edgeCount                         : bands (.band, .back)
-        //   edgeCount..<edgeCount+nodeCount       : node bars (.dot, .front)
-        //   edgeCount+nodeCount..<+nodeCount      : node labels (.title, .front)
-        //   optional node tags                    : (.note, .front)
-        var marks: [FlowScene.Mark] = []
-        for _ in 0..<edgeCount { marks.append(.init(role: .band, layer: .back, anchor: "middle")) }
-        for _ in 0..<nodeCount { marks.append(.init(role: .dot, layer: .front, anchor: "middle")) }
-        for u in 0..<nodeCount { marks.append(.init(role: .title, layer: .front, anchor: nodes[u].anchor)) }
-        var tagMarkIdx: [Int: Int] = [:]
-        for u in 0..<nodeCount where nodes[u].hasTag {
-            tagMarkIdx[u] = marks.count
-            marks.append(.init(role: .note, layer: .front, anchor: nodes[u].anchor))
+        orderedInSegs: [[Int]],
+        orderedOutSegs: [[Int]],
+        slotY: [Double]
+    ) -> [BandSegment] {
+        let thickness = slotGraph.segWeight.map { $0 * scale }
+        let ends = segmentEnds(
+            slotGraph: slotGraph, slotY: slotY,
+            orderedOutSegs: orderedOutSegs, orderedInSegs: orderedInSegs, thickness: thickness
+        )
+        var segs: [BandSegment] = []
+        segs.reserveCapacity(slotGraph.segSrc.count)
+        for si in 0..<slotGraph.segSrc.count where thickness[si] > 0 {
+            let h = thickness[si]
+            segs.append(BandSegment(
+                x1: colXs[slotGraph.slotCol[slotGraph.segSrc[si]]] + barWidth,
+                y1a: ends.startY[si], y1b: ends.startY[si] + h,
+                x2: colXs[slotGraph.slotCol[slotGraph.segDst[si]]],
+                y2a: ends.endY[si], y2b: ends.endY[si] + h
+            ))
         }
+        return segs
+    }
 
-        var minX = 0.0
-        var maxX = (colXs.last ?? 0) + barWidth
-        var minY = -maxColTotalH / 2
-        var maxY = maxColTotalH / 2
+    /// Vertical overlap between a band and a box over the box's x range.
+    /// Along the curve x rises with t and both edges rise or fall with t, so the band's
+    /// extent over an x range is bounded by its two end cross-sections. Sampling misses
+    /// a steep band that clips a box corner between two samples, so this checks the ends.
+    private static func maxBandVerticalOverlap(
+        seg: BandSegment,
+        x1: Double,
+        x2: Double,
+        y1: Double,
+        y2: Double,
+        pad: Double
+    ) -> Double {
+        let span = seg.x2 - seg.x1
+        guard span > 0 else { return 0 }
+        let loX = max(seg.x1, x1 - pad)
+        let hiX = min(seg.x2, x2 + pad)
+        guard hiX >= loX else { return 0 }
+        let (tops0, bottoms0) = bandEdges(seg: seg, t: bandParameter(seg: seg, x: loX))
+        let (tops1, bottoms1) = bandEdges(seg: seg, t: bandParameter(seg: seg, x: hiX))
+        let top = min(tops0, tops1)
+        let bottom = max(bottoms0, bottoms1)
+        return max(0, min(y2 + pad, bottom) - max(y1 - pad, top))
+    }
+
+    /// Top and bottom edge of a band at curve parameter `t`, using the same smoothstep as the path.
+    private static func bandEdges(seg: BandSegment, t: Double) -> (top: Double, bottom: Double) {
+        let s = t * t * (3 - 2 * t)
+        return (seg.y1a + (seg.y2a - seg.y1a) * s, seg.y1b + (seg.y2b - seg.y1b) * s)
+    }
+
+    /// Curve parameter where the band is at horizontal position `x` (bisection; x is monotone in t).
+    private static func bandParameter(seg: BandSegment, x: Double) -> Double {
+        let span = seg.x2 - seg.x1
+        var lo = 0.0, hi = 1.0
+        for _ in 0..<40 {
+            let mid = (lo + hi) / 2
+            let sx = seg.x1 + span * (1.5 * mid * (1 - mid) + mid * mid * mid)
+            if sx < x { lo = mid } else { hi = mid }
+        }
+        return (lo + hi) / 2
+    }
+
+    // MARK: - Scene emission pass
+
+    private static func buildScene(plan: Plan, states: [FlowItemState]) -> FlowScene {
+        let (marks, tagMarkIdx) = makeMarks(plan)
+        var extent = Extent(
+            minX: 0,
+            maxX: (plan.colXs.last ?? 0) + barWidth,
+            minY: plan.slotY.min() ?? 0,
+            maxY: zip(plan.slotY, plan.slotPeakH).map(+).max() ?? 0
+        )
 
         var steps: [FlowScene.Step] = []
         steps.reserveCapacity(states.count)
-
         for (stepIdx, st) in states.enumerated() {
             var ms = Array(repeating: FlowScene.MarkState(on: false), count: marks.count)
-            var edgeVisible = Array(repeating: false, count: edgeCount)
-            var edgeVal = Array(repeating: 0.0, count: edgeCount)
-            var inSum = Array(repeating: 0.0, count: nodeCount)
-            var outSum = Array(repeating: 0.0, count: nodeCount)
-            var hasVisibleIn = Array(repeating: false, count: nodeCount)
-
-            for ei in 0..<edgeCount {
-                let u = graph.edgeSrc[ei], v = graph.edgeDst[ei]
-                let eItem = st.items[edges[ei].itemIndex]
-                let vis = eItem.visible && st.items[graph.nodeItemIdx[u]].visible && st.items[graph.nodeItemIdx[v]].visible
-                edgeVisible[ei] = vis
-                let val = vis ? max(0, eItem.numbers.first ?? 0) : 0
-                edgeVal[ei] = val
-                if vis {
-                    outSum[u] += val
-                    inSum[v] += val
-                    hasVisibleIn[v] = true
-                }
-            }
-
-            let hasFocus = st.items.contains { $0.dim }
-            var outCursor = nodes.map(\.y)
-            var inCursor = nodes.map(\.y)
-            var bandStartY = Array(repeating: 0.0, count: edgeCount)
-            var bandEndY = Array(repeating: 0.0, count: edgeCount)
-            for u in 0..<nodeCount {
-                for ei in orderedOut[u] {
-                    bandStartY[ei] = outCursor[u]
-                    outCursor[u] += edgeVal[ei] * scale
-                }
-                for ei in orderedIn[u] {
-                    bandEndY[ei] = inCursor[u]
-                    inCursor[u] += edgeVal[ei] * scale
-                }
-            }
-
-            for ei in 0..<edgeCount {
-                let u = graph.edgeSrc[ei], v = graph.edgeDst[ei]
-                let eItem = st.items[edges[ei].itemIndex]
-                let uItem = st.items[graph.nodeItemIdx[u]]
-                let vItem = st.items[graph.nodeItemIdx[v]]
-                let h = edgeVal[ei] * scale
-                let d = bandPath(x1: nodes[u].x + barWidth, y1: bandStartY[ei], x2: nodes[v].x, y2: bandEndY[ei], h: h)
-
-                let neutral = ei % 2 == 0 ? "n2" : "n1"
-                let effectiveTone: String
-                if let explicit = eItem.tone {
-                    effectiveTone = explicit.rawValue
-                } else if let targetTone = vItem.tone {
-                    effectiveTone = targetTone.rawValue
-                } else if !hasVisibleIn[u], let srcTone = uItem.tone {
-                    effectiveTone = srcTone.rawValue
-                } else {
-                    effectiveTone = neutral
-                }
-
-                let dim: Bool
-                if !hasFocus {
-                    dim = false
-                } else if !eItem.dim {
-                    dim = false
-                } else if !vItem.dim || (!hasVisibleIn[u] && !uItem.dim) {
-                    dim = false
-                } else {
-                    dim = true
-                }
-
-                let active = eItem.active || vItem.active || (!hasVisibleIn[u] && uItem.active)
-                ms[ei] = FlowScene.MarkState(
-                    on: edgeVisible[ei] && h > 0,
-                    dim: dim,
-                    d: d,
-                    text: "",
-                    x: 0, y: 0,
-                    tone: effectiveTone,
-                    active: active
-                )
-            }
-
-            for u in 0..<nodeCount {
-                let n = nodes[u]
-                let uItem = st.items[n.itemIndex]
-                let total = max(inSum[u], outSum[u])
-                let barH = total * scale
-                let barD = rectPath(x: n.x, y: n.y, w: barWidth, h: barH)
-
-                let touchingBandFocused = hasFocus && (
-                    orderedIn[u].contains { !st.items[edges[$0].itemIndex].dim }
-                        || orderedOut[u].contains { !st.items[edges[$0].itemIndex].dim }
-                )
-                let dim = hasFocus && uItem.dim && !touchingBandFocused
-                let nodeActive = uItem.active || touchingBandFocused
-
-                ms[edgeCount + u] = FlowScene.MarkState(
-                    on: uItem.visible && barH > 0,
-                    dim: dim,
-                    d: barD,
-                    text: "",
-                    x: 0, y: 0,
-                    tone: uItem.tone?.rawValue,
-                    active: nodeActive
-                )
-
-                let text = nodeLabelText(label: uItem.label, val: total, unitSuffix: unitSuffix)
-                ms[edgeCount + nodeCount + u] = FlowScene.MarkState(
-                    on: uItem.visible,
-                    dim: dim,
-                    d: "",
-                    text: text,
-                    x: n.labelX,
-                    y: n.labelY,
-                    tone: uItem.tone?.rawValue,
-                    active: nodeActive
-                )
-
-                let w = FlowText.width(text, size: labelSize, medium: true)
-                let x1 = n.anchor == "middle" ? n.labelX - w / 2 : (n.anchor == "end" ? n.labelX - w : n.labelX)
-                minX = min(minX, x1, n.x)
-                maxX = max(maxX, x1 + w, n.x + barWidth)
-                minY = min(minY, n.labelY - labelLineHeight / 2, n.y)
-                maxY = max(maxY, n.labelY + labelLineHeight / 2, n.y + barH)
-
-                if let ti = tagMarkIdx[u] {
-                    let tagY = n.labelY + tagHeight
-                    ms[ti] = FlowScene.MarkState(
-                        on: uItem.visible && !uItem.tag.isEmpty,
-                        dim: dim,
-                        d: "",
-                        text: uItem.tag,
-                        x: n.labelX,
-                        y: tagY,
-                        tone: uItem.tone?.rawValue,
-                        active: uItem.active
-                    )
-                    if !uItem.tag.isEmpty {
-                        let tw = FlowText.width(uItem.tag, size: tagSize, medium: false)
-                        let tx1 = n.anchor == "middle" ? n.labelX - tw / 2 : (n.anchor == "end" ? n.labelX - tw : n.labelX)
-                        minX = min(minX, tx1)
-                        maxX = max(maxX, tx1 + tw)
-                        maxY = max(maxY, tagY + tagHeight / 2)
-                    }
-                }
-            }
-
+            let flow = stepFlow(plan: plan, st: st)
+            emitBands(plan: plan, flow: flow, st: st, ms: &ms)
+            emitNodes(plan: plan, flow: flow, st: st, tagMarkIdx: tagMarkIdx, ms: &ms, extent: &extent)
             steps.append(FlowScene.Step(
-                title: stepIdx < doc.steps.count ? doc.steps[stepIdx].title : "",
-                caption: stepIdx < doc.steps.count ? doc.steps[stepIdx].caption : "",
+                title: stepIdx < plan.doc.steps.count ? plan.doc.steps[stepIdx].title : "",
+                caption: stepIdx < plan.doc.steps.count ? plan.doc.steps[stepIdx].caption : "",
                 marks: ms
             ))
         }
 
-        let bx = (minX - margin).rounded(.down)
-        let by = (minY - margin).rounded(.down)
-        let bw = ((maxX + margin) - bx).rounded(.up)
-        let bh = ((maxY + margin) - by).rounded(.up)
-        let titleWidth = doc.steps.map { FlowText.width($0.title, size: 12, medium: true) }.max() ?? 0
+        let bx = (extent.minX - margin).rounded(.down)
+        let by = (extent.minY - margin).rounded(.down)
+        let bw = ((extent.maxX + margin) - bx).rounded(.up)
+        let bh = ((extent.maxY + margin) - by).rounded(.up)
+        let titleWidth = plan.doc.steps.map { FlowText.width($0.title, size: 12, medium: true) }.max() ?? 0
 
         return FlowScene(
             x: bx, y: by, w: bw, h: bh,
-            stepped: !doc.steps.isEmpty,
+            stepped: !plan.doc.steps.isEmpty,
             titleWidth: titleWidth,
             marks: marks,
             steps: steps
         )
+    }
+
+    /// Mark layout:
+    ///   0..<edgeCount                         : bands (.band, .back)
+    ///   edgeCount..<edgeCount+nodeCount       : node bars (.dot, .front)
+    ///   edgeCount+nodeCount..<+nodeCount      : node labels (.title, .front)
+    ///   optional node tags                    : (.note, .front)
+    private static func makeMarks(_ plan: Plan) -> (marks: [FlowScene.Mark], tagMarkIdx: [Int: Int]) {
+        let nodeCount = plan.graph.nodeCount
+        var marks: [FlowScene.Mark] = []
+        for _ in 0..<plan.graph.edgeCount { marks.append(.init(role: .band, layer: .back, anchor: "middle")) }
+        for _ in 0..<nodeCount { marks.append(.init(role: .dot, layer: .front, anchor: "middle")) }
+        for u in 0..<nodeCount { marks.append(.init(role: .title, layer: .front, anchor: plan.nodes[u].anchor)) }
+        var tagMarkIdx: [Int: Int] = [:]
+        for u in 0..<nodeCount where plan.nodes[u].hasTag {
+            tagMarkIdx[u] = marks.count
+            marks.append(.init(role: .note, layer: .front, anchor: plan.nodes[u].anchor))
+        }
+        return (marks, tagMarkIdx)
+    }
+
+    private static func stepFlow(plan: Plan, st: FlowItemState) -> StepFlow {
+        let graph = plan.graph
+        var flow = StepFlow(
+            edgeVisible: Array(repeating: false, count: graph.edgeCount),
+            edgeVal: Array(repeating: 0.0, count: graph.edgeCount),
+            inSum: Array(repeating: 0.0, count: graph.nodeCount),
+            outSum: Array(repeating: 0.0, count: graph.nodeCount),
+            hasVisibleIn: Array(repeating: false, count: graph.nodeCount)
+        )
+        for ei in 0..<graph.edgeCount {
+            let u = graph.edgeSrc[ei], v = graph.edgeDst[ei]
+            let eItem = st.items[plan.edges[ei].itemIndex]
+            let vis = eItem.visible && st.items[graph.nodeItemIdx[u]].visible && st.items[graph.nodeItemIdx[v]].visible
+            flow.edgeVisible[ei] = vis
+            let val = vis ? max(0, eItem.numbers.first ?? 0) : 0
+            flow.edgeVal[ei] = val
+            if vis {
+                flow.outSum[u] += val
+                flow.inSum[v] += val
+                flow.hasVisibleIn[v] = true
+            }
+        }
+        return flow
+    }
+
+    private static func emitBands(plan: Plan, flow: StepFlow, st: FlowItemState, ms: inout [FlowScene.MarkState]) {
+        let graph = plan.graph
+        let slotGraph = plan.slotGraph
+        let ends = segmentEnds(
+            slotGraph: slotGraph,
+            slotY: plan.slotY,
+            orderedOutSegs: plan.orderedOutSegs,
+            orderedInSegs: plan.orderedInSegs,
+            thickness: slotGraph.segEdge.map { flow.edgeVal[$0] * plan.scale }
+        )
+        // A band's ends are the segments that touch its real source and target.
+        var bandStartY = Array(repeating: 0.0, count: graph.edgeCount)
+        var bandEndY = Array(repeating: 0.0, count: graph.edgeCount)
+        for si in slotGraph.segEdge.indices {
+            let ei = slotGraph.segEdge[si]
+            if slotGraph.segSrc[si] < slotGraph.realCount { bandStartY[ei] = ends.startY[si] }
+            if slotGraph.segDst[si] < slotGraph.realCount { bandEndY[ei] = ends.endY[si] }
+        }
+
+        let hasFocus = st.items.contains { $0.dim }
+        for ei in 0..<graph.edgeCount {
+            let u = graph.edgeSrc[ei], v = graph.edgeDst[ei]
+            let eItem = st.items[plan.edges[ei].itemIndex]
+            let uItem = st.items[graph.nodeItemIdx[u]]
+            let vItem = st.items[graph.nodeItemIdx[v]]
+            let h = flow.edgeVal[ei] * plan.scale
+            let chain = slotGraph.edgeSlots[ei]
+            let xs = chain.map { plan.colXs[slotGraph.slotCol[$0]] }
+            var ys: [Double] = []
+            ys.reserveCapacity(chain.count)
+            for (k, s) in chain.enumerated() {
+                if k == 0 {
+                    ys.append(bandStartY[ei])
+                } else if k == chain.count - 1 {
+                    ys.append(bandEndY[ei])
+                } else {
+                    // Center the active band thickness inside its reserved dummy slot.
+                    ys.append(plan.slotY[s] + (plan.slotPeakH[s] - h) / 2)
+                }
+            }
+            let d = bandPath(xs: xs, ys: ys, h: h)
+
+            let neutral = ei % 2 == 0 ? "n2" : "n1"
+            let effectiveTone: String
+            if let explicit = eItem.tone {
+                effectiveTone = explicit.rawValue
+            } else if let targetTone = vItem.tone {
+                effectiveTone = targetTone.rawValue
+            } else if !flow.hasVisibleIn[u], let srcTone = uItem.tone {
+                effectiveTone = srcTone.rawValue
+            } else {
+                effectiveTone = neutral
+            }
+
+            let dim: Bool
+            if !hasFocus {
+                dim = false
+            } else if !eItem.dim {
+                dim = false
+            } else if !vItem.dim || (!flow.hasVisibleIn[u] && !uItem.dim) {
+                dim = false
+            } else {
+                dim = true
+            }
+
+            let active = eItem.active || vItem.active || (!flow.hasVisibleIn[u] && uItem.active)
+            ms[ei] = FlowScene.MarkState(
+                on: flow.edgeVisible[ei] && h > 0,
+                dim: dim,
+                d: d,
+                text: "",
+                x: 0, y: 0,
+                tone: effectiveTone,
+                active: active
+            )
+        }
+    }
+
+    private static func emitNodes(
+        plan: Plan,
+        flow: StepFlow,
+        st: FlowItemState,
+        tagMarkIdx: [Int: Int],
+        ms: inout [FlowScene.MarkState],
+        extent: inout Extent
+    ) {
+        let graph = plan.graph
+        let edgeCount = graph.edgeCount
+        let nodeCount = graph.nodeCount
+        let hasFocus = st.items.contains { $0.dim }
+        for u in 0..<nodeCount {
+            let n = plan.nodes[u]
+            let uItem = st.items[n.itemIndex]
+            let total = max(flow.inSum[u], flow.outSum[u])
+            let barH = total * plan.scale
+            let barD = rectPath(x: n.x, y: n.y, w: barWidth, h: barH)
+
+            let touchingBandFocused = hasFocus && (
+                graph.inEdges[u].contains { !st.items[plan.edges[$0].itemIndex].dim }
+                    || graph.outEdges[u].contains { !st.items[plan.edges[$0].itemIndex].dim }
+            )
+            let dim = hasFocus && uItem.dim && !touchingBandFocused
+            let nodeActive = uItem.active || touchingBandFocused
+
+            ms[edgeCount + u] = FlowScene.MarkState(
+                on: uItem.visible && barH > 0,
+                dim: dim,
+                d: barD,
+                text: "",
+                x: 0, y: 0,
+                tone: uItem.tone?.rawValue,
+                active: nodeActive
+            )
+
+            let text = nodeLabelText(label: uItem.label, val: total, unitSuffix: plan.unitSuffix)
+            ms[edgeCount + nodeCount + u] = FlowScene.MarkState(
+                on: uItem.visible,
+                dim: dim,
+                d: "",
+                text: text,
+                x: n.labelX,
+                y: n.labelY,
+                tone: uItem.tone?.rawValue,
+                active: nodeActive
+            )
+
+            let w = FlowText.width(text, size: labelSize, medium: true)
+            let x1 = n.anchor == "middle" ? n.labelX - w / 2 : (n.anchor == "end" ? n.labelX - w : n.labelX)
+            extent.minX = min(extent.minX, x1, n.x)
+            extent.maxX = max(extent.maxX, x1 + w, n.x + barWidth)
+            extent.minY = min(extent.minY, n.labelY - labelLineHeight / 2, n.y)
+            extent.maxY = max(extent.maxY, n.labelY + labelLineHeight / 2, n.y + barH)
+
+            if let ti = tagMarkIdx[u] {
+                let tagY = n.labelY + tagHeight
+                ms[ti] = FlowScene.MarkState(
+                    on: uItem.visible && !uItem.tag.isEmpty,
+                    dim: dim,
+                    d: "",
+                    text: uItem.tag,
+                    x: n.labelX,
+                    y: tagY,
+                    tone: uItem.tone?.rawValue,
+                    active: uItem.active
+                )
+                if !uItem.tag.isEmpty {
+                    let tw = FlowText.width(uItem.tag, size: tagSize, medium: false)
+                    let tx1 = n.anchor == "middle" ? n.labelX - tw / 2 : (n.anchor == "end" ? n.labelX - tw : n.labelX)
+                    extent.minX = min(extent.minX, tx1)
+                    extent.maxX = max(extent.maxX, tx1 + tw)
+                    extent.maxY = max(extent.maxY, tagY + tagHeight / 2)
+                }
+            }
+        }
     }
 
     private static func nodeLabelText(label: String, val: Double, unitSuffix: String) -> String {
@@ -722,15 +1133,32 @@ enum FlowSankeyLayout {
         }
     }
 
-    /// Always emits the same SVG command structure (`M C V C Z`) so `flowPlayer` morphs smoothly between steps.
-    private static func bandPath(x1: Double, y1: Double, x2: Double, y2: Double, h: Double) -> String {
-        let mx = (x1 + x2) / 2
-        let y1b = y1 + h
-        let y2b = y2 + h
-        return "M\(FlowScene.n(x1)),\(FlowScene.n(y1))"
-            + "C\(FlowScene.n(mx)),\(FlowScene.n(y1)) \(FlowScene.n(mx)),\(FlowScene.n(y2)) \(FlowScene.n(x2)),\(FlowScene.n(y2))"
-            + "V\(FlowScene.n(y2b))"
-            + "C\(FlowScene.n(mx)),\(FlowScene.n(y2b)) \(FlowScene.n(mx)),\(FlowScene.n(y1b)) \(FlowScene.n(x1)),\(FlowScene.n(y1b))Z"
+    /// Always emits the same SVG command structure (`M (C H)* C V (C H)* C Z`)
+    /// determined solely by column span so `flowPlayer` morphs smoothly between steps.
+    private static func bandPath(xs: [Double], ys: [Double], h: Double) -> String {
+        let m = xs.count - 1
+        var d = "M\(FlowScene.n(xs[0] + barWidth)),\(FlowScene.n(ys[0]))"
+        for k in 0..<m {
+            let x1 = xs[k] + barWidth
+            let x2 = xs[k + 1]
+            let mx = (x1 + x2) / 2
+            d += "C\(FlowScene.n(mx)),\(FlowScene.n(ys[k])) \(FlowScene.n(mx)),\(FlowScene.n(ys[k + 1])) \(FlowScene.n(x2)),\(FlowScene.n(ys[k + 1]))"
+            if k + 1 < m {
+                d += "H\(FlowScene.n(x2 + barWidth))"
+            }
+        }
+        d += "V\(FlowScene.n(ys[m] + h))"
+        for k in (0..<m).reversed() {
+            let x1 = xs[k] + barWidth
+            let x2 = xs[k + 1]
+            let mx = (x1 + x2) / 2
+            if k + 1 < m {
+                d += "H\(FlowScene.n(x2))"
+            }
+            d += "C\(FlowScene.n(mx)),\(FlowScene.n(ys[k + 1] + h)) \(FlowScene.n(mx)),\(FlowScene.n(ys[k] + h)) \(FlowScene.n(x1)),\(FlowScene.n(ys[k] + h))"
+        }
+        d += "Z"
+        return d
     }
 
     /// Always emits the same SVG command structure (`M H V H Z`) so bars morph smoothly between steps.
