@@ -233,20 +233,23 @@ import Testing
                     let nums = parsePathNumbers(ms[i].d)
                     guard nums.count >= 2 else { continue }
                     let x1 = nums[0], y1 = nums[1]
-                    let lineHalf = 9.0
+                    // The parent's label line is the one nearest the branch's height. One line height is the
+                    // reach: a label shorter in this step sits at the top of its block.
+                    let lineReach = 18.0
+                    let parentLines: [TextBox]
+                    let gaps: [Double]
                     if x1 > 0 {
-                        let gaps = texts
-                            .filter { abs($0.y - y1) <= lineHalf && $0.right <= x1 + 0.5 && x1 - $0.right <= 30 }
-                            .map { x1 - $0.right }
-                        guard !gaps.isEmpty else { continue }
-                        #expect(gaps.contains { abs($0 - 6) <= 1 }, "\(name) step \(stepIdx): branch at y=\(y1) leaves \(gaps) pt from its label")
+                        parentLines = texts.filter { abs($0.y - y1) <= lineReach && $0.left >= 0 && $0.right <= x1 + 0.5 }
+                        gaps = parentLines.map { x1 - $0.right }
                     } else if x1 < 0 {
-                        let gaps = texts
-                            .filter { abs($0.y - y1) <= lineHalf && $0.left >= x1 - 0.5 && $0.left - x1 <= 30 }
-                            .map { $0.left - x1 }
-                        guard !gaps.isEmpty else { continue }
-                        #expect(gaps.contains { abs($0 - 6) <= 1 }, "\(name) step \(stepIdx): branch at y=\(y1) leaves \(gaps) pt from its label")
+                        parentLines = texts.filter { abs($0.y - y1) <= lineReach && $0.right <= 0 && $0.left >= x1 - 0.5 }
+                        gaps = parentLines.map { $0.left - x1 }
+                    } else {
+                        continue
                     }
+                    guard let nearest = parentLines.map({ abs($0.y - y1) }).min() else { continue }
+                    let nearestGaps = zip(parentLines, gaps).filter { abs(abs($0.0.y - y1) - nearest) < 0.5 }.map(\.1)
+                    #expect(nearestGaps.contains { abs($0 - 6) <= 1 }, "\(name) step \(stepIdx): branch at y=\(y1) leaves \(nearestGaps) pt from its label")
                 }
             }
         }
@@ -926,7 +929,7 @@ private func assertBandsClearOfBars(_ scene: FlowScene, name: String) throws {
     }
 }
 
-/// Bands that leave the same bar keep their order from the bar until they reach the next column.
+/// Bands that leave the same bar keep their order from the bar until the nearer band reaches its target.
 private func assertBandsLeavingBarDoNotCross(_ scene: FlowScene, name: String) throws {
     let bandIndices = scene.marks.indices.filter { scene.marks[$0].role == .band }
     let barIndices = scene.marks.indices.filter { scene.marks[$0].role == .dot }
@@ -946,9 +949,7 @@ private func assertBandsLeavingBarDoNotCross(_ scene: FlowScene, name: String) t
         }
         for (src, group) in leaving where group.count > 1 {
             let bar = bars.first { $0.idx == src }!.rect
-            let nearestTarget = group.compactMap { $0.top.last?.x }.min() ?? bar.right
             let x0 = bar.right + 0.5
-            let x1 = bar.right + 0.25 * (nearestTarget - bar.right)
             func center(_ b: (bi: Int, top: [Point], bottom: [Point]), _ x: Double) -> Double? {
                 guard let yt = sampleY(b.top, at: x), let yb = sampleY(b.bottom, at: x) else { return nil }
                 return (yt + yb) / 2
@@ -956,7 +957,9 @@ private func assertBandsLeavingBarDoNotCross(_ scene: FlowScene, name: String) t
             for i in group.indices {
                 for j in group.indices where j > i {
                     let a = group[i], b = group[j]
-                    guard let a0 = center(a, x0), let b0 = center(b, x0),
+                    // Up to the nearer of the two targets: past that, the targets may force a crossing.
+                    let x1 = min(a.top.last?.x ?? x0, b.top.last?.x ?? x0) - 1
+                    guard x1 > x0, let a0 = center(a, x0), let b0 = center(b, x0),
                           let a1 = center(a, x1), let b1 = center(b, x1) else { continue }
                     let before = a0 - b0, after = a1 - b1
                     #expect(!(before * after < 0 && abs(after) > 0.5 && abs(before) > 0.5),
