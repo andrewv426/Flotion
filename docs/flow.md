@@ -81,6 +81,51 @@ step "Exam week": Study time doubles and sleep drops.
 - Labels and values sit outside the circle; small or crowded slices move vertically without overlapping and connect with a thin leader line.
 - `plot pie` takes no extra arguments after the header.
 
+## `lanes`
+
+Timelines over a shared axis: CPU schedules, pipelines, Gantt charts with dates, digital waveforms, and vertical reference markers.
+
+```flow
+lanes
+unit ms
+cpu: CPU
+disk: Disk
+on cpu: P1 = 0..4, P2 = 4..7, P1 = 7..9
+on disk: Read = 2..5
+P1 -> Read
+signal clk: Clock = 0, 1, 0, 1, 0, 1, 0, 1, 0
+at 5: Deadline
+mark P1: accent
+```
+
+- Ranges are `a..b` with `a < b`, using decimals or ISO dates (`YYYY-MM-DD`). One figure uses numbers or dates, never both.
+- Writing the same bar id twice represents one item in multiple places; `mark`, `focus`, `tag`, `hide`, `show`, and `set` act on all of them.
+- Overlapping bars in the same lane automatically stack onto extra rows.
+- `a -> b` draws an end-to-start dependency arrow. When a name has multiple bars, Flotion picks the pair nearest in time: the smallest non-negative gap from end to start, or if none exists, the smallest absolute gap.
+- `signal id: Label = ...` aligns one value per numeric unit with the axis. `0` and `1` draw as a binary waveform; other values merge into labeled bus segments.
+- `at <value>: Label` draws a vertical reference line with a label.
+- Limits: 16 lanes, 80 bars, 12 signals (64 values each), 40 dependencies, 12 markers, 60 steps.
+
+## `lanes git`
+
+Commit history graphs with commits left to right in source order and one row per branch.
+
+```flow
+lanes git
+on main: a, b
+branch feature from b: c, d
+on main: merge feature, e
+mark feature: accent
+mark merge-feature: good
+```
+
+- `on branch: a, b` appends commits to a branch (creating the branch row on first use).
+- `branch name from id: c, d` forks a new branch from an existing commit id.
+- `merge branch` creates a merge commit labeled `merge` with automatic id `merge-<branch>` (then `merge-<branch>-2`, `-3`, ... if merged again). Write `merge branch as m1` to give it an explicit id and label.
+- `mark`, `focus`, `tag`, `hide`, `show`, and `set` accept commit ids (including merge ids), branch names, or both. Marking a branch colors its row, lines, and commits unless overridden on a commit.
+- Steps can add branches and commits so history grows over time with fixed column and row positions.
+- Limits: 12 branches, 60 commits, 60 steps.
+
 ## Forms registry
 
 Forms are registered in `FlowForms.all` (`Packages/FlotionKit/Sources/FlotionCore/Diagrams/Flow/FlowForms.swift`). New forms plug into `FlowSyntax`, `FlowItems`, and `FlowScene.Mark` without changing the player.
