@@ -273,6 +273,40 @@ import FlotionCore
         #expect(broken.contains("could not read this figure") && broken.contains("Content-Security-Policy"))
     }
 
+    @Test func flowDocumentAssemblesOneCompleteStyleAndPlayerScript() throws {
+        let scene = try FlowScene(source: "a: A\nb: B\na -> b")
+        let page = DiagramTemplate.flowDocument(scene)
+
+        #expect(page.components(separatedBy: "<script").count - 1 == 2)
+        #expect(page.components(separatedBy: "</script>").count - 1 == 2)
+
+        let styleOpens = page.ranges(of: "<style>")
+        let styleCloses = page.ranges(of: "</style>")
+        #expect(styleOpens.count == 2 && styleCloses.count == 2)
+        let flowStyle = String(page[styleOpens[1].upperBound..<styleCloses[1].lowerBound])
+        #expect(flowStyle.contains(".fig {") && flowStyle.contains(".mark {") && flowStyle.contains(".controls {"))
+
+        let sceneBlock = try #require(page.range(of: "<script type=\"application/json\" id=\"scene\">"))
+        let scriptOpen = try #require(page.range(of: "<script>"))
+        let scriptClose = try #require(page.range(of: "</script>", range: scriptOpen.upperBound..<page.endIndex))
+        #expect(sceneBlock.upperBound < scriptOpen.lowerBound)
+
+        let script = String(page[scriptOpen.upperBound..<scriptClose.lowerBound])
+        #expect(script.hasPrefix("(function () {"))
+        #expect(script.hasSuffix("})();"))
+
+        // setup, marks, and step/control fragments stay in closure order
+        let setup = try #require(script.range(of: "const S = JSON.parse"))
+        let marks = try #require(script.range(of: "function updateMarks("))
+        let steps = try #require(script.range(of: "function go("))
+        let travel = try #require(script.range(of: "function travel("))
+        let api = try #require(script.range(of: "window.flotion ="))
+        #expect(setup.upperBound < marks.lowerBound)
+        #expect(marks.upperBound < steps.lowerBound)
+        #expect(steps.upperBound < travel.lowerBound)
+        #expect(travel.upperBound < api.lowerBound)
+    }
+
     @Test(arguments: [
         #"<img src="https://example.com/a.png">"#,
         #"<script src='//cdn.example.com/x.js'></script>"#,
