@@ -633,8 +633,11 @@ enum SelfTest {
                     try? png.write(to: output.appendingPathComponent("\(name).png"))
                 }
                 await webSnapshot("05-diagram-step1")
+                // An off-screen WebKit page can stop delivering animation frames. Drive the
+                // same player with bounded steps until the next fixture loads a fresh document.
                 let sequence = try? await web.evaluateJavaScript("""
                     (() => {
+                      \(flowClock)
                       const next = document.getElementById('next');
                       const prev = document.getElementById('prev');
                       const title = document.getElementById('cap-title');
@@ -646,6 +649,7 @@ enum SelfTest {
                       const caption = document.getElementById('caption');
                       const outgoing = document.querySelectorAll('.cap-copy[aria-hidden="true"]');
                       const animated = caption.getAnimations().length > 0;
+                      for (let i = 0; i < 60; i++) window.flowClock.step();
                       return { sequence: seen.join('|'), motion:
                         animated && outgoing.length > 0 && [...outgoing].every(copy => !copy.querySelector('[id]')) };
                     })()
@@ -654,25 +658,33 @@ enum SelfTest {
                 check(captions == "1:SYN-ACK|2:ACK|1:SYN-ACK|0:SYN|1:SYN-ACK|2:ACK",
                       "rapid diagram clicks update the step and caption together, got \(String(describing: captions))")
                 check(sequence?["motion"] as? Bool == true, "caption motion stays animated and keeps outgoing text out of accessibility")
-                await pause(900)
-                let settled = try? await web.evaluateJavaScript("document.querySelectorAll('.cap-copy').length === 1") as? Bool
-                check(settled == true, "interrupted caption animations clean up after settling")
+                var settled = false
+                for _ in 0..<40 {
+                    await pause(50)
+                    if (try? await web.evaluateJavaScript("document.querySelectorAll('.cap-copy').length === 1 && !document.querySelector('.token')") as? Bool) == true {
+                        settled = true
+                        break
+                    }
+                }
+                check(settled, "interrupted caption animations clean up after settling")
                 let last = try? await web.evaluateJavaScript("[...document.querySelectorAll('.node')].map(n => n.dataset.tone + ':' + n.querySelector('.tag').textContent).join(' ')") as? String
                 check(last == "good:established good:established", "step 3 shows both ends established, got \(String(describing: last))")
                 let head = try? await web.evaluateJavaScript("document.querySelector('.edge').classList.contains('at-hi')") as? Bool
                 check(head == true, "the arrowhead is at the server end on the final ACK")
                 await webSnapshot("06-diagram-step3")
-                _ = try? await web.evaluateJavaScript("document.getElementById('prev').click()")
-                await pause(360)
+                _ = try? await web.evaluateJavaScript("""
+                    document.getElementById('prev').click();
+                    for (let i = 0; i < 18; i++) window.flowClock.step();
+                    """)
+                await pause(360) // The caption uses native Web Animations.
                 await webSnapshot("06a-diagram-reply-travel")
                 let journey = try? await web.callAsyncJavaScript("""
                     const receiver = document.querySelectorAll('.node')[0];
                     const tag = () => receiver.querySelector('.tag').textContent;
                     const pending = tag() === 'established';
                     const samples = [];
-                    const deadline = performance.now() + 3000;
-                    while (performance.now() < deadline) {
-                      await new Promise(requestAnimationFrame);
+                    for (let i = 0; i < 150; i++) {
+                      window.flowClock.step();
                       const dot = document.querySelector('.token');
                       if (!dot) break;
                       if (+dot.getAttribute('opacity') > .5) {
@@ -695,13 +707,14 @@ enum SelfTest {
                           "arrival reveals the receiving status, pulses and bumps the receiver and removes the travel graphics")
                 // Interrupt a reply, jump with a dot, then go back with the keyboard. Only the
                 // latest destination may commit a delayed receiver update.
-                _ = try? await web.evaluateJavaScript("document.getElementById('next').click()")
-                await pause(300)
                 _ = try? await web.evaluateJavaScript("""
+                    document.getElementById('next').click();
+                    for (let i = 0; i < 15; i++) window.flowClock.step();
                     document.querySelectorAll('.dot')[0].click();
                     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+                    for (let i = 0; i < 50; i++) window.flowClock.step();
                     """)
-                await pause(1000)
+                await pause(300) // A native fade removes the interrupted message.
                 let interrupted = try? await web.evaluateJavaScript("""
                     window.flotion.index() === 1 && document.getElementById('cap-title').textContent === 'SYN-ACK' &&
                     [...document.querySelectorAll('.node .tag')].map(n => n.textContent).join('|') === 'SYN sent|SYN received' &&
@@ -709,8 +722,7 @@ enum SelfTest {
                     !document.querySelector('.token, .message-trail')
                     """) as? Bool
                 check(interrupted == true, "interrupting a journey via arrows, dots and keyboard cannot apply a stale arrival")
-                _ = try? await web.evaluateJavaScript("window.flotion.go(2)")
-                await pause(1000)
+                _ = try? await web.evaluateJavaScript("window.flotion.go(2); for (let i = 0; i < 50; i++) window.flowClock.step()")
                 if let scroll = web.enclosingScrollView, let table = scroll.documentView as? EditorTableView,
                    let controller = table.editor, let editor = model.editor,
                    let diagram = editor.blocks.last, let w = table.window {
