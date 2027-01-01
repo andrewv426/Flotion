@@ -3,7 +3,12 @@ import Testing
 
 @Suite struct HTMLPasteTests {
     private func parse(_ html: String) -> [Block] {
-        HTMLPaste.blocks(html, hasPlainText: true) ?? []
+        let blocks = HTMLPaste.blocks(html, hasPlainText: true) ?? []
+        let chrome = HTMLPaste.blocks("<meta charset='utf-8'>" + html, hasPlainText: true) ?? []
+        #expect(blocks.elementsEqual(chrome) {
+            $0.type == $1.type && $0.depth == $1.depth && $0.runs == $1.runs && $0.props == $1.props
+        }, "Adding a charset tag must not change \(html)")
+        return blocks
     }
 
     @Test func webFragment() {
@@ -45,6 +50,43 @@ import Testing
         #expect(code.first?.plainText == "let x = 1\n    print(x)")
         #expect(parse("<pre>  a\n  b</pre>").first?.type == .code)
         #expect(parse("<div style='white-space:pre'><span style='color:red'>x</span></div>").isEmpty)
+    }
+
+    @Test func chatCodeKeepsItsOwnTextAndLanguage() {
+        let html = """
+            <p>Use <strong>bold</strong></p><pre class="overflow"><div><div>python</div><div><button>Copy code</button></div><div><code class="language-python"><span># hi</span>
+            x = 1
+            </code></div></div></pre>
+            """
+        for prefix in ["", "<meta charset='utf-8'>", "<p>R&D<br>note&nbsp;&copy;<img src='image'></p>"] {
+            let blocks = parse(prefix + html)
+            #expect(blocks.map(\.type) == (prefix.hasPrefix("<p>") ? [.paragraph, .paragraph, .code] : [.paragraph, .code]))
+            #expect(blocks.last?.props.language == "python")
+            #expect(blocks.last?.plainText == "# hi\nx = 1")
+        }
+        let raw = parse("<pre><button>Copy</button>one &amp; two\n\n</pre>")
+        #expect(raw.first?.plainText == "one & two\n")
+    }
+
+    @Test func voidTagsAndEntities() {
+        let blocks = parse("<p>R&D<br>note&nbsp;&copy; &#x1F331; &lt;ok&gt;<img src='image'></p><hr><ul><li><input type=checkbox checked>Done</li></ul>")
+        #expect(blocks.map(\.type) == [.paragraph, .divider, .todo])
+        #expect(blocks.map(\.plainText) == ["R&D\nnote\u{a0}© 🌱 <ok>", "", "Done"])
+        #expect(blocks.last?.props.checked == true)
+    }
+
+    @Test func listContinuationMatchesMarkdown() {
+        let html = parse("<ol><li><p>One</p><p>more</p></li><li><p>Two</p></li></ol>")
+        let markdown = MarkdownCodec.parse("1. One\n\n   more\n\n2. Two")
+        #expect(html.map(\.plainText) == markdown.map(\.plainText))
+        #expect(html.map(\.type) == markdown.map(\.type))
+        #expect(html.map(\.depth) == markdown.map(\.depth))
+        #expect(markdown.map(\.type) == [.numbered, .paragraph, .numbered])
+        #expect(markdown.map(\.depth) == [0, 1, 0])
+        let task = parse("<ul><li data-checked='true'><p>Task</p><p>Note</p><ol><li>Sub</li></ol></li></ul>")
+        #expect(task.map(\.type) == [.todo, .paragraph, .numbered])
+        #expect(task.map(\.depth) == [0, 1, 1])
+        #expect(task.compactMap(\.props.checked) == [true])
     }
 
     @Test func docsStylesNeedNoStylesheet() {

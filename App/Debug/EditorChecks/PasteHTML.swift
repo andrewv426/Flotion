@@ -12,7 +12,13 @@ extension SelfTest {
             board.setString(html, forType: .html)
             if let text { board.setString(text, forType: .string) }
             if let type { board.setString("{}", forType: .init(type)) }
-            return Clipboard.blocks(from: board, startingAt: 1, literal: literal, marks: [], link: nil) ?? []
+            let blocks = Clipboard.blocks(from: board, startingAt: 1, literal: literal, marks: [], link: nil) ?? []
+            board.setString("<meta charset='utf-8'>" + html, forType: .html)
+            let chrome = Clipboard.blocks(from: board, startingAt: 1, literal: literal, marks: [], link: nil) ?? []
+            check(blocks.elementsEqual(chrome) {
+                $0.type == $1.type && $0.depth == $1.depth && $0.runs == $1.runs && $0.props == $1.props
+            }, "charset prefix leaves web paste unchanged")
+            return blocks
         }
         let fixture = "<b>HTML</b>"
         let rtf = NSAttributedString(string: "RTF").rtf(from: NSRange(location: 0, length: 3), documentAttributes: [:])

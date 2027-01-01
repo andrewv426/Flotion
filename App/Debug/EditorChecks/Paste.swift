@@ -174,6 +174,22 @@ extension SelfTest {
         web.undo()
         check(web.blocks.count == 1 && web.blocks[0].runs.isEmpty && selected(web.blocks[0].id, 0), "undo web paste")
 
+        let chat = show()
+        load("Use bold\npython\nCopy code\n# hi\nx = 1\nOne\nmore\nTwo")
+        board.setString("""
+            <meta charset="utf-8"><p>Use <strong>bold</strong></p><pre class="overflow"><div>
+            <div>python</div><div><button>Copy code</button></div><div><code class="language-python"><span># hi</span>
+            x = 1
+            </code></div></div></pre>
+            <ol><li><p>One</p><p>more</p></li><li><p>Two</p></li></ol>
+            """, forType: .html)
+        paste(place())
+        check(chat.blocks.map(\.plainText) == ["Use bold", "# hi\nx = 1", "One", "more", "Two"]
+              && chat.blocks[1].props.language == "python" && chat.listNumber(at: 4) == 2
+              && selected(chat.blocks[4].id, 3), "web paste keeps chat code and numbers the second item 2")
+        editor.scrollView.layoutSubtreeIfNeeded()
+        snapshot("paste-chat", editor.scrollView, nil)
+
         let big = show()
         let lines = (1...5000).map { "line\($0)" }.joined(separator: "\n")
         load(lines)

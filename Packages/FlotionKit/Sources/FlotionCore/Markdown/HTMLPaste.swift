@@ -1,14 +1,10 @@
 import Foundation
+import Markdown
 
 /// Read a clipboard fragment as data. No web view, resource requests or CSS engine.
 public enum HTMLPaste {
     public static func blocks(_ html: String, hasPlainText: Bool) -> [Block]? {
-        guard balanced(html) else { return nil }
-        // Tidy removes empty spans carrying checkbox state. Keep well-formed
-        // fragments intact and use HTML recovery for void tags and named entities.
-        let xml = try? XMLDocument(xmlString: "<div>\(html)</div>", options: [.nodeLoadExternalEntitiesNever, .nodePromoteSignificantWhitespace])
-        let document = xml ?? (try? XMLDocument(xmlString: html, options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever]))
-        guard let root = document?.rootElement() else { return nil }
+        guard let root = fragment(html) else { return nil }
         let reader = HTMLReader()
         reader.visit(root)
         reader.flush()
@@ -20,18 +16,40 @@ public enum HTMLPaste {
         return reader.blocks
     }
 
-    /// Tidy repairs truncated fragments. Prefer the clipboard's plain alternative
-    /// to guessing how far an unfinished tag extends.
-    private static func balanced(_ source: String) -> Bool {
+    /// Keep the browser's nesting, including block elements inside pre. HTML
+    /// repair can move those outside the pre and collapse the code's newlines.
+    private static func fragment(_ source: String) -> HTMLNode? {
         let void: Set<String> = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
                                  "param", "source", "track", "wbr"]
-        var stack: [String] = []
+        let ignored: Set<String> = ["head", "style", "script", "noscript", "template", "iframe", "object", "svg", "button"]
+        let root = HTMLNode("div")
+        var parents: [HTMLNode] = []
+        var current = root
         var rest = source[...]
         var hasElement = false
-        while let open = rest.firstIndex(of: "<") {
-            rest = rest[open...]
+        var entities: [String: String] = [:]
+        // Reuse CommonMark's HTML entity table. Only the isolated reference
+        // goes through Markdown, so labels and code stay literal.
+        func decoded(_ value: Substring) -> String {
+            guard value.contains("&") else { return String(value) }
+            return String(value).replacing(/&(?:[A-Za-z][A-Za-z0-9]{1,31}|#[0-9]{1,7}|#[xX][a-fA-F0-9]{1,6});/) { match in
+                let key = String(match.0)
+                if let cached = entities[key] { return cached }
+                let document = Document(parsing: key, options: .disableSmartOpts)
+                let text = (document.child(at: 0)?.child(at: 0) as? Markdown.Text)?.string ?? key
+                entities[key] = text
+                return text
+            }
+        }
+        while !rest.isEmpty {
+            let open = rest.firstIndex(of: "<") ?? rest.endIndex
+            if open > rest.startIndex {
+                current.children.append(HTMLNode("#text", text: decoded(rest[..<open])))
+                rest = rest[open...]
+                continue
+            }
             if rest.hasPrefix("<!--") {
-                guard let end = rest.range(of: "-->") else { return false }
+                guard let end = rest.range(of: "-->") else { return nil }
                 rest = rest[end.upperBound...]
                 continue
             }
@@ -39,18 +57,46 @@ public enum HTMLPaste {
                 rest = rest[declaration.range.upperBound...]
                 continue
             }
-            guard let tag = rest.prefixMatch(of: /<(\/?)([A-Za-z][A-Za-z0-9:-]*)(?:[^"'<>]|"[^"]*"|'[^']*')*>/) else { return false }
+            guard let tag = rest.prefixMatch(of: /<(\/?)([A-Za-z][A-Za-z0-9:-]*)/) else { return nil }
             let name = tag.2.lowercased()
-            if !tag.1.isEmpty {
-                guard stack.popLast() == name else { return false }
-            } else if !void.contains(name), !tag.0.hasSuffix("/>") {
-                guard stack.count < 128 else { return false }
-                stack.append(name)
-            }
-            hasElement = true
             rest = rest[tag.range.upperBound...]
+            if !tag.1.isEmpty {
+                guard current.name == name, let parent = parents.popLast(), let end = rest.prefixMatch(of: /\s*>/) else { return nil }
+                current = parent
+                rest = rest[end.range.upperBound...]
+                continue
+            }
+            let node = HTMLNode(name)
+            while let attribute = rest.prefixMatch(of: /\s+([^\s"'=<>\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/) {
+                node.attributes[attribute.1.lowercased()] = decoded(attribute.2 ?? attribute.3 ?? attribute.4 ?? "")
+                rest = rest[attribute.range.upperBound...]
+            }
+            guard let end = rest.prefixMatch(of: /\s*(\/?)>/) else { return nil }
+            rest = rest[end.range.upperBound...]
+            if name == "meta" { continue }
+            hasElement = true
+            // Match closing tags even for ignored subtrees, but never expose
+            // their labels or controls to the code and task readers.
+            if !ignored.contains(name) { current.children.append(node) }
+            if !void.contains(name), end.1.isEmpty {
+                guard parents.count < 128 else { return nil }
+                parents.append(current)
+                current = node
+            }
         }
-        return hasElement && stack.isEmpty
+        return hasElement && parents.isEmpty ? root : nil
+    }
+}
+
+private final class HTMLNode {
+    let name: String
+    let text: String?
+    var attributes: [String: String] = [:]
+    var children: [HTMLNode] = []
+
+    init(_ name: String, text: String? = nil) {
+        self.name = name
+        self.text = text
     }
 }
 
@@ -61,6 +107,7 @@ private final class HTMLReader {
         var marks: Marks = []
         var link: String?
         var checked: Bool?
+        var itemStart: Int?
     }
 
     var blocks: [Block] = []
@@ -86,16 +133,23 @@ private final class HTMLReader {
         runs.append(TextRun(text, marks: context.marks, link: context.link))
     }
 
-    func visit(_ node: XMLNode, _ parent: Context = Context()) {
-        if node.kind == .text { append(node.stringValue ?? "", parent); return }
-        guard let element = node as? XMLElement, let tag = element.name?.lowercased() else { return }
-        let children = element.children ?? []
+    func visit(_ element: HTMLNode, _ parent: Context = Context()) {
+        if let text = element.text { append(text, parent); return }
+        let tag = element.name
+        let children = element.children
         var context = parent
         let block = ["h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "section", "article", "blockquote",
                      "ul", "ol", "li", "pre", "hr", "tr"].contains(tag)
         if block { flush() }
         switch tag {
-        case "head", "style", "script", "noscript", "template", "iframe", "object", "svg": return
+        case "p", "div":
+            // As in Markdown, only the first paragraph labels the list item.
+            if let first = parent.itemStart, blocks.count > first {
+                context.type = .paragraph
+                context.checked = nil
+                context.depth = min(6, parent.depth + 1)
+                context.itemStart = nil
+            }
         case "h1": context.type = .heading1
         case "h2": context.type = .heading2
         case "h3", "h4", "h5", "h6": context.type = .heading3
@@ -104,17 +158,21 @@ private final class HTMLReader {
             if [.bullet, .numbered, .todo].contains(parent.type) { context.depth = min(6, parent.depth + 1) }
             context.type = tag == "ul" ? .bullet : .numbered
             context.checked = nil
+            context.itemStart = nil
         case "li":
+            context.itemStart = blocks.count
             if let checked = checkbox(element) {
                 context.type = .todo
                 context.checked = checked
             }
         case "pre":
-            let code = element.elements(forName: "code").first
-            let language = code?.attribute(forName: "class")?.stringValue?.split(separator: " ")
+            let code = codeElement(in: element)
+            let language = code?.attributes["class"]?.split(separator: " ")
                 .first { $0.hasPrefix("language-") }.map { String($0.dropFirst(9)) }
             highlightedSource = code == nil && children.contains { $0.name == "span" || $0.name == "font" }
-            blocks.append(Block(.code, preformatted(element), depth: context.depth, props: BlockProps(language: language)))
+            var text = preformatted(code ?? element)
+            if text.last?.isNewline == true { text.removeLast() }
+            blocks.append(Block(.code, text, depth: context.depth, props: BlockProps(language: language)))
             return
         case "hr":
             blocks.append(Block(type: .divider, depth: context.depth))
@@ -128,15 +186,15 @@ private final class HTMLReader {
         case "i", "em": context.marks.insert(.italic)
         case "s", "del", "strike": context.marks.insert(.strike)
         case "a":
-            if let href = element.attribute(forName: "href")?.stringValue, let url = URLComponents(string: href),
+            if let href = element.attributes["href"], let url = URLComponents(string: href),
                let scheme = url.scheme?.lowercased(), scheme == "mailto" || (["http", "https"].contains(scheme) && url.host?.isEmpty == false) {
                 context.link = href
             }
-        case "img": append(element.attribute(forName: "alt")?.stringValue ?? "", context)
+        case "img": append(element.attributes["alt"] ?? "", context)
         case "td", "th": if !runs.isEmpty { append(" ", context) }
         default: break
         }
-        if let style = element.attribute(forName: "style")?.stringValue {
+        if let style = element.attributes["style"] {
             // Docs wraps the fragment in a normal-weight <b> and styles inner spans.
             for declaration in style.lowercased().split(separator: ";") {
                 let pair = declaration.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -161,22 +219,29 @@ private final class HTMLReader {
         if block { flush() }
     }
 
-    private func preformatted(_ node: XMLNode) -> String {
-        if node.kind == .text { return node.stringValue ?? "" }
-        if node.name == "br" { return "\n" }
-        if node.name == "script" || node.name == "style" { return "" }
-        return (node.children ?? []).map(preformatted).joined()
+    private func codeElement(in node: HTMLNode) -> HTMLNode? {
+        if node.name == "code" { return node }
+        for child in node.children {
+            if let code = codeElement(in: child) { return code }
+        }
+        return nil
     }
 
-    private func checkbox(_ element: XMLElement) -> Bool? {
-        if element.name == "input", element.attribute(forName: "type")?.stringValue == "checkbox" {
-            return element.attribute(forName: "checked") != nil
+    private func preformatted(_ node: HTMLNode) -> String {
+        if let text = node.text { return text }
+        if node.name == "br" { return "\n" }
+        return node.children.map(preformatted).joined()
+    }
+
+    private func checkbox(_ element: HTMLNode) -> Bool? {
+        if element.name == "input", element.attributes["type"] == "checkbox" {
+            return element.attributes["checked"] != nil
         }
-        if let value = element.attribute(forName: "data-checked") ?? element.attribute(forName: "aria-checked") {
-            return value.stringValue == "true"
+        if let value = element.attributes["data-checked"] ?? element.attributes["aria-checked"] {
+            return value == "true"
         }
-        for child in element.children ?? [] {
-            if let child = child as? XMLElement, child.name != "ul", child.name != "ol", let checked = checkbox(child) { return checked }
+        for child in element.children {
+            if child.name != "ul", child.name != "ol", let checked = checkbox(child) { return checked }
         }
         return nil
     }
