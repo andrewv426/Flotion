@@ -7,18 +7,21 @@ struct PageBar: View {
     let model: AppModel
 
     var body: some View {
-        HStack(spacing: 12) {
-            // A top-level page's name would only repeat the title under it.
-            if let pageID = model.selectedPageID, case let trail = Self.ancestors(of: pageID, in: model.pages), !trail.isEmpty {
-                Breadcrumb(model: model, trail: trail)
+        GeometryReader { geometry in
+            HStack(spacing: 12) {
+                // A top-level page's name would only repeat the title under it.
+                if let pageID = model.selectedPageID, case let trail = Self.ancestors(of: pageID, in: model.pages), !trail.isEmpty {
+                    Breadcrumb(model: model, trail: trail)
+                }
+                Spacer(minLength: 0)
+                if let ai = model.ai, !ai.isPanelOpen {
+                    TextButton(title: "Assistant", help: "Open the assistant (⌘J)") { ai.isPanelOpen = true }
+                }
             }
-            Spacer(minLength: 0)
-            if let ai = model.ai, !ai.isPanelOpen {
-                TextButton(title: "Assistant", help: "Open the assistant (⌘J)") { ai.isPanelOpen = true }
-            }
+            .padding(.leading, Theme.contentColumn(in: geometry.size.width).x)
+            .padding(.trailing, 8)
+            .frame(maxHeight: .infinity)
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 8)
         .frame(height: Theme.barHeight)
         .background {
             Color(nsColor: Theme.page)
