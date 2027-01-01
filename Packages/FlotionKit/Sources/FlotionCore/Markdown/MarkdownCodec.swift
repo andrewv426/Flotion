@@ -15,11 +15,18 @@ public enum MarkdownCodec {
     // MARK: Markdown → blocks
 
     public static func parse(_ markdown: String) -> [Block] {
-        MarkdownReader(source: markdown).blocks()
+        MarkdownReader(source: markdown.normalizedLineEndings).blocks()
     }
 
     fileprivate static let emptyParagraph = "<!-- flotion:empty -->"
     fileprivate static let tags: [String: Marks] = ["strong": .bold, "em": .italic, "del": .strike, "code": .code]
+}
+
+private extension String {
+    var normalizedLineEndings: String {
+        guard utf8.contains(UInt8(ascii: "\r")) else { return self }
+        return replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
 }
 
 private final class MarkdownReader {
@@ -39,7 +46,20 @@ private final class MarkdownReader {
             return line.index(line.startIndex, offsetBy: point.column - 1, limitedBy: line.endIndex)
         }
         guard let start = index(range.lowerBound), let end = index(range.upperBound) else { return node.format() }
-        return String(decoding: source.utf8[start..<end], as: UTF8.self)
+        let text = String(decoding: source.utf8[start..<end], as: UTF8.self)
+        // The first row starts at the table's source column. Later rows include the
+        // surrounding list's indentation, which the renderer will supply again.
+        if node is Table, range.lowerBound.column > 1 {
+            let margin = String(repeating: " ", count: range.lowerBound.column - 1)
+            return text.replacingOccurrences(of: "\n" + margin, with: "\n")
+        }
+        return text
+    }
+
+    func isTable() -> Bool {
+        let document = Document(parsing: source, options: .disableSmartOpts)
+        guard document.childCount == 1, let table = document.child(at: 0) as? Table else { return false }
+        return original(table) == source
     }
 
     func inlineRuns() -> [TextRun] {
@@ -83,7 +103,7 @@ private final class MarkdownReader {
     /// Splits raw HTML at its `<details>` tags. Nil when it has none, so other HTML is handled as before.
     private func togglePieces(in html: String, isInside: Bool) -> [TogglePiece]? {
         // A backslash before the tag is Markdown's way of writing it as text.
-        let tag = /(\\?)<(\/?)details\b([^>]*)>(?:\s*<summary\b[^>]*>([\s\S]*?[^\\]|)<\/summary>)?/.ignoresCase()
+        let tag = /(\\?)<(\/?)details\b([^>]*)>(?:\s*<summary\b[^>]*>((?:\\[\s\S]|[^\\])*?)<\/summary>)?/.ignoresCase()
         let tags = html.matches(of: tag).filter { $0.1.isEmpty }
         guard let first = tags.first, first.2.isEmpty || isInside else { return nil }
         var out: [TogglePiece] = []
@@ -109,7 +129,9 @@ private final class MarkdownReader {
     /// A toggle's title is one line of inline Markdown, whatever it starts with: "1. Why?" is not a list.
     private func titleRuns(_ title: String) -> [TextRun] {
         let line = title.replacing(/\s*\n\s*/, with: " ").trimmingCharacters(in: .whitespaces)
-            .replacing(/(\\?)<br\s*\/?>/.ignoresCase()) { $0.1.isEmpty ? "&#10;" : String($0.0) }
+            .replacing(/(\\*)<br\s*\/?>/.ignoresCase()) { match in
+                match.1.count.isMultiple(of: 2) ? match.1 + "&#10;" : String(match.0)
+            }
         // Text in front keeps Markdown from reading the line as a block; it is taken off again.
         var out = MarkdownReader(source: "x " + line).inlineRuns()
         guard !out.isEmpty else { return [] }
@@ -169,13 +191,15 @@ private final class MarkdownReader {
     private func appendItem(_ item: ListItem, type: BlockType, depth: Int, into out: inout [Block]) {
         let children = Array(item.children)
         let text = children.first as? Paragraph
-        if let box = item.checkbox {
-            out.append(Block(type: .todo, depth: depth, runs: text.map { runs(of: $0) } ?? [],
-                             props: BlockProps(checked: box == .checked)))
-        } else {
-            out.append(Block(type: type, depth: depth, runs: text.map { runs(of: $0) } ?? []))
-        }
-        appendBlocks(children.dropFirst(text == nil ? 0 : 1), depth: depth + 1, into: &out)
+        // cmark reads the empty label as inline HTML after a checkbox, and a block otherwise.
+        let inline = text?.child(at: 0) as? InlineHTML
+        let empty = text?.childCount == 1 && inline?.rawHTML == MarkdownCodec.emptyParagraph
+        let label = empty ? [] : text.map { runs(of: $0) } ?? []
+        let props = BlockProps(checked: item.checkbox.map { $0 == .checked })
+        out.append(Block(type: item.checkbox == nil ? type : .todo, depth: depth, runs: label, props: props))
+        let html = (children.first as? HTMLBlock)?.rawHTML.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasLabel = text != nil || html == MarkdownCodec.emptyParagraph
+        appendBlocks(children.dropFirst(hasLabel ? 1 : 0), depth: depth + 1, into: &out)
     }
 
     private func runs(of node: any Markup) -> [TextRun] {
@@ -252,7 +276,10 @@ extension MarkdownCodec {
         var next = blocks.startIndex
         while next < blocks.endIndex {
             let i = next
-            let block = blocks[i]
+            var block = blocks[i]
+            for index in block.runs.indices {
+                block.runs[index].text = block.runs[index].text.normalizedLineEndings
+            }
             next += 1
             let isList = block.type == .bullet || block.type == .numbered || block.type == .todo
             // A block can only be nested one level below the nearest list item above it.
@@ -261,7 +288,9 @@ extension MarkdownCodec {
 
             if let previous {
                 let prevIsList = previous.type == .bullet || previous.type == .numbered || previous.type == .todo
-                out += (isList && prevIsList) ? "\n" : "\n\n"
+                // An empty marker cannot interrupt a paragraph. A dash even turns it into a heading.
+                let emptyChild = block.runs.isEmpty && block.depth > previous.depth
+                out += (isList && prevIsList && !emptyChild) ? "\n" : "\n\n"
             }
 
             if block.type == .numbered {
@@ -300,7 +329,12 @@ extension MarkdownCodec {
                 out += indent + "<!-- flotion:diagram id=\(block.props.diagramID ?? "") -->"
             }
 
-            if isList { lastListDepth = depth } else if depth == 0 { lastListDepth = -1 }
+            // A blank line ends a list item with no content. Give an empty parent a label
+            // so that its following blocks are still children instead of indented code.
+            if isList, text.isEmpty, next < blocks.endIndex, blocks[next].depth > block.depth {
+                out += emptyParagraph
+            }
+            lastListDepth = isList ? depth : depth - 1
             previous = block
         }
         return out
@@ -316,8 +350,9 @@ extension MarkdownCodec {
     }
 
     private static func codeSpan(_ text: String) -> String {
-        // CommonMark folds newlines in a code span into spaces.
-        if text.contains("\n") {
+        // Code spans fold newlines into spaces. Literal summary tags and breaks
+        // also need escaping before the toggle parser reads the surrounding HTML.
+        if text.contains("\n") || (text.contains("<") && text.contains(/<(?:br\s*\/?|\/summary)>/.ignoresCase())) {
             return "<code>" + escape(text).replacingOccurrences(of: "\n", with: "&#10;") + "</code>"
         }
         let tick = ticks(text, minimum: 1)
@@ -392,6 +427,11 @@ extension MarkdownCodec {
     private static func inline(_ block: Block, indent: String) -> String {
         let runs = block.runs.normalized()
         guard !runs.isEmpty else { return "" }
+        // A table is stored as one plain paragraph. Emit its source, without hard breaks.
+        if block.type == .paragraph, runs.isPlain, let source = runs.first?.text,
+           source.contains("|"), source.contains("\n"), MarkdownReader(source: source).isTable() {
+            return source.replacingOccurrences(of: "\n", with: "\n" + indent)
+        }
         var text = spans(runs[...])
         // Let the same CommonMark parser check left/right flanking and the rule of three.
         // At ambiguous boundaries (a**!**b), paired inline HTML preserves the exact range.
@@ -443,8 +483,13 @@ extension MarkdownCodec {
     /// A hard break does not prevent the next line from starting a new Markdown block.
     private static func escapeLineStart(_ text: String) -> String {
         guard let first = text.first else { return text }
-        if first == ">" || first == "#" || first == "+" || first == "-" || first == "=" {
-            if text.starts(with: /(?:>|#{1,6}(?:\s|$)|[-+](?:\s|$)|[-=][-= \t]*$)/) { return "\\" + text }
+        // A delimiter row can consume the preceding hard break as part of a GFM table.
+        if first == "|" || first == "-" || first == ":",
+           text.contains("|"), text.contains("-"), text.wholeMatch(of: /[|:\- \t]+/) != nil {
+            return "\\" + text
+        }
+        if first == ">" || first == "#" || first == "+" || first == "-" || first == "=" || first == "*" {
+            if text.starts(with: /(?:>|#{1,6}(?:\s|$)|[-+*](?:\s|$)|[-=][-= \t]*$)/) { return "\\" + text }
         } else if first.isNumber, let match = text.prefixMatch(of: /([0-9]{1,9})[.)](?:\s|$)/) {
             return String(match.1) + "\\" + text[match.1.endIndex...]
         }

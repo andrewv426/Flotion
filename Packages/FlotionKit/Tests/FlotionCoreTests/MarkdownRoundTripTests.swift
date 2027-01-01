@@ -5,9 +5,13 @@ import Testing
     private func check(_ blocks: [Block], sourceLocation: SourceLocation = #_sourceLocation) {
         let markdown = MarkdownCodec.render(blocks)
         let parsed = MarkdownCodec.parse(markdown)
-        #expect(parsed.count == blocks.count && zip(parsed, blocks).allSatisfy { a, b in
+        #expect(sameBlocks(parsed, blocks), "Markdown \(markdown.debugDescription) gave \(parsed.map(\.runs))", sourceLocation: sourceLocation)
+    }
+
+    private func sameBlocks(_ parsed: [Block], _ blocks: [Block]) -> Bool {
+        parsed.count == blocks.count && zip(parsed, blocks).allSatisfy { a, b in
             a.type == b.type && a.depth == b.depth && a.props == b.props && a.runs == b.runs.normalized()
-        }, "Markdown \(markdown.debugDescription) gave \(parsed.map(\.runs))", sourceLocation: sourceLocation)
+        }
     }
 
     @Test func backticksAndPadding() {
@@ -96,6 +100,101 @@ import Testing
             let parsed = MarkdownCodec.parse(markdown)
             guard parsed.count == 1, parsed[0].type == .paragraph, parsed[0].runs == runs else {
                 Issue.record("Case \(i), \(runs) → \(markdown.debugDescription) → \(parsed.map(\.runs))")
+                return
+            }
+        }
+    }
+
+    @Test func literalLinesAndTables() {
+        let table = "a | b\n--- | ---"
+        for source in [table, table + "\n1 | 2", "| a | b |\n|---|---|\n| 1 | 2 |"] {
+            let blocks = MarkdownCodec.parse(source)
+            #expect(blocks.map(\.plainText) == [source])
+            #expect(MarkdownCodec.render(blocks) == source)
+            check(blocks)
+        }
+        for type in [BlockType.paragraph, .bullet, .quote, .heading2, .todo, .toggle] {
+            let props = BlockProps(checked: type == .todo ? false : nil)
+            for text in ["a\n* b", "a\n* * *", table, "before\n" + table, "\\", "a\\\nb", "\\<br>", "</summary>"] {
+                check([Block(type, text, props: props)])
+            }
+        }
+    }
+
+    @Test func lineEndings() {
+        for type in [BlockType.paragraph, .heading2, .quote, .todo, .bullet, .toggle, .code] {
+            let source = MarkdownCodec.render([Block(type, "a\r\nb\rc")])
+            #expect(MarkdownCodec.parse(source).map(\.plainText) == ["a\nb\nc"])
+        }
+        #expect(MarkdownCodec.parse("a | b\r\n--- | ---").map(\.plainText) == ["a | b\n--- | ---"])
+    }
+
+    @Test func emptyListItems() {
+        for type in [BlockType.bullet, .numbered, .todo] {
+            let props = BlockProps(checked: type == .todo ? true : nil)
+            for child in [BlockType.heading2, .quote, .divider, .paragraph, .bullet, .numbered, .code, .toggle] {
+                check([Block(type, "", props: props), Block(child, child == .divider ? "" : "child", depth: 1)])
+            }
+            for child in [BlockType.bullet, .numbered] {
+                check([Block(type, "é", props: props), Block(child, "", depth: 1)])
+            }
+        }
+    }
+
+    @Test func nestedTablesAndToggles() {
+        for parent in [BlockType.bullet, .numbered, .todo, .toggle] {
+            let props = BlockProps(checked: parent == .todo ? true : nil)
+            for text in ["a | b\n--- | ---", "| a | b |\n|---|---|\n| **b** | z |"] {
+                check([Block(parent, "parent", props: props), Block(.paragraph, text, depth: 1)])
+            }
+            check([Block(parent, "", props: props), Block(depth: 1)])
+        }
+        for text in ["\\", "\\\\", "a\\\nb", "a\\\\\nb", "a\\<br>", "a</summary>b", "a\\</summary>b", "<br>", "1. name"] {
+            check([Block(.toggle, text), Block(.paragraph, "inside", depth: 1)])
+            check([Block(type: .toggle, runs: [TextRun(text, marks: .code)])])
+        }
+    }
+
+    // SplitMix64 with the review probe's draw order. Each seed visits 1,500 short documents.
+    private struct Generator: RandomNumberGenerator {
+        var state: UInt64
+
+        mutating func next() -> UInt64 {
+            state &+= 0x9E3779B97F4A7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+            z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+            return z ^ (z >> 31)
+        }
+    }
+
+    @Test(arguments: 1...6) func auditDocuments(seed: Int) {
+        var random = Generator(state: UInt64(seed))
+        let types: [BlockType] = [.paragraph, .heading1, .heading3, .bullet, .numbered, .todo, .quote, .code, .divider, .toggle]
+        let words = ["river", "a", "2", "*", "_x_", "`", "a b", "[l]", "<b>", "&amp;", "-", "1. q", "#",
+                     "> ", "|", "~~", "\n", " ", "é", "👩🏽‍🚀", "!", "(c)", "\n- y", "\n\n", "::", "https://x.y/a_b"]
+        for i in 0..<1500 {
+            var blocks: [Block] = []
+            var maxDepth = 0
+            for _ in 0..<Int.random(in: 1...4, using: &random) {
+                let type = types.randomElement(using: &random)!
+                let depth = Int.random(in: 0...maxDepth, using: &random)
+                var runs: [TextRun] = []
+                if type != .divider {
+                    for _ in 0..<Int.random(in: 0...3, using: &random) {
+                        let marks = type == .code ? Marks() : Marks(rawValue: Int.random(in: 0...15, using: &random))
+                        let word = (0..<Int.random(in: 1...2, using: &random)).map { _ in words.randomElement(using: &random)! }.joined()
+                        runs.append(TextRun(word, marks: Bool.random(using: &random) ? marks : []))
+                    }
+                }
+                let props = BlockProps(checked: type == .todo ? Bool.random(using: &random) : nil)
+                blocks.append(Block(type: type, depth: depth, runs: runs.normalized(), props: props))
+                maxDepth = [.bullet, .numbered, .todo, .toggle].contains(type) ? depth + 1 : depth
+            }
+            let markdown = MarkdownCodec.render(blocks)
+            let parsed = MarkdownCodec.parse(markdown)
+            guard sameBlocks(parsed, blocks) else {
+                Issue.record("Document \(i), Markdown \(markdown.debugDescription) gave \(parsed) for \(blocks)")
                 return
             }
         }
