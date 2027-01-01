@@ -2,7 +2,7 @@ extension DiagramTemplate {
     static let flowStyle = #"""
         body { overflow: hidden; padding: 0 \#(Int(flowBleed))px; }
         .fig { outline: none; height: 100%; display: flex; flex-direction: column; --motion-ease: cubic-bezier(.2,.7,.2,1); }
-        .stage { flex: none; display: block; margin: 0 auto; width: 100%; height: auto; overflow: visible; }
+        .stage { flex: none; display: block; margin: 0 auto; width: 100%; height: auto; overflow: visible; -webkit-user-select: none; user-select: none; }
         .stage.no-anim, .stage.no-anim * { transition: none !important; }
 
         .group rect { fill: none; stroke: var(--fl-rule); stroke-width: 1; }
@@ -153,6 +153,71 @@ extension DiagramTemplate {
         .controls button[disabled] { opacity: .35; cursor: default; background: none; color: var(--fl-muted); }
         .controls svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
         .controls .play svg { fill: currentColor; stroke: none; }
+
+        /* Lens answer line (still figures) and caption swap (stepped figures). */
+        .foot { flex: none; margin-top: 12px; display: flex; gap: 8px; align-items: flex-start; min-height: 25px; }
+        .foot[hidden] { display: none; }
+        .ans { margin: 0; font-size: 14px; line-height: 21px; color: var(--fl-text); font-variant-numeric: tabular-nums; flex: 1; }
+        .ans.hint { color: var(--fl-muted); }
+        .ans-copy { position: absolute; top: 0; left: 0; right: 0; font-size: 14px; line-height: 21px; color: var(--fl-text); font-variant-numeric: tabular-nums; }
+        .ans-copy[hidden] { display: none; }
+        .ans-lead { font-weight: 600; margin-right: .5em; }
+        .ans-lead:empty { margin: 0; }
+        .fig.lens-showing #caption { opacity: 0; pointer-events: none; }
+
+        /* Lens lighting uses its own data-lens attribute and never mutates dim/active/off/data-tone. */
+        .lens-layer, .lens-layer * { pointer-events: none; }
+        .lens-hit { fill: transparent; stroke: none; cursor: pointer; outline: none; }
+        .lens-hit:focus-visible { stroke: var(--fl-accent); stroke-width: 2; stroke-dasharray: none; }
+        .lens-hit.off { pointer-events: none; }
+
+        /* While any part is lit, author accent rests neutral so blue marks what is lit; good/warn/bad keep their colors. */
+        .stage[data-lens-on] .node[data-tone="accent"]:not([data-lens="lit"]) .shape { stroke: var(--fl-line); }
+        .stage[data-lens-on] .node[data-tone="accent"]:not([data-lens="lit"]) .tag { fill: var(--fl-muted); }
+        .stage[data-lens-on] .node.shape-start[data-tone="accent"]:not([data-lens="lit"]) .shape { fill: var(--fl-muted); stroke: var(--fl-muted); }
+        .stage[data-lens-on] .node.shape-end[data-tone="accent"]:not([data-lens="lit"]) .end-core { fill: var(--fl-muted); }
+        .stage[data-lens-on] .edge[data-tone="accent"]:not([data-lens="lit"]) .line { stroke: var(--fl-line); stroke-width: 1.25; }
+        .stage[data-lens-on] .edge[data-tone="accent"]:not([data-lens="lit"]) .head { fill: var(--fl-line); stroke: var(--fl-line); }
+        .stage[data-lens-on] .elabel[data-tone="accent"]:not([data-lens="lit"]) { fill: var(--fl-muted); }
+        .stage[data-lens-on] .trow[data-tone="accent"]:not([data-lens="lit"]) .trow-bg { fill: transparent; }
+        .stage[data-lens-on] .trow[data-tone="accent"]:not([data-lens="lit"]) .tname { fill: var(--fl-text); font-weight: 400; }
+        .stage[data-lens-on] .trow[data-tone="accent"]:not([data-lens="lit"]) .ttype { fill: var(--fl-muted); }
+        .stage[data-lens-on] .edge.live:not([data-lens="lit"]) .line { stroke: var(--fl-line); stroke-width: 1.25; }
+        .stage[data-lens-on] .edge.live:not([data-lens="lit"]) .head { fill: var(--fl-line); stroke: var(--fl-line); }
+        .stage[data-lens-on] .elabel.live:not([data-lens="lit"]) { fill: var(--fl-muted); }
+
+        :not(.off)[data-lens="away"] { opacity: .28; }
+        :not(.off)[data-lens="lit"] { opacity: 1; }
+        .node[data-lens="lit"] .shape { stroke: var(--fl-accent); fill: var(--fl-accent-wash); }
+        .node[data-lens="lit"] .label, .node[data-lens="lit"] .tag { fill: var(--fl-accent); }
+        .node.shape-start[data-lens="lit"] .shape { fill: var(--fl-accent); stroke: var(--fl-accent); }
+        .node.shape-end[data-lens="lit"] .end-core { fill: var(--fl-accent); }
+        .node[data-lens="lit"][data-tone="good"] .shape, .node[data-lens="lit"][data-tone="warn"] .shape, .node[data-lens="lit"][data-tone="bad"] .shape { stroke: var(--tone); fill: var(--area); }
+        .node[data-lens="lit"][data-tone="good"] .label, .node[data-lens="lit"][data-tone="warn"] .label, .node[data-lens="lit"][data-tone="bad"] .label,
+        .node[data-lens="lit"][data-tone="good"] .tag, .node[data-lens="lit"][data-tone="warn"] .tag, .node[data-lens="lit"][data-tone="bad"] .tag { fill: var(--tone); }
+        .node.shape-start[data-lens="lit"][data-tone="good"] .shape, .node.shape-start[data-lens="lit"][data-tone="warn"] .shape, .node.shape-start[data-lens="lit"][data-tone="bad"] .shape { fill: var(--tone); stroke: var(--tone); }
+        .node.shape-end[data-lens="lit"][data-tone="good"] .end-core, .node.shape-end[data-lens="lit"][data-tone="warn"] .end-core, .node.shape-end[data-lens="lit"][data-tone="bad"] .end-core { fill: var(--tone); }
+
+        .node[data-lens="lit-host"] .shape { stroke: var(--fl-accent); }
+        .node[data-lens="lit-host"] .label { fill: var(--fl-accent); }
+        .trow[data-lens="lit"] .trow-bg { fill: var(--fl-area-accent); }
+        .trow[data-lens="lit"] .tname { fill: var(--fl-accent); font-weight: 500; }
+        .trow[data-lens="lit"] .ttype { fill: var(--fl-accent); opacity: .82; }
+        .trow[data-lens="lit"][data-tone="good"] .trow-bg, .trow[data-lens="lit"][data-tone="warn"] .trow-bg, .trow[data-lens="lit"][data-tone="bad"] .trow-bg { fill: var(--area); }
+        .trow[data-lens="lit"][data-tone="good"] .tname, .trow[data-lens="lit"][data-tone="warn"] .tname, .trow[data-lens="lit"][data-tone="bad"] .tname,
+        .trow[data-lens="lit"][data-tone="good"] .ttype, .trow[data-lens="lit"][data-tone="warn"] .ttype, .trow[data-lens="lit"][data-tone="bad"] .ttype { fill: var(--tone); }
+        .trow[data-lens="away"] { opacity: .28; }
+
+        .edge[data-lens="lit"] .line { stroke: var(--fl-accent); stroke-width: 1.75; }
+        .edge[data-lens="lit"] .head { fill: var(--fl-accent); stroke: var(--fl-accent); }
+        .edge[data-lens="lit"][data-tone="good"] .line, .edge[data-lens="lit"][data-tone="warn"] .line, .edge[data-lens="lit"][data-tone="bad"] .line { stroke: var(--tone); }
+        .edge[data-lens="lit"][data-tone="good"] .head, .edge[data-lens="lit"][data-tone="warn"] .head, .edge[data-lens="lit"][data-tone="bad"] .head { fill: var(--tone); stroke: var(--tone); }
+        .elabel[data-lens="lit"] { fill: var(--fl-accent); }
+        .elabel[data-lens="lit"][data-tone="good"], .elabel[data-lens="lit"][data-tone="warn"], .elabel[data-lens="lit"][data-tone="bad"] { fill: var(--tone); }
+        .eend[data-lens="lit"] { fill: var(--fl-accent); }
+        .group[data-lens="lit"] rect { stroke: var(--fl-accent); }
+        .group[data-lens="lit"] text { fill: var(--fl-accent); }
+
         @media (prefers-reduced-motion: reduce) { .fill, .controls button { transition: none; } }
         """#
 }

@@ -258,7 +258,8 @@ import FlotionCore
         #expect(try ws.diagram(forBlock: block.id)?.source == source, "a rejected update leaves the diagram untouched")
 
         let still = try ws.updateDiagram(id: diagram.id, source: "a: Client\nb: Server\na -> b")
-        #expect(still.height == (try FlowScene(source: still.source)).h, "and it is resized when its source changes")
+        let stillScene = try FlowScene(source: still.source)
+        #expect(still.height == stillScene.displayHeight(forWidth: .infinity), "and it is resized when its source changes")
         #expect(throws: FlotionError.self) { try ws.createDiagram(pageID: page.id, title: "Bad", format: .flow, source: "a --> b") }
     }
 

@@ -288,12 +288,28 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
                 self?.slashMenu?.reposition()
                 self?.refreshNearRows()
                 self?.scheduleResolveAhead()
+                self?.notifyDiagramsOfScroll()
             }
         }
         // The space after the last block follows the window's height.
         scrollView.contentView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: scrollView.contentView, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.viewportChanged() }
+        }
+    }
+
+    private var lastDiagramScrollOrigin: NSPoint?
+
+    private func notifyDiagramsOfScroll() {
+        let origin = scrollView.contentView.bounds.origin
+        guard origin != lastDiagramScrollOrigin else { return }
+        lastDiagramScrollOrigin = origin
+        let rows = table.rows(in: table.visibleRect)
+        guard rows.length > 0 else { return }
+        for row in rows.location..<(rows.location + rows.length) {
+            if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? DiagramBlockCell {
+                cell.noteDidScroll()
+            }
         }
     }
 

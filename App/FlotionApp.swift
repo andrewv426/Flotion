@@ -123,12 +123,17 @@ struct FlotionApp: App {
                     let reopened = delegate.model != nil
                     delegate.model = model
                     #if DEBUG || SELFTEST
+                    if !reopened, let input = ProcessInfo.processInfo.environment["FLOTION_CHECKS"] {
+                        let status = await FigureChecks.run(input: input)
+                        exit(status)
+                    }
                     if !reopened,
                        let input = ProcessInfo.processInfo.environment["FLOTION_FIGURES"],
                        let output = ProcessInfo.processInfo.environment["FLOTION_FIGURES_OUT"] {
                         let status = await FigureRenderer.run(
                             input: input, output: output,
-                            motion: ProcessInfo.processInfo.environment["FLOTION_FIGURES_MOTION"] != nil
+                            motion: ProcessInfo.processInfo.environment["FLOTION_FIGURES_MOTION"] != nil,
+                            point: ProcessInfo.processInfo.environment["FLOTION_FIGURES_POINT"] != nil
                         )
                         exit(status)
                     }

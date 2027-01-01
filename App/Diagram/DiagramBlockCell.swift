@@ -69,6 +69,11 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
     private(set) var blockID = ""
     private weak var controller: EditorController?
     private var hasInteractiveContent = false
+    private var hasLens = false
+    private var pointerInFigure = false
+    private var needsScrollNotice = false
+    /// How many scroll notices reached this cell's player; the self-test reads it.
+    private(set) var scrollNoticeCount = 0
     private var hoverArea: NSTrackingArea?
     private var isHovered = false
     var isBlockSelected = false {
@@ -125,8 +130,10 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         self.controller = controller
         depth = block.depth
         frameless = diagram == nil || diagram?.format == .flow
+        let scene = diagram.flatMap { $0.format == .flow ? FlowScenes.scene(for: $0) : nil }
+        hasLens = scene?.lens != nil
         hasInteractiveContent = diagram.map { diagram in
-            diagram.format != .flow || FlowScenes.scene(for: diagram)?.stepped == true
+            diagram.format != .flow || scene.map { $0.stepped || $0.lens != nil } == true
         } ?? false
         numberLabel.stringValue = "Fig. \(number)"
         titleLabel.stringValue = diagram?.title ?? "Figure unavailable"
@@ -206,6 +213,14 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         return webView.hitTest(frameView.convert(point, from: self))
     }
 
+    /// Tells the player the note scrolled while the pointer is (or just was) over the figure.
+    func noteDidScroll() {
+        guard hasLens, let webView, pointerInFigure || needsScrollNotice else { return }
+        needsScrollNotice = pointerInFigure
+        scrollNoticeCount += 1
+        webView.evaluateJavaScript("window.flotion?.onScroll?.()", completionHandler: nil)
+    }
+
     override func mouseDown(with event: NSEvent) {
         if controller?.selectDiagram(blockID) != true { super.mouseDown(with: event) }
     }
@@ -222,16 +237,22 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         addTrackingArea(area)
         hoverArea = area
         isHovered = window.map { visibleRect.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? false
+        if isHovered { pointerInFigure = true; needsScrollNotice = true }
+        else if pointerInFigure { pointerInFigure = false; needsScrollNotice = true }
         updateBlockAppearance()
     }
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
+        pointerInFigure = true
+        needsScrollNotice = true
         updateBlockAppearance()
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
+        pointerInFigure = false
+        needsScrollNotice = true
         updateBlockAppearance()
     }
 

@@ -863,8 +863,174 @@ enum SelfTest {
                 await checkFlowStillLabel(web: web, check: check)
                 await checkFlowMarks(web: web, check: check)
                 if let scene = try? FlowScene(source: source) {
-                    web.loadHTMLString(DiagramTemplate.flowDocument(scene), baseURL: nil)
-                    await pause(300)
+                    let doc = DiagramTemplate.flowDocument(scene).replacingOccurrences(of: "<script>", with: "<script>window.__selftestScrollStep=1;")
+                    web.loadHTMLString(doc, baseURL: nil)
+                    for _ in 0..<100 {
+                        if (try? await web.evaluateJavaScript("window.__selftestScrollStep === 1 && !!window.flotion && !!window.flotion.point") as? Bool) == true { break }
+                        await pause(30)
+                    }
+                    // Scroll clears hover-only lighting on a stepped figure via real cell tracking events, while keeping a kept part.
+                    if let scroll = web.enclosingScrollView, let firstKey = scene.lens?.parts.first?.key,
+                       let stepCell = web.superview?.superview as? DiagramBlockCell,
+                       let w = scroll.window,
+                       let enterEvent = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
+                                                               timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                                               eventNumber: 0, trackingNumber: 0, userData: nil),
+                       let exitEvent = NSEvent.enterExitEvent(with: .mouseExited, location: .zero, modifierFlags: [],
+                                                              timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                                              eventNumber: 0, trackingNumber: 0, userData: nil) {
+                        let clip = scroll.contentView
+                        let saved = clip.bounds.origin
+                        let scrolled = NSPoint(x: saved.x, y: saved.y >= 60 ? saved.y - 60 : saved.y + 60)
+                        let untouchedBefore = stepCell.scrollNoticeCount
+                        clip.scroll(to: scrolled)
+                        scroll.reflectScrolledClipView(clip)
+                        check(stepCell.scrollNoticeCount == untouchedBefore, "scrolling past an untouched stepped figure sends no scroll notice")
+                        clip.scroll(to: saved)
+                        scroll.reflectScrolledClipView(clip)
+
+                        stepCell.mouseEntered(with: enterEvent)
+                        let pointed = try? await web.evaluateJavaScript("""
+                            (() => { window.flotion.point('\(firstKey)'); return window.flotion.state().kind; })()
+                            """) as? String
+                        check(pointed == "pointing", "stepped figure enters pointing state before scroll, got \(String(describing: pointed))")
+                        clip.scroll(to: scrolled)
+                        scroll.reflectScrolledClipView(clip)
+                        await pause(120)
+                        let afterScroll = try? await web.evaluateJavaScript("window.flotion.state().kind + ':' + document.getElementById('stage').hasAttribute('data-lens-on')") as? String
+                        check(afterScroll == "rest:false", "scrolling the note lets go of a pointed part on a stepped figure, got \(String(describing: afterScroll))")
+                        let kept = try? await web.evaluateJavaScript("(() => { window.flotion.pick('\(firstKey)'); return window.flotion.state().kind; })()") as? String
+                        check(kept == "kept", "picking a part keeps it on a stepped figure")
+                        clip.scroll(to: saved)
+                        scroll.reflectScrolledClipView(clip)
+                        await pause(120)
+                        let keptAfterScroll = try? await web.evaluateJavaScript("window.flotion.state().kind + ':' + document.getElementById('stage').hasAttribute('data-lens-on')") as? String
+                        check(keptAfterScroll == "kept:true", "scrolling the note keeps a kept part on a stepped figure, got \(String(describing: keptAfterScroll))")
+                        _ = try? await web.evaluateJavaScript("window.flotion.release()")
+                        // Exit right before a scroll still clears once, then stays quiet.
+                        stepCell.mouseExited(with: exitEvent)
+                        let beforeExitScroll = stepCell.scrollNoticeCount
+                        clip.scroll(to: scrolled)
+                        scroll.reflectScrolledClipView(clip)
+                        let afterFirstExitScroll = stepCell.scrollNoticeCount
+                        clip.scroll(to: saved)
+                        scroll.reflectScrolledClipView(clip)
+                        check(afterFirstExitScroll == beforeExitScroll + 1 && stepCell.scrollNoticeCount == afterFirstExitScroll,
+                              "a scroll right after mouseExited notifies once then stays quiet")
+                    }
+                    // Real NSEvent mouse click + key checks (fails on 6fbb09c where mouse click focuses the part).
+                    if let w = web.window, let table = web.enclosingScrollView?.documentView as? EditorTableView,
+                       let editor = model.editor, let prevCell = table.view(atColumn: 0, row: editor.blocks.count - 1, makeIfNecessary: true) as? TextBlockCell {
+                        func clickStagePart(_ key: String, in targetWeb: WKWebView) async -> (activeTag: String, activeKey: String, focusVisible: Bool)? {
+                            guard let pt = try? await targetWeb.evaluateJavaScript("""
+                                (() => {
+                                  const el = document.querySelector('.lens-hit[data-k="\(key)"]');
+                                  if (!el) return null;
+                                  const r = el.getBoundingClientRect();
+                                  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+                                })()
+                                """) as? [String: Double],
+                                  let px = pt["x"], let py = pt["y"] else { return nil }
+                            // WKWebView is flipped; convert CSS viewport coords to window coords.
+                            let local = NSPoint(x: px, y: targetWeb.isFlipped ? py : targetWeb.bounds.height - py)
+                            let winPt = targetWeb.convert(local, to: nil)
+                            if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: winPt, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+                               let up = NSEvent.mouseEvent(with: .leftMouseUp, location: winPt, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0) {
+                                w.makeFirstResponder(targetWeb)
+                                w.sendEvent(down)
+                                w.sendEvent(up)
+                            }
+                            await pause(80)
+                            guard let info = try? await targetWeb.evaluateJavaScript("""
+                                (() => {
+                                  const a = document.activeElement;
+                                  return {
+                                    tag: a ? a.tagName : 'none',
+                                    key: a?.getAttribute?.('data-k') || a?.id || '',
+                                    fv: !!(a && a.matches && a.matches(':focus-visible')),
+                                  };
+                                })()
+                                """) as? [String: Any] else { return nil }
+                            return (info["tag"] as? String ?? "", info["key"] as? String ?? "", info["fv"] as? Bool ?? false)
+                        }
+                        func sendWebKey(_ chars: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [], to targetWeb: WKWebView) async {
+                            if let kd = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: w.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code),
+                               let ku = NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: w.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) {
+                                w.makeFirstResponder(targetWeb)
+                                w.sendEvent(kd)
+                                w.sendEvent(ku)
+                            }
+                            await pause(80)
+                        }
+                        _ = try? await web.evaluateJavaScript("window.flotion.go(0); window.flotion.release();")
+                        if let hitInfo = await clickStagePart("n:client", in: web) {
+                            let keptState = try? await web.evaluateJavaScript("window.flotion.state().kind") as? String
+                            check(keptState == "kept", "real mouse click on stepped part keeps it, got \(String(describing: keptState))")
+                            check(hitInfo.activeKey != "n:client", "real mouse click does not leave focus on part (active=\(hitInfo.activeTag):\(hitInfo.activeKey), focusVisible=\(hitInfo.focusVisible))")
+                            await sendWebKey(String(UnicodeScalar(NSRightArrowFunctionKey)!), code: 124, to: web)
+                            let afterRight = try? await web.evaluateJavaScript("window.flotion.index() + ':' + window.flotion.state().kind") as? String
+                            check(afterRight == "1:rest", "ArrowRight after real mouse click advances step, got \(String(describing: afterRight))")
+                            await sendWebKey(String(UnicodeScalar(NSLeftArrowFunctionKey)!), code: 123, to: web)
+                            let afterLeft = try? await web.evaluateJavaScript("window.flotion.index()") as? Int
+                            check(afterLeft == 0, "ArrowLeft after real mouse click goes back, got \(String(describing: afterLeft))")
+                            await sendWebKey(" ", code: 49, to: web)
+                            let afterSpace = try? await web.evaluateJavaScript("window.flotion.state().kind") as? String
+                            check(afterSpace == "playing", "Space after real mouse click starts play, got \(String(describing: afterSpace))")
+                            await sendWebKey(" ", code: 49, to: web)
+                            // Click after Tab/focus had already landed on a part.
+                            _ = try? await web.evaluateJavaScript("document.querySelector('.lens-hit[data-k=\"n:server\"]')?.focus();")
+                            if let afterTabClick = await clickStagePart("n:client", in: web) {
+                                check(afterTabClick.activeKey != "n:client" && afterTabClick.activeKey != "n:server",
+                                      "real mouse click after keyboard focus moves focus off part (active=\(afterTabClick.activeTag):\(afterTabClick.activeKey))")
+                                await sendWebKey(String(UnicodeScalar(NSRightArrowFunctionKey)!), code: 124, to: web)
+                                let idxAfter = try? await web.evaluateJavaScript("window.flotion.index()") as? Int
+                                check(idxAfter == 1, "ArrowRight advances step when clicked after keyboard focus, got \(String(describing: idxAfter))")
+                            }
+                            // Tab after a click lands on a sensible active part.
+                            _ = try? await web.evaluateJavaScript("window.flotion.go(0);")
+                            _ = await clickStagePart("n:client", in: web)
+                            if needsFocus("Tab after a click moves focus to the clicked part") {
+                                await sendWebKey("\t", code: 48, to: web)
+                                let tabKey = try? await web.evaluateJavaScript("document.activeElement?.getAttribute?.('data-k') || ''") as? String
+                                check(tabKey == "n:client", "Tab after clicking client lands on client, got \(String(describing: tabKey))")
+                            }
+                            // Esc after a click lets go.
+                            _ = await clickStagePart("n:client", in: web)
+                            await sendWebKey("\u{1B}", code: 53, to: web)
+                            let afterEsc = try? await web.evaluateJavaScript("window.flotion.state().kind") as? String
+                            check(afterEsc == "rest", "Esc after real mouse click lets go on stepped figure, got \(String(describing: afterEsc))")
+                        } else {
+                            check(false, "could locate stepped part for real NSEvent click check")
+                        }
+                        // Clicking back into note text: typing, Cmd-C, Delete and arrow keys work and are not swallowed.
+                        let tv = prevCell.blockTextView
+                        let originalNote = tv.string
+                        w.makeFirstResponder(tv)
+                        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+                        type("!")
+                        check(tv.string == originalNote + "!", "typing in the note works after clicking the figure")
+                        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length - 1, length: 1))
+                        key(#selector(NSText.copy(_:)))
+                        check(NSPasteboard.general.string(forType: .string) == "!", "Cmd-C in the note copies text after clicking the figure")
+                        key(#selector(NSResponder.moveLeft(_:)))
+                        key(#selector(NSResponder.moveRight(_:)))
+                        check(tv.selectedRange().location == (tv.string as NSString).length, "arrow keys move caret in the note after clicking the figure")
+                        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+                        key(#selector(NSResponder.deleteBackward(_:)))
+                        check(tv.string == originalNote, "Delete edits the note after clicking the figure")
+                        // Order (d): Esc while the web view is NOT first responder goes to the note, not the figure.
+                        _ = try? await web.evaluateJavaScript("window.flotion.go(0); window.flotion.pick('n:client');")
+                        w.makeFirstResponder(tv)
+                        if let kd = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53),
+                           let ku = NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53) {
+                            w.sendEvent(kd)
+                            w.sendEvent(ku)
+                        }
+                        await pause(80)
+                        let afterNonResponderEsc = try? await web.evaluateJavaScript("window.flotion.state().kind") as? String
+                        print("ESC-ORDER (d) webView not firstResponder: state after Esc = \(String(describing: afterNonResponderEsc))")
+                        _ = try? await web.evaluateJavaScript("window.flotion.release();")
+                    }
                 }
             } else {
                 check(false, "a web view exists for the visible diagram block")
@@ -886,16 +1052,99 @@ enum SelfTest {
                     table.scrollRowToVisible(row)
                     table.layoutSubtreeIfNeeded()
                     let rect = table.rect(ofRow: row)
-                    let point = NSPoint(x: rect.midX, y: rect.midY)
-                    let cell = table.hitTest(table.convert(point, to: table.superview)) as? DiagramBlockCell
-                    check(cell != nil, "a click on a static diagram targets block selection")
-                    if let click = NSEvent.mouseEvent(with: .leftMouseDown, location: table.convert(point, to: nil),
+                    let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? DiagramBlockCell
+                    // Drawing clicks belong to the still figure's lens now; the caption selects the block.
+                    await waitFor { cell?.webView != nil }
+                    cell?.layoutSubtreeIfNeeded()
+                    if let staticWeb = cell?.webView {
+                        for _ in 0..<100 {
+                            if (try? await staticWeb.evaluateJavaScript("!!window.flotion && !!window.flotion.point") as? Bool) == true { break }
+                            await pause(30)
+                        }
+                        let drawingPoint = table.convert(NSPoint(x: staticWeb.bounds.midX, y: staticWeb.bounds.midY), from: staticWeb)
+                        // Dequeue a mouse-down so NSApp.currentEvent is not a stale scrollWheel from earlier in the test.
+                        if let click = NSEvent.mouseEvent(with: .leftMouseDown, location: table.convert(drawingPoint, to: nil),
+                                                          modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
+                                                          context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                            NSApp.postEvent(click, atStart: true)
+                            _ = NSApp.nextEvent(matching: .leftMouseDown, until: .distantPast, inMode: .default, dequeue: true)
+                        }
+                        let drawingHit = table.hitTest(table.convert(drawingPoint, to: table.superview))
+                        check(drawingHit === staticWeb || drawingHit?.isDescendant(of: staticWeb) == true,
+                              "a click on a still figure's drawing reaches the player, got \(String(describing: drawingHit))")
+                        // Scroll clears hover-only lighting on a still figure via real cell tracking events, while keeping a kept part.
+                        if let scroll = staticWeb.enclosingScrollView, let stillCell = cell,
+                           let enterEvent = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
+                                                                   timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                                                   eventNumber: 0, trackingNumber: 0, userData: nil),
+                           let exitEvent = NSEvent.enterExitEvent(with: .mouseExited, location: .zero, modifierFlags: [],
+                                                                  timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                                                  eventNumber: 0, trackingNumber: 0, userData: nil) {
+                            let clip = scroll.contentView
+                            let saved = clip.bounds.origin
+                            stillCell.mouseEntered(with: enterEvent)
+                            _ = try? await staticWeb.evaluateJavaScript("window.flotion.point('n:first')")
+                            clip.scroll(to: NSPoint(x: saved.x, y: max(0, saved.y > 60 ? saved.y - 60 : saved.y + 60)))
+                            scroll.reflectScrolledClipView(clip)
+                            await pause(120)
+                            let afterScroll = try? await staticWeb.evaluateJavaScript("window.flotion.state().kind + ':' + document.getElementById('stage').hasAttribute('data-lens-on')") as? String
+                            check(afterScroll == "rest:false", "scrolling the note lets go of a pointed part on a still figure, got \(String(describing: afterScroll))")
+                            _ = try? await staticWeb.evaluateJavaScript("window.flotion.pick('n:first')")
+                            clip.scroll(to: saved)
+                            scroll.reflectScrolledClipView(clip)
+                            await pause(120)
+                            let keptAfterScroll = try? await staticWeb.evaluateJavaScript("window.flotion.state().kind + ':' + document.getElementById('stage').hasAttribute('data-lens-on')") as? String
+                            check(keptAfterScroll == "kept:true", "scrolling the note keeps a kept part on a still figure, got \(String(describing: keptAfterScroll))")
+                            _ = try? await staticWeb.evaluateJavaScript("window.flotion.release()")
+                            stillCell.mouseExited(with: exitEvent)
+                        }
+                        // Real NSEvent click on a still figure keeps it, does not focus the part, and Esc lets go.
+                        table.scrollRowToVisible(row)
+                        table.layoutSubtreeIfNeeded()
+                        w.displayIfNeeded()
+                        _ = try? await staticWeb.takeSnapshot(configuration: nil)
+                        if let pt = try? await staticWeb.evaluateJavaScript("""
+                            (() => {
+                              const el = document.querySelector('.lens-hit[data-k="n:first"]');
+                              if (!el) return null;
+                              const r = el.getBoundingClientRect();
+                              return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+                            })()
+                            """) as? [String: Double], let px = pt["x"], let py = pt["y"] {
+                            let local = NSPoint(x: px, y: staticWeb.isFlipped ? py : staticWeb.bounds.height - py)
+                            let winPt = staticWeb.convert(local, to: nil)
+                            if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: winPt, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+                               let up = NSEvent.mouseEvent(with: .leftMouseUp, location: winPt, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0) {
+                                w.makeFirstResponder(staticWeb)
+                                table.mouseDown(with: down)
+                                table.mouseUp(with: up)
+                            }
+                            await pause(120)
+                            let st = try? await staticWeb.evaluateJavaScript("window.flotion.state().kind + ':' + (document.activeElement?.getAttribute?.('data-k') || document.activeElement?.id || '')") as? String
+                            check(st == "kept:fig", "real mouse click on still figure keeps part and focuses fig, got \(String(describing: st))")
+                            if let kd = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53),
+                               let ku = NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53) {
+                                w.makeFirstResponder(staticWeb)
+                                w.sendEvent(kd)
+                                w.sendEvent(ku)
+                            }
+                            await pause(80)
+                            let afterEsc = try? await staticWeb.evaluateJavaScript("window.flotion.state().kind") as? String
+                            check(afterEsc == "rest", "Esc after real mouse click lets go on still figure, got \(String(describing: afterEsc))")
+                        }
+                    } else {
+                        check(false, "the still figure has a web view for pointing and scroll checks")
+                    }
+                    let captionPoint = NSPoint(x: rect.midX, y: rect.minY + 20)
+                    let captionHit = table.hitTest(table.convert(captionPoint, to: table.superview)) as? DiagramBlockCell
+                    check(captionHit != nil, "a click on a static diagram caption targets block selection")
+                    if let click = NSEvent.mouseEvent(with: .leftMouseDown, location: table.convert(captionPoint, to: nil),
                                                        modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
                                                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
                         table.mouseDown(with: click)
                     }
                     check(controller.selectedDiagramID == block.id && cell?.isBlockSelected == true && cell?.actionsButton.isHidden == false,
-                          "clicking the drawing selects it, highlights it and reveals its actions")
+                          "clicking the caption selects it, highlights it and reveals its actions")
                     snapshot("07-diagram-selected")
                     pressDiagramKey("\u{7F}", code: 51, in: table)
                     check(controller.selectedDiagramID == nil && editor.index(of: block.id) == nil,
@@ -1185,7 +1434,15 @@ enum SelfTest {
                 }
 
                 // Page icons show only where the user set one: in the sidebar and in sub-page links.
-                let links = visibleCells(StaticBlockCell.self, in: table).filter { !$0.label.isHidden }.map(\.label.attributedTitle.string)
+                let linkRows = (model.editor?.blocks ?? []).enumerated().compactMap { $0.element.type == .pageLink ? $0.offset + 1 : nil }
+                if let first = linkRows.first, let last = linkRows.last {
+                    table.scrollRowToVisible(last)
+                    table.scrollRowToVisible(first)
+                    table.layoutSubtreeIfNeeded()
+                }
+                let links = linkRows.compactMap { table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? StaticBlockCell }
+                    .filter { !$0.label.isHidden }.map(\.label.attributedTitle.string)
+                table.scrollRowToVisible(0)
                 check(links == ["📐  Consensus", "Queues"], "a sub-page link shows the page's icon only when it has one, got \(links)")
                 check(model.pages.first { $0.id == welcomeID }?.icon == nil, "the welcome page has no icon of its own")
                 let icons = [consensus, queues].map { page in model.pages.first { $0.id == page.id }.flatMap(SidebarView.icon(for:)) }
@@ -1251,8 +1508,17 @@ enum SelfTest {
                 }
 
                 // Layer colours are fixed CGColors; they must follow a switch between light and dark.
-                if let w = window(), let code = visibleCells(TextBlockCell.self, in: table).first(where: { $0.blockTextView.string == "GET post:7" }),
-                   let line = visibleCells(StaticBlockCell.self, in: table).first(where: { !$0.line.isHidden }) {
+                let codeRow = model.editor?.blocks.firstIndex { $0.plainText == "GET post:7" }.map { $0 + 1 }
+                let lineRow = model.editor?.blocks.firstIndex { $0.type == .divider }.map { $0 + 1 }
+                if let codeRow, let lineRow {
+                    table.scrollRowToVisible(lineRow)
+                    table.scrollRowToVisible(codeRow)
+                    table.layoutSubtreeIfNeeded()
+                }
+                if let w = window(),
+                   let code = codeRow.flatMap({ table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? TextBlockCell }),
+                   let line = lineRow.flatMap({ table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? StaticBlockCell }),
+                   !line.line.isHidden {
                     func resolved(_ color: NSColor, _ name: NSAppearance.Name) -> CGColor? {
                         var out: CGColor?
                         NSAppearance(named: name)?.performAsCurrentDrawingAppearance { out = color.cgColor }
