@@ -690,15 +690,16 @@ public final class EditorState {
         }
     }
 
-    //a refresh only invalidates steps which would overwrite a changed block
+    //both stacks pop from the end. reaching past a missing step can restore a stale block
     private func discardHistory(changing ids: Set<String>) {
         lastTyping = nil
+        guard !ids.isEmpty else { return }
         func overlaps(_ edit: Edit) -> Bool {
             guard case .blocks(let before) = edit.before.content, case .blocks(let after) = edit.after.content else { return false }
             return before.contains { ids.contains($0.id) } || after.contains { ids.contains($0.id) }
         }
-        undoStack.removeAll { overlaps($0) }
-        redoStack.removeAll { overlaps($0) }
+        if let i = undoStack.lastIndex(where: { overlaps($0) }) { undoStack.removeSubrange(...i) }
+        if let i = redoStack.lastIndex(where: { overlaps($0) }) { redoStack.removeSubrange(...i) }
     }
 
     // MARK: Changes from another process (MCP / AI)

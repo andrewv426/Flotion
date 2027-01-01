@@ -3,12 +3,17 @@ import FlotionEditor
 import Testing
 
 @MainActor @Suite struct UndoRoundTripTests {
-    @Test func undoThenRedoRestoresBlocksAndSelection() {
+    private struct Generator {
         var seed: UInt64 = 0xb10c
-        func pick(_ count: Int) -> Int {
+        mutating func pick(_ count: Int) -> Int {
             seed = seed &* 6364136223846793005 &+ 1442695040888963407
             return Int(seed >> 32) % count
         }
+    }
+
+    @Test func undoThenRedoRestoresBlocksAndSelection() {
+        var random = Generator()
+        func pick(_ count: Int) -> Int { random.pick(count) }
         let types = BlockType.allCases.filter(\.hasText)
         for trial in 0..<500 {
             var rows = [Block]()
@@ -56,6 +61,63 @@ import Testing
                 }
                 //the audit stops each trial when it leaves the supported nesting range
                 if after.indices.contains(where: { after[$0].depth > min(6, $0 == 0 ? 0 : after[$0 - 1].depth + 1) }) { break }
+            }
+        }
+    }
+
+    @Test func historyAcrossOutsideEdits() throws {
+        var random = Generator()
+        for trial in 0..<200 {
+            let rows = ["A", "B", "C"].enumerated().map { i, text in
+                Block(type: .paragraph, position: Double(i + 1) * 1024, runs: [TextRun(text)])
+            }
+            let editor = EditorState(pageID: "p", blocks: rows)
+            editor.focus = Focus(blockID: rows[0].id, offset: 0)
+            var permanent = Set("ABC")
+            for step in 0..<60 {
+                let i = random.pick(editor.blocks.count)
+                let block = editor.blocks[i]
+                //each insertion gets a unique character so a duplicated tail is unambiguous
+                let character = Character(UnicodeScalar(0x00C0 + step)!)
+                let appended = block.plainText + String(character)
+                switch random.pick(10) {
+                case 0, 1:
+                    _ = editor.takePendingChanges()
+                    var fresh = editor.blocks
+                    fresh[i].runs = [TextRun(appended)]
+                    editor.applyRemote(fresh)
+                    permanent.insert(character)
+                    continue
+                case 2, 3: editor.undo()
+                case 4, 5: editor.redo()
+                case 6:
+                    editor.split(block.id, at: random.pick(block.runs.utf16Count + 1))
+                    continue
+                case 7 where i > 0 && block.depth == 0:
+                    editor.deleteBackwardAtStart(block.id)
+                    continue
+                case 8:
+                    editor.indent(block.id)
+                    continue
+                default:
+                    editor.setRuns([TextRun(appended)], for: block.id, caret: appended.utf16.count)
+                    continue
+                }
+
+                let blocks = editor.blocks
+                let text = blocks.map(\.plainText).joined()
+                let letters = Set(text)
+                try #require(letters.count == text.count && permanent.isSubset(of: letters), "trial \(trial), step \(step): \(text)")
+                try #require(blocks.allSatisfy { $0.position.isFinite && $0.position > 0 })
+                try #require(zip(blocks, blocks.dropFirst()).allSatisfy { $0.position < $1.position })
+                try #require(blocks.indices.allSatisfy { index in
+                    let limit = index == 0 ? 0 : min(6, blocks[index - 1].depth + 1)
+                    return (0...limit).contains(blocks[index].depth)
+                })
+                let focus = try #require(editor.focus)
+                let index = try #require(editor.index(of: focus.blockID))
+                try #require(!blocks.hiddenIndexes.contains(index) && blocks[index].type.hasText)
+                try #require(focus.offset >= 0 && focus.length >= 0 && focus.offset + focus.length <= blocks[index].runs.utf16Count)
             }
         }
     }

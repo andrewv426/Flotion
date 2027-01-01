@@ -57,12 +57,60 @@ import Testing
         #expect(editor.blocks[0].runs == [TextRun("#")])
     }
 
-    @Test func undoLeavesAConcurrentRewriteAlone() {
+    @Test func undoStopsAtAJoinRewrittenOutside() {
+        let a = Block(type: .paragraph, position: 1024, runs: [TextRun("A")])
+        let c = Block(type: .paragraph, position: 2048, runs: [TextRun("C")])
+        let editor = EditorState(pageID: "p", blocks: [a, c])
+        editor.setRuns([TextRun("C!")], for: c.id, caret: 2)
+        editor.deleteBackwardAtStart(c.id)
+        _ = editor.takePendingChanges()
+        var fresh = editor.blocks
+        fresh[0].runs = [TextRun("AC! outside")]
+        editor.applyRemote(fresh)
+        editor.undo()
+        #expect(editor.blocks.map(\.plainText) == ["AC! outside"])
+        #expect(!editor.hasPendingChanges)
+    }
+
+    @Test func undoStopsAtASplitWhoseTailChangedOutside() {
+        let a = Block(type: .paragraph, position: 1024, runs: [TextRun("AC")])
+        let editor = EditorState(pageID: "p", blocks: [a])
+        editor.setRuns([TextRun("AC!")], for: a.id, caret: 3)
+        editor.split(a.id, at: 1)
+        _ = editor.takePendingChanges()
+        var fresh = editor.blocks
+        fresh[1].runs = [TextRun("C! outside")]
+        editor.applyRemote(fresh)
+        editor.undo()
+        #expect(editor.blocks.map(\.plainText) == ["A", "C! outside"])
+        #expect(!editor.hasPendingChanges)
+    }
+
+    @Test func redoKeepsOnlyTheStepsBeforeAConflictingJoin() {
+        let a = Block(type: .paragraph, position: 1024, runs: [TextRun("A")])
+        let c = Block(type: .paragraph, position: 2048, runs: [TextRun("C")])
+        let other = Block(type: .paragraph, position: 3072)
+        let editor = EditorState(pageID: "p", blocks: [a, c, other])
+        editor.setRuns([TextRun("safe")], for: other.id, caret: 4)
+        editor.deleteBackwardAtStart(c.id)
+        editor.setRuns([TextRun("AC!")], for: a.id, caret: 3)
+        for _ in 0..<3 { editor.undo() }
+        _ = editor.takePendingChanges()
+        var fresh = editor.blocks
+        fresh[1].runs = [TextRun("C outside")]
+        editor.applyRemote(fresh)
+        editor.redo()
+        #expect(!editor.canRedo)
+        editor.redo()
+        #expect(editor.blocks.map(\.plainText) == ["A", "C outside", "safe"])
+    }
+
+    @Test func undoKeepsTheStepsAfterAConcurrentRewrite() {
         let first = Block(type: .paragraph, position: 1024)
         let second = Block(type: .paragraph, position: 2048)
         let editor = EditorState(pageID: "p", blocks: [first, second])
-        editor.setRuns([TextRun("keep")], for: first.id, caret: 4)
         editor.setRuns([TextRun("local")], for: second.id, caret: 5)
+        editor.setRuns([TextRun("keep")], for: first.id, caret: 4)
         _ = editor.takePendingChanges()
         var fresh = editor.blocks
         fresh[1].runs = [TextRun("outside")]
@@ -70,6 +118,7 @@ import Testing
         editor.undo()
         #expect(editor.blocks.map(\.plainText) == ["", "outside"])
         #expect(editor.takePendingChanges().upserts == [first])
+        #expect(!editor.canUndo)
     }
 
     @Test func externalInsertSurvivesUndoAndRedoOfASplit() {
