@@ -704,14 +704,27 @@ public final class EditorState {
         }
     }
 
-    /// Delete, Backspace, Cut and Return all join the two unselected ends.
     public func deleteSelection() {
-        replaceSelection(with: [Block()])
+        guard let (i, replaced) = prepareReplacement() else { return }
+        if replaced.lowerBound == 0, replaced.upperBound == blocks[i].runs.utf16Count {
+            convert(i, to: .paragraph)
+            blocks[i].props = BlockProps()
+        }
+        replaceText(in: blocks[i].id, range: replaced, with: [Block()])
     }
 
-    /// Replace a page range in one command. For typing, pass a single paragraph with the inserted runs.
-    public func replaceSelection(with drafts: [Block]) {
-        guard let range = selectedBlocks, !drafts.isEmpty else { return }
+    public func splitSelection() {
+        guard let (i, replaced) = prepareReplacement() else { return }
+        if blocks[i].type == .code {
+            replaceText(in: blocks[i].id, range: replaced, with: [Block(.paragraph, "\n")])
+        } else {
+            split(blocks[i].id, at: replaced.lowerBound, replacing: replaced.count)
+        }
+    }
+
+    //leave the suffix in the first block so the single-block command can finish this edit
+    private func prepareReplacement() -> (Int, Range<Int>)? {
+        guard let range = selectedBlocks else { return nil }
         let first = range.rows.startIndex
         let last = range.rows.endIndex - 1
         let replaced = range.start..<blocks[first].runs.utf16Count
@@ -722,8 +735,14 @@ public final class EditorState {
             blocks[first].props = BlockProps()
         }
         blocks[first].runs.append(contentsOf: tail)
+        touch(first)
         for i in range.following.reversed() { remove(at: i) }
-        //the existing insertion command finishes this edit and places the caret before the suffix
+        return (first, replaced)
+    }
+
+    /// Replace a page range in one command. For typing, pass a single paragraph with the inserted runs.
+    public func replaceSelection(with drafts: [Block]) {
+        guard !drafts.isEmpty, let (first, replaced) = prepareReplacement() else { return }
         var insertion = drafts
         if insertion.first?.type.hasText == false { insertion.insert(Block(), at: 0) }
         if insertion.last?.type.hasText == false { insertion.append(Block()) }

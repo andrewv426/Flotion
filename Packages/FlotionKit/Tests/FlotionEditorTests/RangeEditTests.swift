@@ -205,4 +205,39 @@ import Testing
         #expect(slice.blocks.count == 5000 && slice.start == 0 && slice.end == 8)
         #expect(elapsed < .milliseconds(100))
     }
+
+    @Test(arguments: [BlockType.heading1, .quote, .toggle, .numbered, .code])
+    func deletingAllLeavesAnEmptyParagraph(_ type: BlockType) {
+        let editor = page([Block(type, "First"), Block(.paragraph, "Second")])
+        editor.selectAllBlocks()
+        let before = editor.blocks, selection = editor.selection
+        editor.deleteSelection()
+        #expect(editor.blocks.map(\.type) == [.paragraph] && editor.blocks[0].runs.isEmpty)
+        #expect(editor.focus == Focus(blockID: before[0].id, offset: 0))
+        editor.undo()
+        #expect(editor.blocks == before && editor.selection == selection)
+    }
+
+    @Test(arguments: [BlockType.heading1, .bullet, .numbered, .todo, .code])
+    func returnOverRange(_ type: BlockType) {
+        let first = Block(type, "ab")
+        let last = Block(type: .quote, runs: [TextRun("cd", marks: .italic)])
+        let editor = page([first, Block(.divider, ""), last])
+        editor.select(from: TextPoint(blockID: last.id, offset: 1), to: TextPoint(blockID: first.id, offset: 1))
+        let before = editor.blocks, selection = editor.selection
+        editor.splitSelection()
+        let after = editor.blocks, caret = editor.focus
+        if type == .code {
+            #expect(after.map(\.plainText) == ["a\nd"] && caret == Focus(blockID: first.id, offset: 2))
+        } else {
+            #expect(after.map(\.plainText) == ["a", "d"])
+            #expect(after.last?.type == (type == .heading1 ? .paragraph : type))
+            #expect(caret?.blockID == after.last?.id && caret?.offset == 0)
+        }
+        #expect(after.last?.runs.last == TextRun("d", marks: .italic))
+        editor.undo()
+        #expect(editor.blocks == before && editor.selection == selection && !editor.canUndo)
+        editor.redo()
+        #expect(editor.blocks == after && editor.focus == caret)
+    }
 }
