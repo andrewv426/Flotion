@@ -37,8 +37,9 @@ enum Clipboard {
     /// An address by itself is a destination. Longer text still goes through the paste parsers.
     static func pasteAddress(from board: NSPasteboard, into state: EditorState, at focus: Focus? = nil,
                              marks: Marks = []) -> Bool {
-        guard let text = board.string(forType: .string) ?? board.string(forType: .URL),
-              let address = LinkAddress.fromPaste(text) else { return false }
+        guard let source = board.string(forType: .string) ?? board.string(forType: .URL) else { return false }
+        let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let address = LinkAddress.fromPaste(text) else { return false }
         if let focus {
             state.focus = focus
             if focus.length == 0 {

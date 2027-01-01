@@ -21,6 +21,14 @@ extension SelectionWindow {
         let bare = show([Block()])
         _ = place(1, 0).paste(from: board)
         check(bare.blocks[0].runs == [TextRun(url, link: url)], "one address pasted alone becomes a link")
+        for (input, accepted) in [("  " + url + "\n", true), (url + "\n" + url, false), ("See " + url, false)] {
+            board.clearContents()
+            board.setString(input, forType: .string)
+            let state = show([Block()])
+            let pasted = Clipboard.pasteAddress(from: board, into: state, at: Focus(blockID: state.blocks[0].id, offset: 0))
+            check(pasted == accepted && (!pasted || state.blocks[0].runs == [TextRun(url, link: url)]),
+                  "one address with surrounding whitespace: " + input.debugDescription)
+        }
         for word in ["README.md", "notes.txt", "main.swift", "3.14", "v1.2.3", "192.168.0.1", "e.g", "Mr.Smith"] {
             board.clearContents()
             board.setString(word, forType: .string)
