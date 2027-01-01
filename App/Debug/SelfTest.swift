@@ -468,6 +468,7 @@ enum SelfTest {
         await checkFind(check: check, snapshot: snapshot)
         if let window = window() { checkClipboard(in: window, check: check, snapshot: snapshot) }
         checkHTMLPaste(check)
+        if let window = window() { checkRichPaste(in: window, check: check, snapshot: snapshot) }
         check(model.title == "Getting started", "first launch opens the welcome page")
         check((model.editor?.blocks.count ?? 0) == 10, "welcome page has its 10 blocks")
         let welcomeID = model.selectedPageID
