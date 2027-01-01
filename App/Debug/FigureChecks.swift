@@ -514,6 +514,10 @@ enum FigureChecks {
         let escOrderOK = await runEscOrderWalk(web: web, win: win)
         record(escOrderOK.ok, "[esc-orders] tab/click/80ms-timer/esc orders", detail: escOrderOK.detail)
 
+        // Verify leaving a centered stage into fig's margin clears lensDismissed and unpoints.
+        let marginOK = await runStageMarginWalk(web: web, win: win)
+        record(marginOK.ok, "[stage-margin] leave stage into fig margin clears dismissed & unpoints", detail: marginOK.detail)
+
         // Script + style/layout benchmark on 80 nodes and 200 arrows (batch of 200 point changes).
         let perfOK = await runPointPerfBudget(web: web, win: win)
         record(perfOK.ok, "[perf] 80 nodes / 200 arrows point <= 4 ms (script only)", detail: perfOK.detail)
@@ -656,6 +660,82 @@ enum FigureChecks {
         return (ok, ok ? "" : lines.joined(separator: "; "))
     }
 
+    private static func runStageMarginWalk(web: WKWebView, win: NSWindow) async -> (ok: Bool, detail: String) {
+        let src = """
+            flow right
+            a: First
+            b: Second
+            a -> b
+            """
+        guard let scene = try? FlowScene(source: src) else {
+            return (false, "could not build stage margin scene")
+        }
+        let html = DiagramTemplate.flowDocument(scene)
+        let doc = html.range(of: "<script>").map { html.replacingCharacters(in: $0, with: "<script>window.__flotionMarginSeq = 1;\n\(heldClockScript)\n") } ?? html
+        let w = max(708.0, scene.w)
+        win.setContentSize(NSSize(width: w + 2 * DiagramTemplate.flowBleed, height: max(40, scene.displayHeight(forWidth: w))))
+        web.frame = NSRect(x: 0, y: 0, width: w + 2 * DiagramTemplate.flowBleed, height: max(40, scene.displayHeight(forWidth: w)))
+        web.loadHTMLString(doc, baseURL: nil)
+        for _ in 0..<250 {
+            if (try? await web.evaluateJavaScript("window.__flotionMarginSeq === 1 && !!window.flotion") as? Bool) == true { break }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        guard let out = try? await web.evaluateJavaScript("""
+            (() => {
+              const fig = document.getElementById('fig');
+              const stage = document.getElementById('stage');
+              const hit = document.querySelector('.lens-hit[data-k="n:a"]');
+              if (!hit) return { ok: false, lines: ['missing n:a hit'] };
+              const fr = fig.getBoundingClientRect();
+              const sr = stage.getBoundingClientRect();
+              const errors = [];
+              const lines = [`layout fig.w=${fr.width.toFixed(1)} stage.w=${sr.width.toFixed(1)}`];
+              if (!(sr.width < fr.width - 20)) errors.push(`stage not narrower than fig (${sr.width} vs ${fr.width})`);
+              const marginX = fr.left + 4, marginY = sr.top + sr.height / 2;
+              const leaveStageIntoMargin = () => {
+                // Browser order when crossing from a box straight into fig's margin:
+                // pointerleave on stage (non-bubbling), then pointermove on fig (no stage pointermove, no fig pointerleave).
+                hit.dispatchEvent(new PointerEvent('pointerout', { relatedTarget: fig, pointerType: 'mouse', bubbles: true }));
+                stage.dispatchEvent(new PointerEvent('pointerleave', { relatedTarget: fig, pointerType: 'mouse', bubbles: false }));
+                fig.dispatchEvent(new PointerEvent('pointermove', { clientX: marginX, clientY: marginY, pointerType: 'mouse', bubbles: true }));
+              };
+
+              // (a) keep -> Esc -> leave stage into fig margin -> return to same box -> expect pointing.
+              hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+              hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+              fig.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+              const aEsc = window.flotion.state().kind;
+              leaveStageIntoMargin();
+              hit.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse', bubbles: true }));
+              const aBack = window.flotion.state().kind;
+              lines.push(`(a) keep->esc->margin->return: esc=${aEsc} back=${aBack}`);
+              if (aEsc !== 'rest') errors.push(`(a) Esc left state=${aEsc}`);
+              if (aBack !== 'pointing') errors.push(`(a) returning after margin leave stayed ${aBack}`);
+
+              // (b) point -> leave stage into fig margin -> wait past letGo (80 ms) -> expect rest.
+              window.flotion.release();
+              hit.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse', bubbles: true }));
+              const bPoint = window.flotion.state().kind;
+              leaveStageIntoMargin();
+              window.heldClock.advance(120);
+              const bAfter = window.flotion.state().kind;
+              lines.push(`(b) point->margin->120ms: point=${bPoint} after=${bAfter}`);
+              if (bPoint !== 'pointing') errors.push(`(b) initial point gave ${bPoint}`);
+              if (bAfter !== 'rest') errors.push(`(b) leaving stage into margin left state=${bAfter}`);
+
+              return { ok: errors.length === 0, lines: lines.concat(errors) };
+            })()
+            """) as? [String: Any],
+              let ok = out["ok"] as? Bool,
+              let lines = out["lines"] as? [String] else {
+            return (false, "js error in stage margin walk")
+        }
+        for line in lines {
+            print("STAGE-MARGIN \(line)")
+        }
+        return (ok, ok ? "" : lines.joined(separator: "; "))
+    }
+
     private static func runTestToolContract(web: WKWebView, win: NSWindow) async -> (ok: Bool, detail: String) {
         guard let scene = try? FlowScene(source: "flow right\na: Alpha\nb: Beta\na -> b") else {
             return (false, "could not build tool test scene")
@@ -690,9 +770,11 @@ enum FigureChecks {
               const hit = document.querySelector('.lens-hit[data-k="n:a"]');
               const r = stage.getBoundingClientRect();
               const errors = [];
-              // grab -> drag -> drop suppresses immediate click
+              // grab -> drag -> pointerleave on stage stays dragging -> drop suppresses immediate click
               stage.dispatchEvent(new PointerEvent('pointerdown', { clientX: r.left + 10, clientY: r.top + 10, pointerId: 1, bubbles: true, cancelable: true }));
               if (window.flotion.state().kind !== 'dragging') errors.push('grab did not enter dragging');
+              stage.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse', bubbles: false }));
+              if (window.flotion.state().kind !== 'dragging') errors.push('stage pointerleave ended dragging');
               stage.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + 30, clientY: r.top + 10, pointerId: 1, bubbles: true }));
               stage.dispatchEvent(new PointerEvent('pointerup', { clientX: r.left + 30, clientY: r.top + 10, pointerId: 1, bubbles: true }));
               if (window.flotion.state().kind !== 'rest') errors.push('drop did not return to rest');

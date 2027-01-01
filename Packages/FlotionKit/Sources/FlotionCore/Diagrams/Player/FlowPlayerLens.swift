@@ -416,6 +416,11 @@ extension DiagramTemplate {
                 applyLens();
               }
             });
+            stage.addEventListener('pointerleave', e => {
+              if (lensState.kind === 'dragging' || e.pointerType === 'touch') return;
+              lensDismissed = null;
+              unpointLens();
+            });
             stage.addEventListener('pointermove', e => {
               if (lensState.kind === 'dragging') {
                 toolObj?.drag?.(svgPoint(e), e);
