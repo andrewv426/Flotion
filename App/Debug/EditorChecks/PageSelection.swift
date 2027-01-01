@@ -126,6 +126,36 @@ extension SelfTest {
         drag(a, [b])
         key("\u{1b}", 53)
         check(escape.focus?.length == 0, "Escape leaves one caret")
+
+        let typing = show(rows)
+        place(1, 0)
+        key("a", 0, .command)
+        key("a", 0, .command)
+        let original = typing.selection
+        key("x", 7)
+        check(typing.blocks.map(\.plainText) == ["x"], "typing replaces a whole page")
+        typing.undo()
+        check(typing.selection == original && original?.spansBlocks == true, "undo typing restores page selection")
+        if let target = window.firstResponder as? NSTextView {
+            target.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+            let composing = window.firstResponder as? BlockTextView
+            check(composing?.hasMarkedText() == true && typing.blocks.count == 1, "marked text replaces the range before composition")
+            composing?.unmarkText()
+        } else { check(false, "page selection accepts composition") }
+
+        let edit = show(rows)
+        drag(a, [b])
+        let selection = edit.selection
+        window.firstResponder?.doCommand(by: #selector(BlockTextView.toggleBold(_:)))
+        check(edit.blocks[1].runs.first?.marks == .bold && edit.selection == selection, "Format menu command changes the range")
+        edit.undo()
+        key("\r", 36)
+        check(edit.blocks.map(\.plainText) == ["The river ", " back to town."], "Return over a range splits at the join")
+        edit.undo()
+        key("\u{7f}", 51)
+        check(edit.blocks.map(\.plainText) == ["The river  back to town."], "Backspace joins the unselected ends")
+        edit.undo()
+        check(edit.selection == selection && edit.blocks.count == 6, "undo Backspace restores selected rows")
     }
 }
 #endif
