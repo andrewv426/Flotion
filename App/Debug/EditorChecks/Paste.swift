@@ -163,6 +163,17 @@ extension SelfTest {
         paste(place())
         check(bulk.blocks.count == 80 && selected(bulk.blocks.last!.id, 7), "paste scrolls to last bullet")
 
+        let web = show()
+        load("Field guide\nWatch the weather\nBoots")
+        board.setString("<h2>Field guide</h2><p>Watch the <strong>weather</strong></p><ul><li>Boots</li></ul>", forType: .html)
+        paste(place())
+        check(web.blocks.map(\.type) == [.heading2, .paragraph, .bullet] && selected(web.blocks.last!.id, 5),
+              "web paste in the editor ends after the list")
+        editor.scrollView.layoutSubtreeIfNeeded()
+        snapshot("paste-html", editor.scrollView, nil)
+        web.undo()
+        check(web.blocks.count == 1 && web.blocks[0].runs.isEmpty && selected(web.blocks[0].id, 0), "undo web paste")
+
         let big = show()
         let lines = (1...5000).map { "line\($0)" }.joined(separator: "\n")
         load(lines)
