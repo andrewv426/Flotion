@@ -156,8 +156,10 @@ extension SelfTest {
             editor.delete(editor.blocks[1].id)
             model.flushNow { _ in false }
             check(try db.blocks(pageID: a.id).count == 2, "the database rejected the synchronous save")
+            check(!model.isSaveFailing, "one failed attempt does not show a persistent save error")
             editor.setRuns([TextRun("newest")], for: id, caret: 6)
             await model.open(b.id)
+            check(model.isSaveFailing, "a second failure exposes the save error across page switches")
             try? await Task.sleep(for: .milliseconds(200))
             let table = controller.table
             check(table.window?.attachedSheet != nil, "repeated write failures show a warning")
@@ -167,12 +169,67 @@ extension SelfTest {
             }
             try await allowWrites()
             model.setTitle("Pending B")
+            check(model.isSaveFailing, "new edits keep the save error visible until the retry commits")
             model.flushNow()
+            check(!model.isSaveFailing, "a successful retry clears the save error")
             check(try reopened.requirePage(id: a.id).title == "Pending A" && reopened.requirePage(id: b.id).title == "Pending B",
                   "quit writes pending titles from both pages")
             check(try reopened.blocks(pageID: a.id).map(\.plainText) == ["newest"] &&
                   reopened.blocks(pageID: b.id).map(\.plainText) == ["B only"],
                   "quit retries failed changes after a switch, keeping the deletion and newest text on their own page")
+
+            // Each scratch model uses the same synthetic database without inheriting a failed quit.
+            func canQuit(_ scratch: AppModel) -> Bool {
+                var warned = false
+                scratch.flushNow { _ in warned = true; return false }
+                return !warned
+            }
+
+            let tree = AppModel()
+            let parent = try db.createPage(title: "Parent")
+            let child = try db.createPage(title: "Child", parentID: parent.id)
+            await tree.reloadPages()
+            await tree.open(parent.id)
+            try await rejectWrites("OF title")
+            tree.setTitle("Pending parent")
+            await tree.open(child.id)
+            tree.setTitle("Pending child")
+            try db.archivePage(id: parent.id)
+            await tree.refreshFromDisk()
+            check(!canQuit(tree), "archiving a subtree retains its failed writes")
+            check(tree.isSaveFailing, "unsaved pages in Trash still report a save error")
+            await tree.deleteForever(parent.id)
+            check(!tree.isSaveFailing, "deleting the last unsaved subtree clears the error immediately")
+            check(try db.page(id: parent.id) == nil && db.page(id: child.id) == nil && canQuit(tree),
+                  "Delete Forever clears pending changes for the whole subtree")
+            try await allowWrites()
+
+            let external = AppModel()
+            let removed = try db.createPage(title: "Removed", blocks: [Block(.paragraph, "old")])
+            await external.open(removed.id)
+            external.setTitle("Gone")
+            try db.deletePagePermanently(id: removed.id)
+            await external.refreshFromDisk()
+            check(canQuit(external), "a missing page row ends retries for its title")
+
+            let bodyOnly = AppModel()
+            let gone = try db.createPage(title: "Gone", blocks: [Block(.paragraph, "before")])
+            await bodyOnly.open(gone.id)
+            guard let block = bodyOnly.editor?.blocks.first else { return check(false, "found the outgoing block") }
+            bodyOnly.editor?.setRuns([TextRun("after")], for: block.id, caret: 5)
+            try db.deletePagePermanently(id: gone.id)
+            await bodyOnly.refreshFromDisk()
+            check(try canQuit(bodyOnly) && db.block(id: block.id) == nil, "a body save cannot recreate a permanently deleted block")
+
+            let archived = try db.createPage(title: "Archive", blocks: [Block(.paragraph, "before")])
+            await bodyOnly.open(archived.id)
+            guard let kept = bodyOnly.editor?.blocks.first else { return check(false, "found the archived block") }
+            bodyOnly.setTitle("Still here")
+            bodyOnly.editor?.setRuns([TextRun("after")], for: kept.id, caret: 5)
+            try db.archivePage(id: archived.id)
+            await bodyOnly.refreshFromDisk()
+            check(try canQuit(bodyOnly) && db.requirePage(id: archived.id).title == "Still here" && db.block(id: kept.id)?.plainText == "after",
+                  "a page missing from the sidebar but still in Trash saves its title and body")
         } catch {
             check(false, "save test failed: \(error)")
         }

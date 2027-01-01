@@ -37,7 +37,8 @@ final class AppModel {
 
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var pending: [String: PendingPage] = [:]
-    @ObservationIgnored private var saveFailures = 0
+    private var saveFailures = 0
+    var isSaveFailing: Bool { saveFailures >= 2 }
     @ObservationIgnored private var saveGeneration = 0
     @ObservationIgnored private var openRequest = 0
     private let writes = DispatchQueue(label: "app.flotion.editor.saves")
@@ -224,7 +225,14 @@ final class AppModel {
 
     func deleteForever(_ pageID: String) async {
         guard let workspace else { return }
-        _ = try? await Task.detached { try workspace.deletePagePermanently(id: pageID) }.value
+        guard let deleted = try? await Task.detached(operation: { try workspace.deletePagePermanently(id: pageID) }).value else { return }
+        if let selectedPageID, deleted.contains(selectedPageID) {
+            editor = nil
+            self.selectedPageID = nil
+            editorGeneration += 1
+        }
+        for id in deleted { pending[id] = nil }
+        if pending.isEmpty && editor?.hasPendingChanges != true { saveFailures = 0 }
         await reloadPages()
     }
 
@@ -275,33 +283,36 @@ final class AppModel {
     }
 
     nonisolated private static func write(_ batch: [String: PendingPage], to workspace: Workspace) -> Set<String> {
-        var saved = Set<String>()
+        var resolved = Set<String>()
         for (id, page) in batch {
             do {
                 try workspace.saveEditorChanges(pageID: id, upserts: Array(page.upserts.values), deletes: Array(page.deletes),
                                                 isEdit: page.isEdit, title: page.title)
-                saved.insert(id)
+            } catch FlotionError.notFound {
+                // A permanent deletion by another writer ends retries for this page.
             } catch {
                 continue
             }
+            resolved.insert(id)
         }
-        return saved
+        return resolved
     }
 
-    private func finish(_ batch: [String: PendingPage], saved: Set<String>, quitting: Bool = false) {
-        if !saved.isEmpty { saveGeneration += 1 }
-        for id in saved where pending[id]?.revision == batch[id]?.revision {
+    private func finish(_ batch: [String: PendingPage], resolved: Set<String>, quitting: Bool = false) {
+        if !resolved.isEmpty { saveGeneration += 1 }
+        for id in resolved where pending[id]?.revision == batch[id]?.revision {
             pending[id] = nil
         }
         guard !pending.isEmpty else {
-            saveFailures = 0
+            if editor?.hasPendingChanges != true { saveFailures = 0 }
             return
         }
-        guard saved.count < batch.count else { return }
-        saveFailures += 1
+        guard batch.keys.contains(where: { pending[$0] != nil && !resolved.contains($0) }) else { return }
+        let wasFailing = isSaveFailing
+        if !wasFailing { saveFailures += 1 }
         guard !quitting else { return }
         scheduleSave(after: .seconds(1))
-        if saveFailures == 2, let window = AppDelegate.mainWindow(in: NSApp.windows, currentMain: NSApp.mainWindow) {
+        if !wasFailing && isSaveFailing, let window = AppDelegate.mainWindow(in: NSApp.windows, currentMain: NSApp.mainWindow) {
             let alert = NSAlert()
             alert.messageText = "Save failed. Retrying…"
             alert.beginSheetModal(for: window)
@@ -315,10 +326,10 @@ final class AppModel {
         guard !pending.isEmpty else { return }
         let batch = pending
         let state = signposter.beginInterval("save")
-        let saved: Set<String> = await withCheckedContinuation { continuation in
+        let resolved: Set<String> = await withCheckedContinuation { continuation in
             writes.async { continuation.resume(returning: Self.write(batch, to: workspace)) }
         }
-        finish(batch, saved: saved)
+        finish(batch, resolved: resolved)
         signposter.endInterval("save", state)
     }
 
@@ -330,8 +341,8 @@ final class AppModel {
             collectChanges(from: editor)
             guard !pending.isEmpty else { return }
             let batch = pending
-            let saved = writes.sync { Self.write(batch, to: workspace) }
-            finish(batch, saved: saved, quitting: true)
+            let resolved = writes.sync { Self.write(batch, to: workspace) }
+            finish(batch, resolved: resolved, quitting: true)
             guard !pending.isEmpty else { return }
             let alert = NSAlert()
             alert.messageText = "Changes couldn’t be saved."

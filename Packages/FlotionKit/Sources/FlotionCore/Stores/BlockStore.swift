@@ -19,6 +19,9 @@ public extension Workspace {
     func saveEditorChanges(pageID: String, upserts: [Block], deletes: [String], isEdit: Bool = true, title: String? = nil) throws {
         guard title != nil || !upserts.isEmpty || !deletes.isEmpty else { return }
         try pool.write { db in
+            // Blocks have no foreign key. Check inside the transaction so a late save cannot
+            // recreate orphaned blocks. A page in Trash still has a row and can be saved.
+            guard try Self.fetchPage(db, pageID) != nil else { throw FlotionError.notFound("page \(pageID)") }
             let upsert = try db.cachedStatement(sql: Block.upsertSQL)
             for var block in upserts {
                 block.pageID = pageID
@@ -30,7 +33,7 @@ public extension Workspace {
             }
             if let title {
                 try db.execute(sql: "UPDATE pages SET title = ?, updated_at = ? WHERE id = ?", arguments: [title, ts(Date()), pageID])
-                guard db.changesCount > 0 else { throw FlotionError.notFound("page \(pageID)") }
+                guard db.changesCount > 0 else { throw FlotionError.invalid("The title could not be saved.") }
             } else if isEdit {
                 try Self.touchPage(db, pageID)
             }
