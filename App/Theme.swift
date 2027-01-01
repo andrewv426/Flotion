@@ -187,6 +187,8 @@ enum Theme {
     static let assistantWidth: CGFloat = 360
     /// The bar above the page (breadcrumb, Assistant) and the panel headers level with it.
     static let barHeight: CGFloat = 44
+    /// Reserve the left end of the title bar for the three window buttons when the sidebar is hidden.
+    static let windowControlsWidth: CGFloat = 88
     static let minimumSideMargin: CGFloat = 24
     static let maximumSideMargin: CGFloat = 64
     static let indentStep: CGFloat = 24

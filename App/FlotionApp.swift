@@ -225,7 +225,7 @@ struct RootView: View {
                     Rectangle().fill(Color(nsColor: Theme.rule)).frame(width: 1)
                 }
                 VStack(spacing: 0) {
-                    PageBar(model: model)
+                    PageBar(model: model, showsSidebar: showsSidebar)
                     if model.selectedPageID != nil {
                         EditorView(model: model, generation: model.editorGeneration, diagramGeneration: model.diagramGeneration)
                     } else {
@@ -253,8 +253,7 @@ struct RootView: View {
             }
             .background(Color(nsColor: Theme.page))
             .tint(Color(nsColor: Theme.accent))
-            // Without a sidebar the breadcrumb needs the space below the window controls.
-            .ignoresSafeArea(edges: showsSidebar ? .all : [.horizontal, .bottom])
+            .ignoresSafeArea()
         }
     }
 }

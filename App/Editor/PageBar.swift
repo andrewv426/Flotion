@@ -5,6 +5,7 @@ import SwiftUI
 /// The page scrolls under nothing: the editor starts below it. Dragging the bar moves the window.
 struct PageBar: View {
     let model: AppModel
+    let showsSidebar: Bool
 
     var body: some View {
         GeometryReader { geometry in
@@ -18,7 +19,7 @@ struct PageBar: View {
                     TextButton(title: "Assistant", help: "Open the assistant (⌘J)") { ai.isPanelOpen = true }
                 }
             }
-            .padding(.leading, Theme.contentColumn(in: geometry.size.width).x)
+            .padding(.leading, max(Theme.contentColumn(in: geometry.size.width).x, showsSidebar ? 0 : Theme.windowControlsWidth))
             .padding(.trailing, 8)
             .frame(maxHeight: .infinity)
         }
