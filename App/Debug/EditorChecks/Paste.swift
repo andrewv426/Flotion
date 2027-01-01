@@ -163,6 +163,60 @@ extension SelfTest {
         paste(place())
         check(bulk.blocks.count == 80 && selected(bulk.blocks.last!.id, 7), "paste scrolls to last bullet")
 
+        let web = show()
+        load("Field guide\nWatch the weather\nBoots")
+        board.setString("<h2>Field guide</h2><p>Watch the <strong>weather</strong></p><ul><li>Boots</li></ul>", forType: .html)
+        paste(place())
+        check(web.blocks.map(\.type) == [.heading2, .paragraph, .bullet] && selected(web.blocks.last!.id, 5),
+              "web paste in the editor ends after the list")
+        editor.scrollView.layoutSubtreeIfNeeded()
+        snapshot("paste-html", editor.scrollView, nil)
+        web.undo()
+        check(web.blocks.count == 1 && web.blocks[0].runs.isEmpty && selected(web.blocks[0].id, 0), "undo web paste")
+
+        let chat = show()
+        load("Use bold\npython\nCopy code\n# hi\nx = 1\nOne\nmore\nTwo")
+        board.setString("""
+            <meta charset="utf-8"><p>Use <strong>bold</strong></p><pre class="overflow"><div>
+            <div>python</div><div><button>Copy code</button></div><div><code class="language-python"><span># hi</span>
+            x = 1
+            </code></div></div></pre>
+            <ol><li><p>One</p><p>more</p></li><li><p>Two</p></li></ol>
+            """, forType: .html)
+        paste(place())
+        check(chat.blocks.map(\.plainText) == ["Use bold", "# hi\nx = 1", "One", "more", "Two"]
+              && chat.blocks[1].props.language == "python" && chat.listNumber(at: 4) == 2
+              && selected(chat.blocks[4].id, 3), "web paste keeps chat code and numbers the second item 2")
+        editor.scrollView.layoutSubtreeIfNeeded()
+        snapshot("paste-chat", editor.scrollView, nil)
+
+        let steps = show()
+        load("Start here\n\nNext steps\nPrepare\nrun()\nCheck")
+        board.setString("""
+            <div>Start here<br></div><div><br></div><div>Next steps</div>
+            <ol><li><p>Prepare</p><pre><code>run()</code></pre></li><li>Check</li></ol>
+            """, forType: .html)
+        paste(place())
+        check(steps.blocks.map(\.plainText) == ["Start here", "", "Next steps", "Prepare", "run()", "Check"]
+              && steps.blocks[4].depth == 1 && steps.listNumber(at: 5) == 2 && selected(steps.blocks[5].id, 5),
+              "web paste preserves a blank line and continues numbering below nested code")
+        editor.scrollView.layoutSubtreeIfNeeded()
+        snapshot("paste-steps", editor.scrollView, nil)
+
+        let docs = show()
+        load("Plan the route\nCheck the weather\nPack water\nMeet at the trailhead")
+        board.setString("""
+            <b id="docs-internal-guid-1234" style="font-weight:normal">
+            <ol><li><p>Plan the route</p></li>
+                <ul><li><p>Check the weather</p></li><li><p>Pack water</p></li></ul>
+                <li><p>Meet at the trailhead</p></li></ol></b>
+            """, forType: .html)
+        paste(place())
+        check(docs.blocks.map(\.depth) == [0, 1, 1, 0] && docs.listNumber(at: 3) == 2,
+              "Docs paste indents bullets and resumes numbering at 2")
+        editor.scrollView.layoutSubtreeIfNeeded()
+        snapshot("paste-docs", editor.scrollView, nil)
+
         let big = show()
         let lines = (1...5000).map { "line\($0)" }.joined(separator: "\n")
         load(lines)

@@ -58,11 +58,18 @@ enum Clipboard {
            let blocks = try? JSONDecoder().decode([Block].self, from: data), !blocks.isEmpty {
             return blocks
         }
-        guard let text = board.string(forType: .string), !text.isEmpty else { return nil }
-        if !literal, board.types?.contains(where: { $0.rawValue.localizedCaseInsensitiveContains("vscode") }) != true {
-            if let blocks = MarkdownCodec.pastedMarkdown(text, startingAt: number), !blocks.isEmpty { return blocks }
-            if let blocks = Block.pastedParagraphs(text, marks: marks, link: link) { return blocks }
+        let plain = board.string(forType: .string)
+        let editor = board.types?.contains { type in
+            let name = type.rawValue.lowercased()
+            return ["vscode", "com.apple.dt.xcode", "jetbrains", "com.apple.terminal"].contains { name.contains($0) }
+        } ?? false
+        if !literal, !editor {
+            if let plain, let blocks = MarkdownCodec.pastedMarkdown(plain, startingAt: number), !blocks.isEmpty { return blocks }
+            if let html = board.string(forType: .html),
+               let blocks = HTMLPaste.blocks(html, hasPlainText: plain?.isEmpty == false) { return blocks }
+            if let plain, let blocks = Block.pastedParagraphs(plain, marks: marks, link: link) { return blocks }
         }
+        guard let text = plain, !text.isEmpty else { return nil }
         return [Block(runs: [TextRun(text, marks: marks, link: link)])]
     }
 }
