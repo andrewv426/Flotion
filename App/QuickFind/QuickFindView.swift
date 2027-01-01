@@ -1,3 +1,4 @@
+import AppKit
 import FlotionCore
 import SwiftUI
 
@@ -8,7 +9,6 @@ struct QuickFindView: View {
     @State private var query = ""
     @State private var hits: [SearchHit] = []
     @State private var index = 0
-    @FocusState private var focused: Bool
 
     /// With nothing typed, offer the most recently edited pages.
     private var rows: [SearchHit] {
@@ -28,13 +28,8 @@ struct QuickFindView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TextField("Search pages", text: $query)
-                .textFieldStyle(.plain)
-                .font(.system(size: 16))
-                .foregroundStyle(Color(nsColor: Theme.ink))
-                .focused($focused)
-                .onSubmit { open(index) }
-                .accessibilityIdentifier("quick-find-field")
+            Input(search: self)
+                .padding(.bottom, 1)
                 .padding(.horizontal, 16)
                 .frame(height: 48)
 
@@ -83,12 +78,50 @@ struct QuickFindView: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: Theme.raised)))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: Theme.rule), lineWidth: 1))
         .menuShadow()
-        .onAppear { focused = true }
         .modifier(RestoreEditorFocus(model: model, changingPage: $changingPage))
         .onChange(of: query) { search() }
-        .onKeyPress(.downArrow) { index = min(index + 1, max(0, rows.count - 1)); return .handled }
-        .onKeyPress(.upArrow) { index = max(index - 1, 0); return .handled }
-        .onKeyPress(.escape) { model.showQuickFind = false; return .handled }
+    }
+
+    private struct Input: NSViewRepresentable {
+        let search: QuickFindView
+
+        func makeCoordinator() -> Coordinator { Coordinator(search) }
+
+        func makeNSView(context: Context) -> NSTextField {
+            let field = FindInput(placeholder: "Search pages", size: 16)
+            field.setAccessibilityLabel("Search pages")
+            field.setAccessibilityIdentifier("quick-find-field")
+            field.delegate = context.coordinator
+            return field
+        }
+
+        func updateNSView(_ field: NSTextField, context: Context) {
+            context.coordinator.search = search
+        }
+
+        final class Coordinator: NSObject, NSTextFieldDelegate {
+            var search: QuickFindView
+
+            init(_ search: QuickFindView) { self.search = search }
+
+            func controlTextDidChange(_ notification: Notification) {
+                guard let field = notification.object as? NSTextField,
+                      (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+                search.query = field.stringValue
+            }
+
+            func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+                guard !textView.hasMarkedText() else { return false }
+                switch selector {
+                case #selector(NSResponder.moveDown(_:)): search.index = min(search.index + 1, max(0, search.rows.count - 1))
+                case #selector(NSResponder.moveUp(_:)): search.index = max(search.index - 1, 0)
+                case #selector(NSResponder.insertNewline(_:)): search.open(search.index)
+                case #selector(NSResponder.cancelOperation(_:)): search.model.showQuickFind = false
+                default: return false
+                }
+                return true
+            }
+        }
     }
 
     private func search() {

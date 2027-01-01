@@ -51,6 +51,10 @@ extension SelfTest {
         model.showQuickFind = true
         await update()
         check(fieldEditor() != nil, "page search takes the keyboard from a selected word")
+        let searchField = fieldEditor()?.delegate as? NSTextField
+        check(searchField?.accessibilityIdentifier() == "quick-find-field" &&
+              searchField?.accessibilityLabel() == "Search pages" && searchField?.placeholderString == "Search pages",
+              "page search identifies its field to accessibility clients")
         if fieldEditor() != nil { window.key("w", 13) }
         await update()
         check(fieldEditor()?.string == "w", "page search receives the first letter")
@@ -96,6 +100,9 @@ extension SelfTest {
                 input.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0),
                                     replacementRange: NSRange(location: NSNotFound, length: 0))
                 check(input.hasMarkedText(), "search has an unfinished composition")
+                let commands = [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.cancelOperation(_:))]
+                check(commands.allSatisfy { field.delegate?.control?(field, textView: input, doCommandBy: $0) == false }
+                      && model.showQuickFind, "Return and Escape belong to the input method during composition")
             }
             if !search { ai.isPanelOpen = false }
             else if turn.isMultiple(of: 4) { model.showQuickFind = false }

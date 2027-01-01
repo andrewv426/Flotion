@@ -11,21 +11,13 @@ final class PageFind: NSObject, NSTextFieldDelegate {
     private(set) var matches: [PageMatch] = []
     private var index = 0
     var current: PageMatch? { matches.indices.contains(index) ? matches[index] : nil }
-    let field: NSTextField = FindInput()
+    let field: NSTextField = FindInput(placeholder: "Find", size: 13)
     var editing: Bool { isOpen && field.currentEditor() != nil }
 
     override init() {
         super.init()
         field.delegate = self
-        field.isBordered = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.font = .systemFont(ofSize: 13)
-        field.textColor = Theme.ink
-        field.placeholderString = "Find"
         field.setAccessibilityLabel("Find in page")
-        field.usesSingleLineMode = true
-        field.cell?.isScrollable = true
     }
 
     func open(moving direction: Int = 0) {
@@ -158,7 +150,20 @@ struct FindCommands: View {
     }
 }
 
-private final class FindInput: NSTextField {
+final class FindInput: NSTextField {
+    convenience init(placeholder: String, size: CGFloat) {
+        self.init(frame: .zero)
+        isBordered = false
+        drawsBackground = false
+        focusRingType = .none
+        font = .systemFont(ofSize: size)
+        textColor = Theme.ink
+        placeholderString = placeholder
+        usesSingleLineMode = true
+        cell?.isScrollable = true
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard window != nil else { return }
@@ -184,10 +189,7 @@ struct PageFindField: View {
     private struct Input: NSViewRepresentable {
         let field: NSTextField
 
-        func makeNSView(context: Context) -> NSTextField {
-            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            return field
-        }
+        func makeNSView(context: Context) -> NSTextField { field }
 
         func updateNSView(_ nsView: NSTextField, context: Context) {}
     }
