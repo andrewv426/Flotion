@@ -138,7 +138,8 @@ struct FlotionApp: App {
                     } else if let dir = ProcessInfo.processInfo.environment["FLOTION_PERFTEST"] {
                         await SelfTest.runPerformance(model: model, output: URL(fileURLWithPath: dir))
                     } else if let dir = ProcessInfo.processInfo.environment["FLOTION_SELFTEST"] {
-                        await SelfTest.run(model: model, output: URL(fileURLWithPath: dir))
+                        //the Dock test closes this window, which cancels its SwiftUI task
+                        Task { await SelfTest.run(model: model, output: URL(fileURLWithPath: dir)) }
                     }
                     #endif
                 }
