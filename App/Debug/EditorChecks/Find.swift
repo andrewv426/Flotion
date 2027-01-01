@@ -158,6 +158,27 @@ extension SelfTest {
         editor.setTitle("Bridge")
         check(find.count == "1 of 1", "external title updates refresh the count")
         find.finish()
+        let steps = show([Block(.paragraph, "one ford, two ford, three ford")])
+        find.field.stringValue = "ford"
+        _ = place(1, 0)
+        find.move(1)
+        check(find.count == "1 of 3", "Find Next from a caret before the first match starts at the first")
+        find.finish()
+        find.move(1)
+        check(find.count == "2 of 3", "Find Next after Escape advances past the selected match")
+        find.finish()
+        find.move(-1)
+        check(find.count == "1 of 3", "Find Previous after Escape goes back past the selected match")
+        find.finish()
+        _ = place(1, 14)
+        find.move(-1)
+        check(find.count == "2 of 3", "Find Previous includes a match starting at an unselected caret")
+        _ = place(1, 20, 5)
+        find.open()
+        check(find.field.stringValue == "three" && find.count == "1 of 1" && find.current?.blockID == steps.blocks[0].id,
+              "Find with the field open uses a new selection on the page")
+        find.finish()
+
         let figure = Diagram(title: "River section", format: .html, source: "<p>Hidden depth</p>", height: 125)
         editor.diagram = { _ in figure }
         let illustrated = show([Block(.paragraph, "The bank"), Block(type: .diagram, props: BlockProps(diagramID: figure.id)),
@@ -182,6 +203,29 @@ extension SelfTest {
         let visible = table.rows(in: table.visibleRect)
         check(find.current?.blockID == far.blocks[4800].id && NSLocationInRange(4801, visible)
               && editor.cellsCreated - made < 80, "find reveals a distant match without building intervening rows")
+        table.scrollRowToVisible(50)
+        table.layoutSubtreeIfNeeded()
+        let reading = table.visibleRect.minY
+        editor.setTitle("River crossing")
+        check(find.editing && find.count == "2 of 2" && table.visibleRect.minY == reading,
+              "an external title edit updates Find without scrolling back to the current match")
+        find.finish()
+
+        let folded = show([Block(.paragraph, "ford"), Block(.toggle, "Details", props: BlockProps(collapsed: true)),
+                           Block(.paragraph, "ford", depth: 1)])
+        _ = place(1, 0)
+        find.open()
+        query("ford")
+        let ready = ContinuousClock.now + .seconds(2)
+        while !find.editing && ContinuousClock.now < ready { await Task.yield() }
+        var changed = folded.blocks
+        changed[0].runs = [TextRun("bank")]
+        _ = folded.applyRemote(changed)
+        check(find.editing && find.count == "1 of 1" && find.current?.blockIndex == 2 && folded.blocks[1].props.collapsed == true,
+              "a remote edit can move the current match inside a toggle without opening it")
+        find.move(1)
+        check(folded.blocks[1].props.collapsed != true, "explicit Find navigation reveals the folded match")
+
         model.selectedPageID = "q"
         find.open()
         model.selectedPageID = "r"

@@ -28,9 +28,15 @@ final class PageFind: NSObject, NSTextFieldDelegate {
         field.cell?.isScrollable = true
     }
 
-    func open() {
+    func open(moving direction: Int = 0) {
         guard let editor, editor.state != nil else { return }
-        if isOpen { field.selectText(nil); return }
+        if isOpen {
+            guard let text = editor.table.window?.firstResponder as? BlockTextView,
+                  text.controller === editor, text.selectedRange().length > 0 else {
+                field.selectText(nil)
+                return
+            }
+        }
         // AppKit keeps a gray selection in each text view after focus moves to another row.
         // Leave page selections alone and keep the real caret in the model for Escape.
         editor.table.enumerateAvailableRowViews { row, _ in
@@ -40,13 +46,15 @@ final class PageFind: NSObject, NSTextFieldDelegate {
             if range.length > 0 { text.setSelectedRange(NSRange(location: range.location, length: 0)) }
             if text.window?.firstResponder === text {
                 editor.state?.focus = Focus(blockID: text.blockID, offset: range.location, length: range.length)
-                if range.length > 0 { self.field.stringValue = (text.string as NSString).substring(with: range) }
+                if range.length > 0, direction == 0 || self.field.stringValue.isEmpty {
+                    self.field.stringValue = (text.string as NSString).substring(with: range)
+                }
             }
         }
         editor.clearSelection()
         isOpen = true
         if field.window != nil { field.selectText(nil) }
-        update()
+        update(moving: direction)
     }
 
     func dismiss() {
@@ -84,13 +92,17 @@ final class PageFind: NSObject, NSTextFieldDelegate {
     }
 
     func move(_ direction: Int) {
-        if !isOpen { open() }
+        if !isOpen { open(moving: direction); return }
         guard !matches.isEmpty else { return }
-        index = (index + direction + matches.count) % matches.count
+        advance(direction)
         showCurrent()
     }
 
-    func update(afterEdit: Bool = false) {
+    private func advance(_ direction: Int) {
+        index = (index + direction + matches.count) % matches.count
+    }
+
+    func update(afterEdit: Bool = false, moving direction: Int = 0) {
         guard isOpen, let editor, let state = editor.state else { return }
         let previous = afterEdit ? current : nil
         let query = field.stringValue
@@ -100,13 +112,20 @@ final class PageFind: NSObject, NSTextFieldDelegate {
         let offset = previous?.range.location ?? state.focus?.offset ?? 0
         let next = matches.firstIndex { ($0.blockIndex, $0.range.location) >= (block, offset) } ?? matches.count
         index = next == matches.count ? 0 : next
+        // Include a match at the caret in either direction. Escape leaves it selected,
+        // in which case the next command should continue past it.
+        if direction != 0, let match = current {
+            let atCaret = match.blockIndex == block && match.range.location == offset
+            let selected = atCaret && state.focus?.length == match.range.length
+            if selected || (direction < 0 && !atCaret) { advance(direction) }
+        }
         if previous != nil, next > 0 {
             func distance(_ match: PageMatch) -> (Int, Int) {
                 (abs(match.blockIndex - block), abs(match.range.location - offset))
             }
             if next == matches.count || distance(matches[next - 1]) < distance(matches[next]) { index = next - 1 }
         }
-        showCurrent(reveal: !afterEdit || editing)
+        showCurrent(reveal: !afterEdit)
     }
 
     private func showCurrent(reveal: Bool = true) {
