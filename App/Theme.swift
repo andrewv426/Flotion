@@ -134,6 +134,9 @@ enum Theme {
     /// The least empty space below a page's last block (it grows to half the window).
     static let minimumEndSpace: CGFloat = 160
 
+    /// Keep room for the writing column, its margins and both 1 pt panel dividers.
+    static let minimumWidthForBothPanels = sidebarWidth + assistantWidth + 2 + 2 * minimumSideMargin + 360
+
     /// The horizontal extent of the centred content column in a view of the given width.
     /// The side margins give way first when the editor is narrow (the assistant open in a small window).
     static func contentColumn(in width: CGFloat) -> (x: CGFloat, width: CGFloat) {

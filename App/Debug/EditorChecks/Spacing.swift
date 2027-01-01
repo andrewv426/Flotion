@@ -77,6 +77,13 @@ extension SelfTest {
             check(Theme.style(for: first).bottom + Theme.topPadding(for: next, after: first) == CGFloat(gap),
                   "\(gap) pt between \(first) and \(next)")
         }
+
+        for width: CGFloat in [820, 1009, 1010, 1100] {
+            let sidebar = width >= Theme.minimumWidthForBothPanels
+            let editor = width - Theme.assistantWidth - 1 - (sidebar ? Theme.sidebarWidth + 1 : 0)
+            check(Theme.contentColumn(in: editor).width >= 360 && sidebar == (width >= 1010),
+                  "The sidebar leaves a writing column of at least 360 pt at \(Int(width)) pt")
+        }
     }
 }
 #endif
