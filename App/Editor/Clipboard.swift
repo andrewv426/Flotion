@@ -9,6 +9,8 @@ enum Clipboard {
     static func matchStyle(in window: NSWindow?, from board: NSPasteboard) {
         if let view = window?.firstResponder as? BlockTextView {
             _ = view.paste(from: board, matchingStyle: true)
+        } else if let range = window?.firstResponder as? PageSelectionInput {
+            _ = range.paste(from: board, matchingStyle: true)
         } else {
             NSApp.sendAction(#selector(NSTextView.pasteAsPlainText(_:)), to: nil, from: nil)
         }

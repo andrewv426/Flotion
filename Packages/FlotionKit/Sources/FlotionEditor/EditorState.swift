@@ -747,12 +747,9 @@ public final class EditorState {
     }
 
     /// Replace a page range in one command. For typing, pass a single paragraph with the inserted runs.
-    public func replaceSelection(with drafts: [Block]) {
+    public func replaceSelection(with drafts: [Block], pasting: Bool = false) {
         guard !drafts.isEmpty, let (first, replaced) = prepareReplacement() else { return }
-        var insertion = drafts
-        if insertion.first?.type.hasText == false { insertion.insert(Block(), at: 0) }
-        if insertion.last?.type.hasText == false { insertion.append(Block()) }
-        replaceText(in: blocks[first].id, range: replaced, with: insertion)
+        replaceText(in: blocks[first].id, range: replaced, with: drafts, pasting: pasting)
     }
 
     public func toggleSelectionMark(_ mark: Marks) {
