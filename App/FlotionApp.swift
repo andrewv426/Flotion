@@ -245,17 +245,6 @@ struct RootView: View {
     let model: AppModel
     let showsSidebar: Bool
 
-    private func restoreEditorFocus() {
-        // SwiftUI calls onDisappear before AppKit removes the field editor.
-        guard let editor = model.pageFind.editor else { return }
-        DispatchQueue.main.async { [weak state = editor.state] in
-            guard !model.showQuickFind, editor.state === state, let window = editor.table.window,
-                  window.firstResponder == nil || window.firstResponder === window else { return }
-            editor.syncPageSelection()
-            editor.applyFocus()
-        }
-    }
-
     var body: some View {
         if let error = model.startupError {
             Text(error).padding(40)
@@ -281,7 +270,7 @@ struct RootView: View {
                     Rectangle().fill(Color(nsColor: Theme.rule)).frame(width: 1)
                     AIPanelView(model: model, ai: ai)
                         .frame(width: Theme.assistantWidth)
-                        .onDisappear(perform: restoreEditorFocus)
+                        .modifier(RestoreEditorFocus(model: model))
                 }
             }
             .overlay(alignment: .top) {
@@ -290,7 +279,7 @@ struct RootView: View {
                         Color.black.opacity(0.12)
                             .contentShape(Rectangle())
                             .onTapGesture { model.showQuickFind = false }
-                        QuickFindView(model: model, restoreFocus: restoreEditorFocus).padding(.top, 110)
+                        QuickFindView(model: model).padding(.top, 110)
                     }
                 }
             }
@@ -298,5 +287,45 @@ struct RootView: View {
             .tint(Color(nsColor: Theme.accent))
             .ignoresSafeArea()
         }
+    }
+}
+
+struct RestoreEditorFocus: ViewModifier {
+    let model: AppModel
+    var changingPage: Binding<Bool> = .constant(false)
+    @State private var panel = NSView()
+
+    func body(content: Content) -> some View {
+        content
+            .background(PanelBounds(view: panel).allowsHitTesting(false))
+            .onDisappear {
+                guard !changingPage.wrappedValue, !model.showQuickFind, let editor = model.pageFind.editor,
+                      let window = editor.table.window else { return }
+                if let responder = window.firstResponder, responder !== window,
+                   !owns(responder, editor: editor) { return }
+                editor.syncPageSelection()
+                editor.applyFocus()
+            }
+    }
+
+    // The field editor can disappear one turn after the panel. Check its control now.
+    private func owns(_ responder: NSResponder, editor: EditorController) -> Bool {
+        let control: NSView?
+        if let text = responder as? NSTextView, text.isFieldEditor {
+            control = text.delegate as? NSControl
+        } else {
+            control = responder as? NSView
+        }
+        // Search can cover the title or note while either still has the keyboard.
+        guard let control, let window = panel.window, control.window === window,
+              !control.isDescendant(of: editor.scrollView), control !== model.pageFind.field else { return false }
+        let center = NSPoint(x: control.bounds.midX, y: control.bounds.midY)
+        return panel.bounds.contains(panel.convert(center, from: control))
+    }
+
+    private struct PanelBounds: NSViewRepresentable {
+        let view: NSView
+        func makeNSView(context: Context) -> NSView { view }
+        func updateNSView(_ nsView: NSView, context: Context) {}
     }
 }

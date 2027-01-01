@@ -79,6 +79,34 @@ extension SelfTest {
         ai.isPanelOpen = false
         await update()
         check(window.firstResponder === note && note.selectedRange() == caret, "closing the assistant returns the note caret")
+
+        // AppKit can detach the field editor before or after the next main queue turn.
+        let original = note.string
+        var restored = 0
+        for turn in 0..<20 {
+            window.makeFirstResponder(note)
+            note.setSelectedRange(range)
+            let search = turn.isMultiple(of: 2)
+            if search { model.showQuickFind = true } else { ai.isPanelOpen = true }
+            await update()
+            guard let input = fieldEditor(), let field = input.delegate as? NSTextField else {
+                return check(false, "the panel owns the field editor before closing")
+            }
+            if turn == 0 {
+                input.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0),
+                                    replacementRange: NSRange(location: NSNotFound, length: 0))
+                check(input.hasMarkedText(), "search has an unfinished composition")
+            }
+            if !search { ai.isPanelOpen = false }
+            else if turn.isMultiple(of: 4) { model.showQuickFind = false }
+            else { window.key("\u{1b}", 53) }
+            // Forcing layout here would detach the field early and mask the race.
+            try? await Task.sleep(for: .milliseconds(90))
+            if field.window == nil && window.firstResponder === note && note.selectedRange() == range { restored += 1 }
+        }
+        check(restored == 20, "the selected word regains focus after the panel detaches (\(restored)/20)")
+        check(note.string == original && !note.hasMarkedText(), "closing search keeps unfinished composition out of the note")
+
         ai.isPanelOpen = true
         await update()
         table.scrollRowToVisible(0)
@@ -90,6 +118,14 @@ extension SelfTest {
         ai.isPanelOpen = false
         await update()
         check(window.firstResponder === title && title.selectedRange().location == 4, "closing chat leaves the title caret alone")
+        for target in [note, title] {
+            model.showQuickFind = true
+            await update()
+            window.makeFirstResponder(target)
+            model.showQuickFind = false
+            await update()
+            check(window.firstResponder === target, "closing search leaves the focused \(target.isTitle ? "title" : "note") alone")
+        }
         ai.isPanelOpen = true
         await update()
         model.pageFind.open()

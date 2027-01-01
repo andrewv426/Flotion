@@ -4,7 +4,6 @@ import SwiftUI
 /// ⌘K: jump to any page by title or content. Results update on every keystroke.
 struct QuickFindView: View {
     let model: AppModel
-    let restoreFocus: () -> Void
     @State private var changingPage = false
     @State private var query = ""
     @State private var hits: [SearchHit] = []
@@ -85,7 +84,7 @@ struct QuickFindView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: Theme.rule), lineWidth: 1))
         .menuShadow()
         .onAppear { focused = true }
-        .onDisappear { if !changingPage { restoreFocus() } }
+        .modifier(RestoreEditorFocus(model: model, changingPage: $changingPage))
         .onChange(of: query) { search() }
         .onKeyPress(.downArrow) { index = min(index + 1, max(0, rows.count - 1)); return .handled }
         .onKeyPress(.upArrow) { index = max(index - 1, 0); return .handled }
