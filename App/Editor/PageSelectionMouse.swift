@@ -18,28 +18,44 @@ extension BlockTextView {
                 state.focus = nil
                 editor.syncPageSelection()
             }
-            //let AppKit handle links and dragging existing selected text
-            if (event.clickCount == 1 && NSLocationInRange(index, selectedRange())) ||
-                (index < string.utf16.count && textStorage?.attribute(.link, at: index, effectiveRange: nil) != nil) {
+            // AppKit handles dragging text that was already selected.
+            if event.clickCount == 1 && NSLocationInRange(index, selectedRange()) {
                 return super.mouseDown(with: event)
             }
-        }
-        //peek before NSTextView starts its private tracking loop. ordinary clicks stay native
-        let mask: NSEvent.EventTypeMask = [.leftMouseDragged, .leftMouseUp]
-        if !shift, window.nextEvent(matching: mask, until: .distantFuture, inMode: .eventTracking, dequeue: false)?.type != .leftMouseDragged {
-            super.mouseDown(with: event)
-            state.focus = Focus(blockID: blockID, offset: selectedRange().location, length: selectedRange().length)
-            return
         }
         let clicks = event.clickCount
         let initial = selectionUnit(at: index, clicks: clicks)
         let origin = blockID
         guard let i = state.index(of: origin) else { return }
+        if let anchor {
+            editor.selectPageRange(from: anchor, to: TextPoint(blockID: origin, offset: index))
+        } else {
+            guard window.makeFirstResponder(self) else { return }
+            setSelectedRange(initial)
+            state.focus = Focus(blockID: origin, offset: initial.location, length: initial.length)
+        }
+
+        // A release can go to another app. Recheck ownership even when no more events arrive.
+        let mask: NSEvent.EventTypeMask = [.leftMouseDragged, .leftMouseUp, .leftMouseDown, .keyDown]
         var point = event.locationInWindow
         var scroll = false
-        repeat {
-            let deadline = scroll ? Date(timeIntervalSinceNow: 1.0 / 60) : Date.distantFuture
+        var dragging = false
+        let wasActive = NSApp.isActive
+        func tracking() -> Bool {
+            window.isVisible && window.isKeyWindow && (!wasActive || NSApp.isActive) &&
+                editor.table.window === window && editor.state === state
+        }
+        while tracking() {
+            let deadline = Date(timeIntervalSinceNow: scroll ? 1.0 / 60 : 0.05)
             let next = window.nextEvent(matching: mask, until: deadline, inMode: .eventTracking, dequeue: true)
+            if let next, next.type == .keyDown || next.type == .leftMouseDown || next.window !== window {
+                NSApp.postEvent(next, atStart: true)
+                return
+            }
+            guard tracking() else { return }
+            if next == nil && !scroll { continue }
+            if next?.type == .leftMouseUp && !dragging { return }
+            dragging = true
             point = next?.locationInWindow ?? point
             let table = editor.table
             var hit = table.convert(point, from: nil)
@@ -64,7 +80,7 @@ extension BlockTextView {
                 editor.selectPageRange(from: fixed, to: end)
             }
             if next?.type == .leftMouseUp { break }
-        } while window.isVisible
+        }
     }
 
     private func selectionUnit(at point: NSPoint, in table: NSTableView, clicks: Int) -> NSRange {
