@@ -318,8 +318,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     private func spacing(at row: Int) -> Theme.BlockSpacing {
         guard let state, let index = blockIndex(ofRow: row) else { return Theme.BlockSpacing() }
         let previous = blockIndex(ofRow: row - 1).map { state.blocks[$0] }
-        let next = blockIndex(ofRow: row + 1).map { state.blocks[$0].type }
-        return Theme.spacing(for: state.blocks[index].type, after: previous, before: next)
+        let next = blockIndex(ofRow: row + 1).map { state.blocks[$0] }
+        return Theme.spacing(for: state.blocks[index], after: previous, before: next)
     }
 
     /// A neighbour changed. Keep the text, selection and intrinsic height intact.
@@ -1117,8 +1117,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
             if let row = row(ofBlock: j) {
                 if height != previous?.height { staleRows.insert(row) }
                 if let next = blockIndex(ofRow: row + 1) {
-                    let type = state.blocks[next].type
-                    if Theme.topPadding(for: type, after: previous?.block) != Theme.topPadding(for: type, after: state.blocks[j]) {
+                    let below = state.blocks[next]
+                    if Theme.topPadding(for: below, after: previous?.block) != Theme.topPadding(for: below, after: state.blocks[j]) {
                         refreshSpacing(at: row + 1)
                     }
                 }

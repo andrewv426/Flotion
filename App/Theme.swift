@@ -117,8 +117,11 @@ enum Theme {
         type == .bullet || type == .numbered || type == .todo
     }
 
-    private static func isGroup(_ type: BlockType) -> Bool {
-        type == .quote || isList(type)
+    private static func separatesGroups(_ above: Block, _ below: Block) -> Bool {
+        guard above.type != below.type else { return false }
+        // A nested list belongs to its parent, even when the marker changes.
+        if isList(above.type) && isList(below.type) { return above.depth == below.depth }
+        return above.type == .quote || below.type == .quote || isList(above.type) || isList(below.type)
     }
 
     // Measure code from the edge of its fill. The inset inside it stays fixed.
@@ -133,16 +136,17 @@ enum Theme {
         }
     }
 
-    private static func bottomPadding(for type: BlockType, before next: BlockType?) -> CGFloat {
-        let bottom = outerPadding(type).bottom
+    private static func bottomPadding(for block: Block, before next: Block?) -> CGFloat {
+        let bottom = outerPadding(block.type).bottom
         // Leave room in the next row even after a figure or rule with a wide margin.
-        return next.map(isGroup) == true ? min(bottom, groupGap / 2) : bottom
+        guard let next, separatesGroups(block, next) else { return bottom }
+        return min(bottom, groupGap / 2)
     }
 
     /// Space above the visible content, given the previous visible block.
-    static func topPadding(for type: BlockType, after previous: Block?) -> CGFloat {
+    static func topPadding(for block: Block, after previous: Block?) -> CGFloat {
         guard let previous else { return 17 - titleRowBottom }
-        let above = previous.type
+        let above = previous.type, type = block.type
         if isList(type) {
             switch above {
             case .heading1, .heading2, .heading3: return body.top
@@ -154,19 +158,19 @@ enum Theme {
         case (.heading1, .heading2), (.heading1, .heading3), (.heading2, .heading3):
             return 10 - style(for: above).bottom
         default:
-            if above != type && (isGroup(above) || isGroup(type)) {
-                return groupGap - bottomPadding(for: above, before: type)
+            if separatesGroups(previous, block) {
+                return groupGap - bottomPadding(for: previous, before: block)
             }
             return outerPadding(type).top
         }
     }
 
-    static func spacing(for type: BlockType, after previous: Block?, before next: BlockType?) -> BlockSpacing {
-        let own = outerPadding(type)
-        return BlockSpacing(topChange: topPadding(for: type, after: previous) - own.top,
-                            bottomChange: bottomPadding(for: type, before: next) - own.bottom,
-                            joinsQuoteAbove: type == .quote && previous?.type == .quote,
-                            joinsQuoteBelow: type == .quote && next == .quote)
+    static func spacing(for block: Block, after previous: Block?, before next: Block?) -> BlockSpacing {
+        let own = outerPadding(block.type)
+        return BlockSpacing(topChange: topPadding(for: block, after: previous) - own.top,
+                            bottomChange: bottomPadding(for: block, before: next) - own.bottom,
+                            joinsQuoteAbove: block.type == .quote && previous?.type == .quote,
+                            joinsQuoteBelow: block.type == .quote && next?.type == .quote)
     }
 
     /// The "Edited today at 14:02" line under the title: its font, line and the gap above it.

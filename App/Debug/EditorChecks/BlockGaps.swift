@@ -75,6 +75,39 @@ extension SelfTest {
             }
             return true
         }
+        let lists: [BlockType] = [.bullet, .numbered, .todo]
+        for parent in lists {
+            for child in lists + [.quote] {
+                _ = show([Block(parent, "Survey"), Block(child, "Inspect", depth: 1), Block(parent, "Record")])
+                let down = frame(2, in: editor).minY - frame(1, in: editor).maxY
+                let up = frame(3, in: editor).minY - frame(2, in: editor).maxY
+                let gap: CGFloat = child == .quote ? 10 : 2
+                check(down == gap && up == gap, "\(parent) around nested \(child) expects \(gap) pt, got \(down) and \(up)")
+            }
+        }
+
+        let mixed = show([Block(.bullet, "Survey"), Block(.numbered, "Inspect"), Block(.bullet, "Record")])
+        let middle = mixed.blocks[1].id
+        func checkAroundMiddle(_ gap: CGFloat, _ action: String) {
+            let above = frame(2, in: editor).minY - frame(1, in: editor).maxY
+            let below = frame(3, in: editor).minY - frame(2, in: editor).maxY
+            check(above == gap && below == gap && matchesFreshLayout(), "\(action) expects \(gap) pt, got \(above) and \(below)")
+        }
+        checkAroundMiddle(10, "different lists at the same depth")
+        mixed.indent(middle)
+        checkAroundMiddle(2, "indent a numbered item between bullets")
+        mixed.outdent(middle)
+        checkAroundMiddle(10, "outdent a numbered item between bullets")
+        mixed.undo()
+        checkAroundMiddle(2, "undo outdent")
+        mixed.redo()
+        checkAroundMiddle(10, "redo outdent")
+
+        _ = show([Block(.bullet, "Survey"), Block(.numbered, "Inspect", depth: 1),
+                  Block(.todo, "Photograph", depth: 2), Block(.bullet, "Record")])
+        let back = frame(4, in: editor).minY - frame(3, in: editor).maxY
+        check(back == 2, "returning two levels from a task to a bullet expects 2 pt, got \(back)")
+
         _ = show([Block(.paragraph, "Equipment"), Block(.bullet, "Lens")])
         _ = frame(1, in: editor)
         if let view = (editor.table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? TextBlockCell)?.blockTextView {
