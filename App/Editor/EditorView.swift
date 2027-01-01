@@ -189,6 +189,7 @@ final class EditorTableView: NSTableView {
 final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextViewDelegate {
     let scrollView = EditorScrollView()
     let table = EditorTableView()
+    let pageInput = PageSelectionInput(frame: .zero)
     private(set) var state: EditorState?
     private(set) var selectedDiagramID: String?
     private var title = ""
@@ -416,6 +417,9 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         clearDiagramSelection()
         self.state?.onChange = nil
         self.state = state
+        if table.window?.firstResponder === pageInput { table.window?.makeFirstResponder(table) }
+        pageInput.rows = nil
+        pageInput.slice = nil
         verticalColumn = nil
         selectionBeforeEdit = nil
         self.title = title
@@ -497,7 +501,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     private func apply(_ change: EditorChange) {
         guard let state else { return }
         applyingChange = true
-        defer { applyingChange = false }
+        defer { applyingChange = false; syncPageSelection() }
         if case .folding = change {} else { noteEdited() }
         figureNumbers = nil
         switch change {
@@ -552,7 +556,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         applyFocus()
     }
 
-    private func applyFocus() {
+    func applyFocus() {
         guard let state, let focus = state.focus else { return }
         let row: Int
         if focus.isTitle {
@@ -582,6 +586,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     func toggleFolded(_ id: String) {
         if let tv = table.window?.firstResponder as? BlockTextView, tv.controller === self, !tv.isTitle {
             state?.focus = selection(in: tv)
+            if pageInput.rows != nil { syncPageSelection() }
         }
         state?.toggleFolded(id)
     }
@@ -615,6 +620,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         clearSelection()
         closeSlashMenu()
         state.focus = nil
+        syncPageSelection()
         setDiagramSelection(id)
         return true
     }
@@ -1036,7 +1042,10 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
 
     private func configure(_ view: NSView, for block: Block, index: Int) {
-        if let row = row(ofBlock: index) { (view as? FlippedCell)?.spacing = spacing(at: row) }
+        if let row = row(ofBlock: index), let cell = view as? FlippedCell {
+            cell.spacing = spacing(at: row)
+            cell.pageSelection = highlight(row: row)
+        }
         if let cell = view as? TextBlockCell {
             cell.configure(block, number: block.type == .numbered ? (state?.listNumber(at: index) ?? 1) : 0, controller: self)
         } else if let cell = view as? DiagramBlockCell {
@@ -1144,6 +1153,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         verticalColumn = nil
         if !applyingChange, table.window?.firstResponder === tv {
             state?.focus = selection(in: tv)
+            if pageInput.rows != nil { syncPageSelection() }
         }
         selectionChanged(in: tv)
         if slashMenu != nil { refreshSlashMenu(in: tv) }

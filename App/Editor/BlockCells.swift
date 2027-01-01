@@ -157,6 +157,15 @@ final class BlockTextView: NSTextView {
 }
 
 class FlippedCell: NSTableCellView {
+    var pageSelection: RowSelection? {
+        didSet { if oldValue != pageSelection { needsDisplay = true } }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        pageSelection?.draw(in: self)
+    }
+
     var spacing = Theme.BlockSpacing() {
         didSet { if spacing != oldValue { needsLayout = true } }
     }

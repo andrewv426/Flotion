@@ -460,6 +460,7 @@ enum SelfTest {
         if let window = window() { checkHiddenText(in: window, check: check, snapshot: snapshot) }
         if let window = window() { checkEditorUndo(in: window, check: check, snapshot: snapshot) }
         if let window = window() { checkBlockKeys(in: window, check: check, snapshot: snapshot) }
+        checkPageSelection(check: check, snapshot: snapshot)
         check(model.title == "Getting started", "first launch opens the welcome page")
         check((model.editor?.blocks.count ?? 0) == 10, "welcome page has its 10 blocks")
         let welcomeID = model.selectedPageID
