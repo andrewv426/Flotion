@@ -213,6 +213,9 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     private(set) var slashMenu: SlashMenuPresenter?
     /// Where a "/" is about to be typed, recorded before the edit so the menu opens only for a typed slash.
     private var typedSlashAt: Int?
+    private var selectionBeforeEdit: Focus?
+    fileprivate var isPasting = false
+    private var applyingChange = false
 
     /// Measured heights, by block. A row is measured when the table asks for its height, so the
     /// table never has to be corrected about a row it is showing (see `tableView(_:heightOfRow:)`).
@@ -389,6 +392,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         clearDiagramSelection()
         self.state?.onChange = nil
         self.state = state
+        selectionBeforeEdit = nil
         self.title = title
         self.editedAt = editedAt
         editedHere = false
@@ -454,9 +458,16 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     private func apply(_ change: EditorChange) {
         guard let state else { return }
+        applyingChange = true
+        defer { applyingChange = false }
         if case .folding = change {} else { noteEdited() }
         figureNumbers = nil
         switch change {
+        case .title(let title):
+            setTitle(title)
+            onTitleChange?(title)
+            staleRows.insert(0)
+            flushHeights()
         case .structure:
             clearSelection()
             closeSlashMenu()
@@ -500,15 +511,23 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
 
     private func applyFocus() {
-        guard let state, let focus = state.focus, let row = state.index(of: focus.blockID).flatMap(row(ofBlock:)) else { return }
-        table.scrollRowToVisible(row)
-        guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? TextBlockCell else { return }
-        let tv = cell.blockTextView
-        if table.window?.firstResponder !== tv { table.window?.makeFirstResponder(tv) }
-        let location = min(focus.offset, (tv.string as NSString).length)
-        if tv.selectedRange() != NSRange(location: location, length: 0) {
-            tv.setSelectedRange(NSRange(location: location, length: 0))
+        guard let state, let focus = state.focus else { return }
+        let row: Int
+        if focus.isTitle {
+            row = 0
+        } else {
+            guard let index = state.index(of: focus.blockID).flatMap(self.row(ofBlock:)) else { return }
+            row = index
         }
+        table.scrollRowToVisible(row)
+        let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true)
+        guard let tv = (cell as? TextBlockCell)?.blockTextView ?? (cell as? TitleCell)?.textView else { return }
+        if table.window?.firstResponder !== tv { table.window?.makeFirstResponder(tv) }
+        let count = tv.string.utf16.count
+        let location = min(focus.offset, count)
+        let range = NSRange(location: location, length: min(focus.length, count - location))
+        if tv.selectedRange() != range { tv.setSelectedRange(range) }
+        tv.scrollRangeToVisible(range)
     }
 
     private func focusTitle() {
@@ -519,9 +538,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     func toggleChecked(_ id: String) { state?.toggleChecked(id) }
 
     func toggleFolded(_ id: String) {
-        // Clicking into a line does not tell the state, which needs to know if the caret is about to be hidden.
         if let tv = table.window?.firstResponder as? BlockTextView, tv.controller === self, !tv.isTitle {
-            state?.focus = Focus(blockID: tv.blockID, offset: tv.selectedRange().location)
+            state?.focus = selection(in: tv)
         }
         state?.toggleFolded(id)
     }
@@ -1012,11 +1030,18 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     // MARK: Text view delegate
 
+    private func selection(in view: BlockTextView) -> Focus {
+        let range = view.selectedRange()
+        return Focus(blockID: view.blockID, offset: range.location, length: range.length)
+    }
+
     func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
-        if let tv = textView as? BlockTextView, !tv.isTitle {
+        guard let tv = textView as? BlockTextView else { return true }
+        if !tv.isTitle {
             guard let state, let i = state.index(of: tv.blockID), state.blocks[i].type.hasText else { return false }
         }
-        typedSlashAt = replacementString == "/" ? range.location : nil
+        selectionBeforeEdit = selection(in: tv)
+        typedSlashAt = !isPasting && replacementString == "/" ? range.location : nil
         return true
     }
 
@@ -1024,7 +1049,13 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         guard let tv = notification.object as? BlockTextView, !tv.hasMarkedText() else { return }
         let typedSlash = typedSlashAt
         typedSlashAt = nil
+        let after = selection(in: tv)
+        let before = selectionBeforeEdit ?? after
+        //formatting updates the text storage directly and calls didChangeText
+        let edit: TextEdit = isPasting ? .paste : selectionBeforeEdit == nil ? .formatting : .typing
+        selectionBeforeEdit = nil
         if tv.isTitle {
+            state?.editTitle(from: title, to: tv.string, replacing: before, after: after, edit: edit)
             title = tv.string
             noteEdited()
             onTitleChange?(tv.string)
@@ -1034,9 +1065,10 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         }
         guard let state, state.index(of: tv.blockID) != nil else { return }
         noteEdited()
-        let caret = tv.selectedRange().location
+        let caret = after.offset
         // A Markdown shortcut may restyle the row; `apply(.rows)` has then already refreshed it.
-        let converted = state.setRuns(RichText.runs(from: tv.attributedString()), for: tv.blockID, caret: caret)
+        let converted = state.setRuns(RichText.runs(from: tv.attributedString()), for: tv.blockID, caret: caret,
+                                      selectionLength: after.length, replacing: before, edit: edit)
         if !converted, let j = state.index(of: tv.blockID) {
             let previous = heights[tv.blockID]?.height
             if measuredHeight(state.blocks[j]) != previous {
@@ -1054,6 +1086,9 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     func textViewDidChangeSelection(_ notification: Notification) {
         guard let tv = notification.object as? BlockTextView else { return }
+        if !applyingChange, table.window?.firstResponder === tv {
+            state?.focus = selection(in: tv)
+        }
         selectionChanged(in: tv)
         if slashMenu != nil { refreshSlashMenu(in: tv) }
     }
@@ -1061,6 +1096,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard let tv = textView as? BlockTextView, let state else { return false }
         let range = tv.selectedRange()
+        state.focus = selection(in: tv)
 
         if tv.isTitle {
             if selector == #selector(NSResponder.moveDown(_:)),
@@ -1087,8 +1123,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
             if isCode { return false }
-            if range.length > 0 { tv.insertText("", replacementRange: range) }
-            state.split(id, at: tv.selectedRange().location)
+            state.split(id, at: range.location, replacing: range.length)
             return true
         case #selector(NSResponder.deleteBackward(_:)):
             guard range.location == 0, range.length == 0 else { return false }
@@ -1176,24 +1211,26 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         let id = tv.blockID
         let length = (tv.string as NSString).length
         guard typed.lowerBound < length else { return }
-        tv.insertText("", replacementRange: NSRange(location: typed.lowerBound, length: min(typed.count, length - typed.lowerBound)))
-        guard let i = state.index(of: id) else { return }
+        let query = typed.lowerBound..<min(typed.upperBound, length)
         switch command.action {
+        case .turnInto(let type):
+            state.focus = selection(in: tv)
+            state.setType(type, for: id, removing: query)
         case .askAI:
+            tv.insertText("", replacementRange: NSRange(query))
             beginInlineEdit(blockID: id, range: NSRange(location: typed.lowerBound, length: 0), text: "")
         case .figure:
+            tv.insertText("", replacementRange: NSRange(query))
             ai?.compose("Add a figure to this page that shows ")
-        case .turnInto(let type):
-            if type == .divider, !state.blocks[i].runs.isEmpty {
-                // A line with text keeps it; the divider goes below.
-                state.insertBlock(Block(type: .divider, depth: state.blocks[i].depth), after: id)
-                state.focus = Focus(blockID: id, offset: typed.lowerBound)
-                applyFocus()
-            } else if type == state.blocks[i].type {
-                apply(.rows([i]))
-            } else {
-                state.setType(type, for: id)
-            }
         }
+    }
+}
+
+extension BlockTextView {
+    //a paste can be one character, just like a keystroke
+    override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        controller?.isPasting = true
+        defer { controller?.isPasting = false }
+        return super.readSelection(from: pasteboard, type: type)
     }
 }
