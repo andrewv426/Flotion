@@ -1109,13 +1109,16 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         let typedSlash = typedSlashAt
         typedSlashAt = nil
         let after = selection(in: tv)
-        let before = selectionBeforeEdit ?? after
+        // The input method selects the current candidate while converting it.
+        let before = tv.compositionStart.map { Focus(blockID: tv.blockID, offset: $0.location, length: $0.length) }
+            ?? selectionBeforeEdit ?? after
         //formatting updates the text storage directly and calls didChangeText
         let edit: TextEdit
         if tv.composingPageSelection {
             tv.composingPageSelection = false
             edit = .commitPageComposition
-        } else if insertingBreak { edit = .lineBreak }
+        } else if tv.compositionStart != nil { edit = .composition }
+        else if insertingBreak { edit = .lineBreak }
         else if isPasting { edit = .paste }
         else { edit = selectionBeforeEdit == nil ? .formatting : .typing }
         selectionBeforeEdit = nil

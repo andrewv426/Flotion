@@ -18,7 +18,7 @@ public struct Focus: Equatable, Sendable {
 }
 
 public enum TextEdit: Sendable {
-    case typing, formatting, paste, lineBreak, commitPageComposition
+    case typing, formatting, paste, lineBreak, composition, commitPageComposition
 }
 
 public enum EditorChange: Equatable, Sendable {

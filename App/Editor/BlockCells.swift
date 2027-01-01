@@ -76,9 +76,11 @@ final class BlockTextView: NSTextView {
 
     // AppKit can end a marked range without sending a final textDidChange.
     private(set) var updatingComposition = false
+    private(set) var compositionStart: NSRange?
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         if !hasMarkedText() {
+            compositionStart = self.selectedRange()
             controller?.state?.commitMarkedText = { [weak self] in self?.finishComposition() }
             NotificationCenter.default.addObserver(self, selector: #selector(windowClosing(_:)),
                                                    name: NSWindow.willCloseNotification, object: window)
@@ -100,9 +102,11 @@ final class BlockTextView: NSTextView {
 
     override func unmarkText() {
         let commit = hasMarkedText() && !updatingComposition
+        let mark = markedRange()
         if commit { updatingComposition = true }
         super.unmarkText()
         if commit {
+            setSelectedRange(NSRange(location: NSMaxRange(mark), length: 0))
             updatingComposition = false
             commitComposition()
         }
@@ -120,6 +124,7 @@ final class BlockTextView: NSTextView {
         NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
         controller?.state?.commitMarkedText = nil
         controller?.commitText(in: self)
+        compositionStart = nil
     }
 
     private var hasCombiningMarks: Bool { string.rangeOfCharacter(from: .nonBaseCharacters) != nil }

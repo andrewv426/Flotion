@@ -6,6 +6,7 @@ import FlotionEditor
 extension SelectionWindow {
     func checkSelectionInput(check: (Bool, String) -> Void, snapshot: (String, NSView?, URL?) -> Void) async {
         defer { orderOut(nil) }
+        checkCompositionUndo(check)
         checkLeaving(check, snapshot: snapshot)
         await checkCompositionSaves(check)
     }
@@ -78,6 +79,20 @@ extension SelectionWindow {
             check(try reopened.blocks(pageID: b.id).first?.plainText == "日本語South", "quit saves marked text before reopening")
         } catch {
             check(false, "saving a composition failed: \(error)")
+        }
+    }
+
+    private func checkCompositionUndo(_ check: (Bool, String) -> Void) {
+        for length in [0, 4] {
+            let state = show([Block(.paragraph, "alpha beta gamma")])
+            let view = place(1, 6)
+            let before = NSRange(location: 6, length: length)
+            view.setSelectedRange(before)
+            mark(view)
+            view.insertText("日本語", replacementRange: NSRange(location: NSNotFound, length: 0))
+            state.undo()
+            check(state.blocks[0].plainText == "alpha beta gamma" && text(1).selectedRange() == before && !state.canUndo,
+                  "Undo composition restores initial selection length \(length), got \(text(1).selectedRange())")
         }
     }
 }
