@@ -32,7 +32,7 @@ enum RichText {
             .foregroundColor: dimmed ? Theme.secondary : Theme.ink,
             .paragraphStyle: paragraphStyle(style),
             // Centre glyphs in the taller line box instead of sitting on its floor.
-            .baselineOffset: (style.lineHeight - (font.ascender - font.descender + font.leading)) / 2,
+            .baselineOffset: style.baselineOffset,
             marksKey: marks.rawValue,
         ]
         if marks.contains(.code) { attrs[.backgroundColor] = Theme.wash }

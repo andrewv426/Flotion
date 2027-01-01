@@ -26,12 +26,12 @@ extension SelfTest {
         } else {
             check(false, "The heading has a text fragment")
         }
-        cell.frame.size.height = 31
-        for ordinal in [1, 100, 1000] {
+        cell.frame.size = NSSize(width: 408, height: 27)
+        for ordinal in [1, 100, 1000, 10000] {
             cell.configure(Block(.numbered, "Item"), number: ordinal, controller: controller)
             cell.layoutSubtreeIfNeeded()
             let label = cell.subviews.compactMap { $0 as? NSTextField }.first
-            check(label.map { $0.frame.width >= $0.intrinsicContentSize.width &&
+            check(label.map { $0.frame.minX >= 0 && $0.frame.width >= $0.intrinsicContentSize.width &&
                 $0.frame.maxX < cell.blockTextView.frame.minX } == true, "List number \(ordinal) fits to the left of the text")
         }
         for ai in [false, true] {
@@ -41,6 +41,30 @@ extension SelfTest {
             let rows = SlashMenuPresenter.listHeight(for: menu) - header - 2 * SlashMenuPresenter.listPadding
             check(rows.truncatingRemainder(dividingBy: SlashMenuPresenter.rowHeight) == 0,
                   "The slash menu opens on whole rows with assistant \(ai ? "on" : "off")")
+        }
+
+        for type in BlockType.allCases where type.hasText {
+            let style = Theme.style(for: type)
+            let code = RichText.attributes(style: style, marks: .code)
+            check(code[.baselineOffset] as? CGFloat == RichText.attributes(style: style)[.baselineOffset] as? CGFloat,
+                  "Inline code shares the baseline in \(type)")
+        }
+        for depth in 0...6 {
+            for type in [BlockType.numbered, .bullet, .todo, .toggle] {
+                cell.configure(Block(type, "x\nnext", depth: depth), number: 100, controller: controller)
+                cell.layoutSubtreeIfNeeded()
+                let field = cell.blockTextView
+                guard let layout = field.textLayoutManager,
+                      let line = layout.textLayoutFragment(for: layout.documentRange.location)?.textLineFragments.first,
+                      let marker = cell.subviews.first(where: { !$0.isHidden && $0 !== field }) else {
+                    check(false, "Missing marker or text for \(type)")
+                    continue
+                }
+                let baseline = field.frame.minY + line.glyphOrigin.y - field.blockStyle.baselineOffset
+                let position = type == .numbered ? marker.frame.minY + marker.firstBaselineOffsetFromTop
+                    : marker.frame.midY + field.blockStyle.font.xHeight / 2
+                check(abs(position - baseline) <= 0.25, "\(type) aligns with the first line at depth \(depth)")
+            }
         }
     }
 }

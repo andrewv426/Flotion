@@ -33,7 +33,8 @@ enum Theme {
     static let ink = NSColor.dynamic(light: NSColor(hex: 0x1C1B18), dark: NSColor(hex: 0xE9E6DF))
     /// Labels, idle rows, meta lines.
     static let secondary = NSColor.dynamic(light: NSColor(hex: 0x69655C), dark: NSColor(hex: 0xA09B90))
-    /// Placeholders, unchecked boxes, resting outlines. Never for real text.
+    static let placeholder = NSColor.dynamic(light: NSColor(hex: 0x746F64), dark: NSColor(hex: 0x918B7F))
+    /// Unchecked boxes and resting outlines. Never for real text.
     static let quiet = NSColor.dynamic(light: NSColor(hex: 0x8C877B), dark: NSColor(hex: 0x777268))
     /// Hairlines.
     static let rule = NSColor.dynamic(light: NSColor(hex: 0xE3DFD6), dark: NSColor(hex: 0x312F2A))
@@ -61,6 +62,9 @@ enum Theme {
         var top: CGFloat
         var bottom: CGFloat
         var boldFont: NSFont?
+
+        /// Every run shares the block's baseline, even when inline code uses a smaller font.
+        var baselineOffset: CGFloat { (lineHeight - (font.ascender - font.descender + font.leading)) / 2 }
     }
 
     // Fonts are looked up for every row measured, so each style is made once.
@@ -108,6 +112,8 @@ enum Theme {
     static let maximumSideMargin: CGFloat = 64
     static let indentStep: CGFloat = 24
     static let markerWidth: CGFloat = 24
+    static let markerGap: CGFloat = 8
+    static let numberFont = NSFont.monospacedDigitSystemFont(ofSize: body.font.pointSize, weight: .regular)
     /// The least empty space below a page's last block (it grows to half the window).
     static let minimumEndSpace: CGFloat = 160
 
