@@ -108,8 +108,7 @@ final class BlockTextView: NSTextView {
         }
     }
 
-    /// Pasted or dropped text arrives as plain text and takes on the block's style.
-    override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
+    override func paste(_ sender: Any?) { _ = paste(from: .general) }
 
     // MARK: Formatting commands (Format menu)
 

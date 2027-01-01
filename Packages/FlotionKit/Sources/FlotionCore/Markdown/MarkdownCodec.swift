@@ -22,19 +22,23 @@ public enum MarkdownCodec {
     fileprivate static let tags: [String: Marks] = ["strong": .bold, "em": .italic, "del": .strike, "code": .code]
 }
 
-private extension String {
+extension String {
     var normalizedLineEndings: String {
         guard utf8.contains(UInt8(ascii: "\r")) else { return self }
         return replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
     }
 }
 
-private final class MarkdownReader {
+final class MarkdownReader {
     private let source: String
     private lazy var lines = source.utf8.split(separator: 10, omittingEmptySubsequences: false)
 
-    init(source: String) {
+    /// Clipboard input keeps visual line breaks and the starting number of a list.
+    private let pasteStart: Int?
+
+    init(source: String, pasteStart: Int? = nil) {
         self.source = source
+        self.pasteStart = pasteStart
     }
 
     /// cmark columns count UTF-8 bytes. Formatting the AST would rewrite table spacing and image labels.
@@ -68,9 +72,10 @@ private final class MarkdownReader {
         return runs(of: paragraph)
     }
 
-    func blocks(depth: Int = 0) -> [Block] {
+    func blocks(document: Document? = nil, depth: Int = 0) -> [Block] {
         var out: [Block] = []
-        appendBlocks(Document(parsing: source, options: .disableSmartOpts).children, depth: depth, into: &out)
+        let document = document ?? Document(parsing: source, options: .disableSmartOpts)
+        appendBlocks(document.children, depth: depth, into: &out)
         return out
     }
 
@@ -89,7 +94,7 @@ private final class MarkdownReader {
                     case .close:
                         open = max(0, open - 1)
                     case .markdown(let text):
-                        out += MarkdownReader(source: text).blocks(depth: depth + open)
+                        out += MarkdownReader(source: text, pasteStart: pasteStart).blocks(depth: depth + open)
                     }
                 }
             } else {
@@ -155,7 +160,18 @@ private final class MarkdownReader {
         case let list as UnorderedList:
             for item in list.listItems { appendItem(item, type: .bullet, depth: depth, into: &out) }
         case let list as OrderedList:
-            for item in list.listItems { appendItem(item, type: .numbered, depth: depth, into: &out) }
+            // The editor numbers consecutive items from one. Preserve the source
+            // number in the label when a list restarts after e.g. a code sample.
+            let start = Int(list.startIndex)
+            let literal = pasteStart != nil && start != 1 && !(out.isEmpty && start == pasteStart)
+            for (offset, item) in list.listItems.enumerated() {
+                let i = out.count
+                appendItem(item, type: .numbered, depth: depth, into: &out)
+                if literal, out[i].type == .numbered {
+                    out[i].type = .paragraph
+                    out[i].runs = ([TextRun("\(start + offset). ")] + out[i].runs).normalized()
+                }
+            }
         case let quote as BlockQuote:
             if quote.childCount == 0 { out.append(Block(type: .quote, depth: depth)) }
             for child in quote.children {
@@ -242,7 +258,7 @@ private final class MarkdownReader {
             case let l as Markdown.Link:
                 collect(l, marks: marks, link: l.destination ?? link, into: &out)
             case is SoftBreak:
-                out.append(TextRun(" ", marks: marks, link: link))
+                out.append(TextRun(pasteStart == nil ? " " : "\n", marks: marks, link: link))
             case is LineBreak:
                 out.append(TextRun("\n", marks: marks, link: link))
             case is Markdown.Image:

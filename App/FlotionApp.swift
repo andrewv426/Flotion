@@ -164,6 +164,10 @@ struct FlotionApp: App {
                 Button("Redo") { model.editor?.redo() }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
             }
+            CommandGroup(after: .pasteboard) {
+                Button("Paste and Match Style") { Clipboard.matchStyle(in: NSApp.keyWindow, from: .general) }
+                    .keyboardShortcut("v", modifiers: [.command, .option, .shift])
+            }
             CommandGroup(replacing: .sidebar) {
                 Button(showsSidebar ? "Hide Sidebar" : "Show Sidebar") { sidebarHidden.toggle() }
                     .keyboardShortcut("s", modifiers: [.control, .command])

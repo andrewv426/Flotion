@@ -1278,8 +1278,30 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
 extension BlockTextView {
     //a paste can be one character, just like a keystroke
     override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        controller?.isPasting = true
-        defer { controller?.isPasting = false }
-        return super.readSelection(from: pasteboard, type: type)
+        paste(from: pasteboard)
+    }
+
+    func paste(from board: NSPasteboard, matchingStyle: Bool = false) -> Bool {
+        guard isEditable, let controller, let state = controller.state else { return false }
+        controller.closeSlashMenu()
+        controller.isPasting = true
+        defer { controller.isPasting = false }
+        let range = selectedRange()
+        // A freshly configured row can still have the block's default typing
+        // attributes. Match the selected text, or the run beside the caret.
+        var style = typingAttributes
+        if !isTitle, let storage = textStorage, storage.length > 0 {
+            let index = range.length > 0 ? range.location : max(0, range.location - 1)
+            style = storage.attributes(at: index, effectiveRange: nil)
+        }
+        if !matchingStyle, !isTitle, let i = state.index(of: blockID), state.blocks[i].type != .code,
+           let blocks = Clipboard.blocks(from: board, startingAt: state.listNumber(at: i), style: style), !blocks.isEmpty {
+            state.replaceText(in: blockID, range: range.location..<NSMaxRange(range), with: blocks, pasting: true)
+            return true
+        }
+        guard let text = board.string(forType: .string), !text.isEmpty else { return false }
+        insertText(NSAttributedString(string: text, attributes: style), replacementRange: range)
+        scrollRangeToVisible(selectedRange())
+        return true
     }
 }
