@@ -1186,7 +1186,11 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
 
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard let tv = textView as? BlockTextView, !tv.hasMarkedText(), let state else { return false }
+        guard let tv = textView as? BlockTextView, let state else { return false }
+        if tv.hasMarkedText() {
+            // The input method saw the key first. AppKit's fallback would replace the candidate with a tab.
+            return selector == #selector(NSResponder.insertTab(_:)) || selector == #selector(NSResponder.insertBacktab(_:))
+        }
         let range = tv.selectedRange()
         state.focus = selection(in: tv)
         if slashMenu?.session.blockID == tv.blockID, let handled = slashMenuKey(selector) { return handled }

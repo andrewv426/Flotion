@@ -12,10 +12,7 @@ extension BlockTextView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if hasMarkedText(), event.keyCode == 48 {
-            finishComposition()
-            return
-        }
+        if hasMarkedText() { return super.keyDown(with: event) }
         if controller?.selectionKey(event, from: self) == true || handleLineBreak(event) { return }
         let start = controller?.state?.selection?.anchor
         super.keyDown(with: event)

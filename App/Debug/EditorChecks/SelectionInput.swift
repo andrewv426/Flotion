@@ -49,9 +49,13 @@ extension SelectionWindow {
         check(same.blocks[0].plainText == "alpha 日本語beta gamma", "clicking within a block commits marked text")
 
         let tab = show(rows)
-        mark(place(1, 6))
+        let tabView = place(2, 0)
+        mark(tabView)
         key("\t", 48)
-        check(tab.blocks[0].plainText == "alpha 日本語beta gamma", "Tab commits marked text")
+        check(tabView.hasMarkedText() && tabView.string == "日本語Next" && tab.blocks[1].depth == 0,
+              "Tab leaves the candidate available to the input method without indenting")
+        drag(point(1, 1), [])
+        check(tab.blocks[1].plainText == "日本語Next", "leaving after Tab keeps the candidate")
 
         let other = SelectionWindow.make()
         other.isReleasedWhenClosed = false
