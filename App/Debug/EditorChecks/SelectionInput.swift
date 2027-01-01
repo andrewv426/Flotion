@@ -6,6 +6,7 @@ import FlotionEditor
 extension SelectionWindow {
     func checkSelectionInput(check: (Bool, String) -> Void, snapshot: (String, NSView?, URL?) -> Void) async {
         defer { orderOut(nil) }
+        checkFirstKey(check)
         checkCompositionUndo(check)
         checkLeaving(check, snapshot: snapshot)
         await checkCompositionSaves(check)
@@ -94,6 +95,37 @@ extension SelectionWindow {
             check(state.blocks[0].plainText == "alpha beta gamma" && text(1).selectedRange() == before && !state.canUndo,
                   "Undo composition restores initial selection length \(length), got \(text(1).selectedRange())")
         }
+    }
+
+    @objc private func observeTyping(_ notice: Notification) {
+        if let view = notice.object as? BlockTextView, view.window === self {
+            view.identifier = NSUserInterfaceItemIdentifier("receivedTyping")
+        }
+    }
+
+    private func checkFirstKey(_ check: (Bool, String) -> Void) {
+        let state = show([Block(.paragraph, "alpha "), Block(.paragraph, "beta gamma")])
+        drag(point(1, 3), [point(2, 4)])
+        let range = state.selection
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(observeTyping), name: NSText.didChangeNotification, object: nil)
+        defer { center.removeObserver(self, name: NSText.didChangeNotification, object: nil) }
+        key("n", 45)
+        let view = firstResponder as? BlockTextView
+        check(view?.identifier?.rawValue == "receivedTyping" && view?.string == "alpn gamma",
+              "the real block text view handles the first key of range replacement")
+        state.undo()
+        check(state.blocks.count == 2 && state.selection == range && !state.canUndo, "first key replacement takes one Undo")
+        key("", 14, .option)
+        check(firstResponder is BlockTextView, "a dead key starts on the real text view")
+        if let target = firstResponder as? NSTextView {
+            target.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0),
+                                 replacementRange: NSRange(location: NSNotFound, length: 0))
+            target.insertText("日本語", replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        check(state.blocks.first?.plainText == "alp日本語 gamma", "marked input finishes at the join")
+        state.undo()
+        check(state.blocks.count == 2 && state.selection == range && !state.canUndo, "one Undo restores the range after a dead key")
     }
 }
 #endif

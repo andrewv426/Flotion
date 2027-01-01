@@ -7,7 +7,7 @@ final class BlockTextView: NSTextView {
     var blockID: String = ""
     var isTitle = false
     var selectedEmptyBlock = false
-    var composingPageSelection = false
+    var replacingPageSelection = false
     var blockStyle = Theme.style(for: .paragraph)
     var placeholder: String = ""
     weak var controller: EditorController?
@@ -41,7 +41,7 @@ final class BlockTextView: NSTextView {
         needsDisplay = true
         if ok {
             selectedEmptyBlock = false
-            composingPageSelection = false
+            replacingPageSelection = false
             controller?.closeSlashMenu()
         }
         return ok

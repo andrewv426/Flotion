@@ -18,7 +18,7 @@ public struct Focus: Equatable, Sendable {
 }
 
 public enum TextEdit: Sendable {
-    case typing, formatting, paste, lineBreak, composition, commitPageComposition
+    case typing, formatting, paste, lineBreak, composition, finishRangeReplacement
 }
 
 public enum EditorChange: Equatable, Sendable {
@@ -215,9 +215,9 @@ public final class EditorState {
         blocks[i].runs = runs
         touch(i)
         focus = Focus(blockID: id, offset: caret, length: selectionLength)
-        //The input method needed a real insertion point before it could start marking text.
+        //The block needed a real insertion point before the first key reached its input method.
         //Finish that same replacement, keeping any depth repairs in the other rows.
-        if edit == .commitPageComposition, let last = undoStack.indices.last,
+        if edit == .finishRangeReplacement, let last = undoStack.indices.last,
            undoStack[last].before.selection?.spansBlocks == true,
            case .blocks(var after) = undoStack[last].after.content, let j = after.firstIndex(of: old) {
             after[j] = blocks[i]
