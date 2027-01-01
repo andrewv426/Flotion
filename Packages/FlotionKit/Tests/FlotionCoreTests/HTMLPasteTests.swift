@@ -11,6 +11,25 @@ import Testing
         return blocks
     }
 
+    @Test func rawScriptAndStyleText() {
+        let html = """
+            <script>if (a<b) {}</script><p>One</p>
+            <style data-example="x">p::after { content: '<span>'; }</STYLE >
+            <SCRIPT>let text = "</scripted>";</script><p>Two</p>
+            """
+        #expect(parse(html).map(\.plainText) == ["One", "Two"])
+        #expect(parse("<p>ok</p><script>if (a<b)").isEmpty)
+    }
+
+    @Test func trailingBreaksAndBlankLines() {
+        let blocks = parse("<div>One<br></div><div><br></div><div>Two</div>")
+        #expect(blocks.map(\.plainText) == ["One", "", "Two"])
+        #expect(blocks.map(\.type) == [.paragraph, .paragraph, .paragraph])
+        #expect(parse("<p>A<br>B<br><br></p>").first?.plainText == "A\nB\n")
+        #expect(parse("<div><b>One<br></b>  </div><p><br></p>").map(\.plainText) == ["One", ""])
+        #expect(parse("<pre><code>A<br>B<br></code></pre>").first?.plainText == "A\nB")
+    }
+
     @Test func webFragment() {
         let blocks = parse("""
             <!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!--StartFragment-->

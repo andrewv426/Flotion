@@ -4,7 +4,8 @@ import Markdown
 /// Read a clipboard fragment as data. No web view, resource requests or CSS engine.
 public enum HTMLPaste {
     public static func blocks(_ html: String, hasPlainText: Bool) -> [Block]? {
-        guard let root = fragment(html) else { return nil }
+        var scanner = HTMLScanner(html)
+        guard let root = scanner.fragment() else { return nil }
         let reader = HTMLReader()
         reader.visit(root)
         reader.flush()
@@ -15,70 +16,169 @@ public enum HTMLPaste {
            block.type == .code || (block.type == .paragraph && block.runs.isPlain) { return nil }
         return reader.blocks
     }
+}
 
-    /// Keep the browser's nesting, including block elements inside pre. HTML
-    /// repair can move those outside the pre and collapse the code's newlines.
-    private static func fragment(_ source: String) -> HTMLNode? {
-        let void: Set<String> = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
-                                 "param", "source", "track", "wbr"]
-        let ignored: Set<String> = ["head", "style", "script", "noscript", "template", "iframe", "object", "svg", "button"]
-        let root = HTMLNode("div")
-        var parents: [HTMLNode] = []
-        var current = root
-        var rest = source[...]
-        var hasElement = false
-        var entities: [String: String] = [:]
-        // Reuse CommonMark's HTML entity table. Only the isolated reference
-        // goes through Markdown, so labels and code stay literal.
-        func decoded(_ value: Substring) -> String {
-            guard value.contains("&") else { return String(value) }
-            return String(value).replacing(/&(?:[A-Za-z][A-Za-z0-9]{1,31}|#[0-9]{1,7}|#[xX][a-fA-F0-9]{1,6});/) { match in
-                let key = String(match.0)
-                if let cached = entities[key] { return cached }
+private extension UInt8 {
+    var htmlSpace: Bool { self == UInt8(ascii: " ") || (9...13).contains(self) }
+    var asciiDigit: Bool { (48...57).contains(self) }
+    var quote: Bool { self == UInt8(ascii: "'") || self == UInt8(ascii: "\"") }
+    var unquoted: Bool {
+        !htmlSpace && !quote && self != UInt8(ascii: "=") && self != UInt8(ascii: "<") && self != UInt8(ascii: ">")
+    }
+    var asciiLetter: Bool { (65...90).contains(self) || (97...122).contains(self) }
+}
+
+/// HTML syntax is ASCII. Keep a slice of the unread bytes and decode only the
+/// values we retain. No repairing or reparenting the browser's elements.
+private struct HTMLScanner {
+    private var rest: ArraySlice<UInt8>
+    private var entities: [String: String] = [:]
+
+    init(_ source: String) { rest = Array(source.utf8)[...] }
+
+    private mutating func take(while matches: (UInt8) -> Bool) -> ArraySlice<UInt8> {
+        let start = rest.startIndex
+        let end = rest.firstIndex { !matches($0) } ?? rest.endIndex
+        let result = rest[start..<end]
+        rest = rest[end...]
+        return result
+    }
+
+    private mutating func skipSpace() {
+        while rest.first?.htmlSpace == true { rest.removeFirst() }
+    }
+
+    private mutating func consume(_ token: String) -> Bool {
+        guard rest.starts(with: token.utf8) else { return false }
+        rest.removeFirst(token.utf8.count)
+        return true
+    }
+
+    private mutating func name() -> String {
+        let bytes = take { $0.asciiLetter || $0.asciiDigit || $0 == UInt8(ascii: "-") || $0 == UInt8(ascii: ":") }
+        return String(decoding: bytes, as: UTF8.self).lowercased()
+    }
+
+    // Only isolated references go through CommonMark's entity table, so
+    // Markdown punctuation in the surrounding labels and code stays literal.
+    private mutating func decoded(_ bytes: ArraySlice<UInt8>) -> String {
+        guard bytes.contains(UInt8(ascii: "&")) else { return String(decoding: bytes, as: UTF8.self) }
+        var result = ""
+        var tail = bytes
+        while let amp = tail.firstIndex(of: UInt8(ascii: "&")) {
+            result += String(decoding: tail[..<amp], as: UTF8.self)
+            tail = tail[(amp + 1)...]
+            let body = tail.prefix(32).prefix { $0.asciiLetter || $0.asciiDigit || $0 == UInt8(ascii: "#") }
+            guard !body.isEmpty, body.endIndex < tail.endIndex, tail[body.endIndex] == UInt8(ascii: ";") else {
+                result += "&"
+                continue
+            }
+            let key = String(decoding: bytes[amp...body.endIndex], as: UTF8.self)
+            if let cached = entities[key] {
+                result += cached
+            } else {
                 let document = Document(parsing: key, options: .disableSmartOpts)
                 let text = (document.child(at: 0)?.child(at: 0) as? Markdown.Text)?.string ?? key
                 entities[key] = text
-                return text
+                result += text
+            }
+            tail = tail[(body.endIndex + 1)...]
+        }
+        return result + String(decoding: tail, as: UTF8.self)
+    }
+
+    private mutating func attributes(of node: HTMLNode) -> Bool {
+        while rest.first?.htmlSpace == true {
+            skipSpace()
+            if rest.first == UInt8(ascii: ">") || rest.first == UInt8(ascii: "/") { break }
+            let key = take { $0.unquoted && $0 != UInt8(ascii: "/") }
+            guard !key.isEmpty else { return false }
+            let afterKey = rest
+            skipSpace()
+            var value = ""
+            if consume("=") {
+                skipSpace()
+                guard let first = rest.first else { return false }
+                if first.quote {
+                    rest.removeFirst()
+                    let bytes = take { $0 != first }
+                    guard !rest.isEmpty else { return false }
+                    rest.removeFirst()
+                    value = decoded(bytes)
+                } else {
+                    let bytes = take { $0.unquoted }
+                    guard !bytes.isEmpty else { return false }
+                    value = decoded(bytes)
+                }
+            } else {
+                rest = afterKey // boolean attribute, such as checked
+            }
+            node.attributes[String(decoding: key, as: UTF8.self).lowercased()] = value
+        }
+        return true
+    }
+
+    private mutating func skipRawText(_ tag: String) -> Bool {
+        while let index = rest.firstIndex(of: UInt8(ascii: "<")) {
+            rest = rest[(index + 1)...]
+            if consume("/"), name() == tag {
+                skipSpace()
+                if consume(">") { return true }
             }
         }
+        return false
+    }
+
+    mutating func fragment() -> HTMLNode? {
+        let void: Set<String> = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+                                 "param", "source", "track", "wbr"]
+        let ignored: Set<String> = ["head", "noscript", "template", "iframe", "object", "svg", "button"]
+        let root = HTMLNode("div")
+        var parents: [HTMLNode] = []
+        var current = root
+        var hasElement = false
         while !rest.isEmpty {
-            let open = rest.firstIndex(of: "<") ?? rest.endIndex
-            if open > rest.startIndex {
-                current.children.append(HTMLNode("#text", text: decoded(rest[..<open])))
-                rest = rest[open...]
+            if !consume("<") {
+                let text = take { $0 != UInt8(ascii: "<") }
+                current.children.append(HTMLNode("#text", text: decoded(text)))
                 continue
             }
-            if rest.hasPrefix("<!--") {
-                guard let end = rest.range(of: "-->") else { return nil }
-                rest = rest[end.upperBound...]
+            if consume("!--") {
+                while !consume("-->") {
+                    guard !rest.isEmpty else { return nil }
+                    rest.removeFirst()
+                }
                 continue
             }
-            if let declaration = rest.prefixMatch(of: /<!doctype\s+html\s*>/.ignoresCase()) {
-                rest = rest[declaration.range.upperBound...]
+            if consume("!") {
+                guard name() == "doctype", rest.first?.htmlSpace == true else { return nil }
+                skipSpace()
+                guard name() == "html" else { return nil }
+                skipSpace()
+                guard consume(">") else { return nil }
                 continue
             }
-            guard let tag = rest.prefixMatch(of: /<(\/?)([A-Za-z][A-Za-z0-9:-]*)/) else { return nil }
-            let name = tag.2.lowercased()
-            rest = rest[tag.range.upperBound...]
-            if !tag.1.isEmpty {
-                guard current.name == name, let parent = parents.popLast(), let end = rest.prefixMatch(of: /\s*>/) else { return nil }
+            let closing = consume("/")
+            guard rest.first?.asciiLetter == true else { return nil }
+            let tag = name()
+            if closing {
+                skipSpace()
+                guard current.name == tag, let parent = parents.popLast(), consume(">") else { return nil }
                 current = parent
-                rest = rest[end.range.upperBound...]
                 continue
             }
-            let node = HTMLNode(name)
-            while let attribute = rest.prefixMatch(of: /\s+([^\s"'=<>\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/) {
-                node.attributes[attribute.1.lowercased()] = decoded(attribute.2 ?? attribute.3 ?? attribute.4 ?? "")
-                rest = rest[attribute.range.upperBound...]
+            let node = HTMLNode(tag)
+            guard attributes(of: node) else { return nil }
+            let closed = consume("/")
+            guard consume(">") else { return nil }
+            if tag == "meta" { continue }
+            if tag == "script" || tag == "style" {
+                guard closed || skipRawText(tag) else { return nil }
+                continue
             }
-            guard let end = rest.prefixMatch(of: /\s*(\/?)>/) else { return nil }
-            rest = rest[end.range.upperBound...]
-            if name == "meta" { continue }
             hasElement = true
-            // Match closing tags even for ignored subtrees, but never expose
-            // their labels or controls to the code and task readers.
-            if !ignored.contains(name) { current.children.append(node) }
-            if !void.contains(name), end.1.isEmpty {
+            if !ignored.contains(tag) { current.children.append(node) }
+            if !closed, !void.contains(tag) {
                 guard parents.count < 128 else { return nil }
                 parents.append(current)
                 current = node
@@ -117,20 +217,37 @@ private final class HTMLReader {
 
     func flush() {
         guard !runs.isEmpty else { return }
-        if runs.last?.text.last == " " { runs[runs.count - 1].text.removeLast() }
-        let content = runs.normalized()
-        if !content.isEmpty {
-            blocks.append(Block(type: current.type, depth: current.depth, runs: content, props: BlockProps(checked: current.checked)))
+        // The browser uses a final br to hold an otherwise empty line open.
+        if runs.last?.text == "\n" { runs.removeLast() }
+        if runs.last?.text.last == " " {
+            runs[runs.count - 1].text.removeLast()
+            if runs.last?.text.isEmpty == true { runs.removeLast() }
         }
-        runs.removeAll(keepingCapacity: true)
+        blocks.append(Block(type: current.type, depth: current.depth, runs: runs.normalized(), props: BlockProps(checked: current.checked)))
+        runs = []
     }
 
     private func append(_ value: String, _ context: Context) {
-        var text = value.replacing(/[ \t\r\n]+/, with: " ")
-        if text.first == " ", runs.isEmpty || runs.last?.text.last == " " || runs.last?.text.last == "\n" { text.removeFirst() }
+        var text = value
+        let previous = runs.last?.text.utf8.last
+        if value.utf8.contains(where: { $0.htmlSpace }) {
+            var bytes: [UInt8] = []
+            bytes.reserveCapacity(value.utf8.count)
+            var space = previous == nil || previous == UInt8(ascii: " ") || previous == UInt8(ascii: "\n")
+            for byte in value.utf8 {
+                if !byte.htmlSpace { bytes.append(byte) }
+                else if !space { bytes.append(UInt8(ascii: " ")) }
+                space = byte.htmlSpace
+            }
+            text = String(decoding: bytes, as: UTF8.self)
+        }
         guard !text.isEmpty else { return }
         if runs.isEmpty { current = context }
-        runs.append(TextRun(text, marks: context.marks, link: context.link))
+        if previous != UInt8(ascii: "\n"), runs.last?.marks == context.marks, runs.last?.link == context.link {
+            runs[runs.count - 1].text += text
+        } else {
+            runs.append(TextRun(text, marks: context.marks, link: context.link))
+        }
     }
 
     func visit(_ element: HTMLNode, _ parent: Context = Context()) {
@@ -141,21 +258,26 @@ private final class HTMLReader {
         let block = ["h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "section", "article", "blockquote",
                      "ul", "ol", "li", "pre", "hr", "tr"].contains(tag)
         if block { flush() }
-        switch tag {
-        case "p", "div":
-            // As in Markdown, only the first paragraph labels the list item.
-            if let first = parent.itemStart, blocks.count > first {
+        // Only the first paragraph labels the item. Other blocks are its
+        // children, so they cannot interrupt the surrounding list's numbering.
+        if block, let first = parent.itemStart, tag != "li" {
+            let label = tag == "p" || tag == "div"
+            if !label || blocks.count > first {
+                if blocks.count == first {
+                    blocks.append(Block(type: parent.type, depth: parent.depth, props: BlockProps(checked: parent.checked)))
+                }
                 context.type = .paragraph
                 context.checked = nil
                 context.depth = min(6, parent.depth + 1)
                 context.itemStart = nil
             }
+        }
+        switch tag {
         case "h1": context.type = .heading1
         case "h2": context.type = .heading2
         case "h3", "h4", "h5", "h6": context.type = .heading3
         case "blockquote": context.type = .quote
         case "ul", "ol":
-            if [.bullet, .numbered, .todo].contains(parent.type) { context.depth = min(6, parent.depth + 1) }
             context.type = tag == "ul" ? .bullet : .numbered
             context.checked = nil
             context.itemStart = nil

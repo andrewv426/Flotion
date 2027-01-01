@@ -190,6 +190,19 @@ extension SelfTest {
         editor.scrollView.layoutSubtreeIfNeeded()
         snapshot("paste-chat", editor.scrollView, nil)
 
+        let steps = show()
+        load("Start here\n\nNext steps\nPrepare\nrun()\nCheck")
+        board.setString("""
+            <div>Start here<br></div><div><br></div><div>Next steps</div>
+            <ol><li><p>Prepare</p><pre><code>run()</code></pre></li><li>Check</li></ol>
+            """, forType: .html)
+        paste(place())
+        check(steps.blocks.map(\.plainText) == ["Start here", "", "Next steps", "Prepare", "run()", "Check"]
+              && steps.blocks[4].depth == 1 && steps.listNumber(at: 5) == 2 && selected(steps.blocks[5].id, 5),
+              "web paste preserves a blank line and continues numbering below nested code")
+        editor.scrollView.layoutSubtreeIfNeeded()
+        snapshot("paste-steps", editor.scrollView, nil)
+
         let big = show()
         let lines = (1...5000).map { "line\($0)" }.joined(separator: "\n")
         load(lines)

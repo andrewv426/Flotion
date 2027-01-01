@@ -4,6 +4,24 @@ import Foundation
 import Testing
 
 @MainActor @Suite struct ClipboardTests {
+    @Test func nestedWebBlocksKeepListNumbering() throws {
+        let children = [
+            ("<pre><code>x\ny</code></pre>", "```\n   x\n   y\n   ```"),
+            ("<blockquote><p>Quote</p></blockquote>", "> Quote"),
+            ("<h2>Title</h2>", "## Title"),
+        ]
+        for (html, markdown) in children {
+            let source = "<ol><li><p>One</p>\(html)</li><li>Two</li></ol>"
+            let pasted = try #require(HTMLPaste.blocks(source, hasPlainText: true))
+            let expected = MarkdownCodec.parse("1. One\n\n   \(markdown)\n\n2. Two")
+            #expect(pasted.map(\.type) == expected.map(\.type))
+            #expect(pasted.map(\.depth) == expected.map(\.depth))
+            #expect(pasted.map(\.plainText) == expected.map(\.plainText))
+            let state = EditorState(pageID: "p", blocks: pasted)
+            #expect(state.listNumber(at: pasted.count - 1) == 2)
+        }
+    }
+
     @Test func markdownSignals() {
         let markdown = [
             "[local](./file)", "[section](#intro)", "[file](a.txt)", "[mail](mailto:t@example.org)", "[app](note:item)",
