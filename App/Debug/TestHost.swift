@@ -36,9 +36,6 @@ enum TestHost {
         case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
         default: break
         }
-        guard isActive else { return }
-        // Each run starts from empty preferences, like a first launch.
-        UserDefaults.standard.removePersistentDomain(forName: defaultsSuite)
         guard isBackground else { return }
         NSApp.setActivationPolicy(.accessory)
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical],
