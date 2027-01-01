@@ -461,6 +461,7 @@ enum SelfTest {
         if let window = window() { checkEditorUndo(in: window, check: check, snapshot: snapshot) }
         if let window = window() { checkBlockKeys(in: window, check: check, snapshot: snapshot) }
         await SelectionWindow.make().checkSelection(check: check, snapshot: snapshot)
+        await checkFind(check: check, snapshot: snapshot)
         if let window = window() { checkClipboard(in: window, check: check, snapshot: snapshot) }
         check(model.title == "Getting started", "first launch opens the welcome page")
         check((model.editor?.blocks.count ?? 0) == 10, "welcome page has its 10 blocks")
@@ -1980,6 +1981,8 @@ extension SelfTest {
         record("open 500-block page (median of 6)", percentile(open500, 0.5), budget: 50)
         record("open 5,000-block page (median of 6)", percentile(open5000, 0.5), budget: 150)
         record("open 5,000-block page (worst of 6)", open5000.max() ?? -1, budget: 150)
+
+        record("find in 5,000 blocks (worst key)", await measureFind(model.pageFind), budget: 30)
 
         // A toggle around half of a 5,000-block page, opened and closed.
         if let folder = controller(), let page = try? workspace.createPage(title: "Large toggle"), var blocks = try? workspace.blocks(pageID: large) {

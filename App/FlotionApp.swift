@@ -168,6 +168,7 @@ struct FlotionApp: App {
             CommandGroup(after: .pasteboard) {
                 Button("Paste and Match Style") { Clipboard.matchStyle(in: NSApp.keyWindow, from: .general) }
                     .keyboardShortcut("v", modifiers: [.command, .option, .shift])
+                FindCommands(find: model.pageFind).disabled(model.selectedPageID == nil)
             }
             CommandGroup(replacing: .sidebar) {
                 Button(showsSidebar ? "Hide Sidebar" : "Show Sidebar") { sidebarHidden.toggle() }
