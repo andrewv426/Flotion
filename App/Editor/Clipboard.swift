@@ -137,7 +137,7 @@ enum Clipboard {
                 if (attrs[.strikethroughStyle] as? Int ?? 0) != 0 { marks.insert(.strike) }
                 let value = text.substring(with: range).replacingOccurrences(of: "\u{2028}", with: "\n")
                 let href = (attrs[.link] as? URL)?.absoluteString ?? attrs[.link] as? String
-                runs.append(TextRun(value, marks: marks, link: href.flatMap(HTMLPaste.allowedLink)))
+                runs.append(TextRun(value, marks: marks, link: href.flatMap(LinkAddress.validated)))
             }
             if !lists.isEmpty || !runs.isPlain { formatted = true }
             blocks.append(Block(type: type, depth: min(6, max(0, lists.count - 1)), runs: runs.normalized()))

@@ -6,12 +6,17 @@ public enum LinkAddress {
         if url(text) != nil { return text }
         let email = text.contains("@") && !text.contains(where: { ":/?#".contains($0) })
         let address = (email ? "mailto:" : "https://") + text
-        return url(address) == nil ? nil : address
+        return validated(address)
     }
 
     public static func fromPaste(_ text: String) -> String? {
         let address = text.lowercased().hasPrefix("www.") ? "https://" + text : text
-        return url(address) == nil ? nil : address
+        return validated(address)
+    }
+
+    /// Check a supplied destination without adding a scheme or rewriting its spelling.
+    public static func validated(_ address: String) -> String? {
+        url(address) == nil ? nil : address
     }
 
     /// Never resolve a relative destination from an imported document as a website.

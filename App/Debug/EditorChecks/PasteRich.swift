@@ -116,16 +116,32 @@ extension SelfTest {
         load(rtf(styled), plain: "Large\r\n\r\nNext")
         check(read(marks: .italic).map(\.runs) == [[TextRun("Large", marks: .italic)], [TextRun("Next", marks: .italic)]],
               "cosmetic RTF keeps plain paragraph handling and inherited style")
-        for url in ["http://example.org", address, "mailto:hi@example.org", "file:///tmp/a", "javascript:alert(1)", "data:text/plain,x"] {
+        let destinations: [(String, Bool)] = [
+            ("http://example.org", true), (address, true), ("mailto:hi@example.org", true),
+            ("https://example.org/%E6%97%A5?q=a%2fb", true),
+            ("file:///tmp/a", false), ("javascript:alert(1)", false), ("data:text/plain,x", false),
+            ("mailto:bad", false), ("https://user@example.org", false), ("https://example.org:99999", false),
+            ("https://a..b", false), ("/relative", false)
+        ]
+        for (url, allowed) in destinations {
+            let expected = [TextRun("Map", marks: .bold, link: allowed ? url : nil)]
             load(rtf(NSAttributedString(string: "Map", attributes: [.font: bold, .link: url])), plain: "Map")
-            let allowed = url.hasPrefix("http") || url.hasPrefix("mailto")
-            check(read().first?.runs == [TextRun("Map", marks: .bold, link: allowed ? url : nil)], "RTF link policy \(url)")
+            check(read().first?.runs == expected, "RTF link policy \(url)")
+            board.setString("<p><a href='\(url)'><b>Map</b></a></p>", forType: .html)
+            check(read().first?.runs == expected, "HTML link policy \(url)")
         }
+        let japanese = "https://example.org/日本?next=%2F"
+        board.setString("<a href='\(japanese)'>Map</a>", forType: .html)
+        check(read().first?.runs == [TextRun("Map", link: japanese)], "HTML keeps the original spelling of a Unicode address")
         let original = [Block(type: .numbered, runs: [TextRun("Map", marks: [.bold, .italic], link: address)]),
                         Block(.bullet, "Pack\nwater", depth: 1), Block(type: .numbered, runs: [TextRun("Boots", marks: .strike)])]
         check(Clipboard.write(original, to: board), "copy list as rich text")
         guard let own = board.data(forType: .rtf) else { return check(false, "copy supplies RTF") }
         check(read() == original, "native blocks win over Markdown and RTF")
+        board.setString("<i>HTML</i>", forType: .html)
+        board.setString(japanese, forType: .string)
+        check(paste(.paragraph).blocks.first?.runs == [TextRun(japanese, link: japanese)],
+              "one address wins over native blocks, HTML and RTF without changing its spelling")
         load(own)
         check(read().elementsEqual(original) { $0.runs == $1.runs && $0.type == $1.type && $0.depth == $1.depth },
               "RTF alone round-trips Flotion list depth, soft break, marks and link")

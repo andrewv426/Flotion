@@ -3,13 +3,6 @@ import Markdown
 
 /// Read a clipboard fragment as data. No web view, resource requests or CSS engine.
 public enum HTMLPaste {
-    /// HTML and native rich text accept the same external addresses.
-    public static func allowedLink(_ href: String) -> String? {
-        guard let url = URLComponents(string: href), let scheme = url.scheme?.lowercased(),
-              scheme == "mailto" || (["http", "https"].contains(scheme) && url.host?.isEmpty == false) else { return nil }
-        return href
-    }
-
     public static func blocks(_ html: String, hasPlainText: Bool) -> [Block]? {
         var scanner = HTMLScanner(html)
         guard let root = scanner.fragment() else { return nil }
@@ -317,7 +310,7 @@ private final class HTMLReader {
         case "i", "em": context.marks.insert(.italic)
         case "s", "del", "strike": context.marks.insert(.strike)
         case "a":
-            if let href = element.attributes["href"].flatMap(HTMLPaste.allowedLink) { context.link = href }
+            if let href = element.attributes["href"].flatMap(LinkAddress.validated) { context.link = href }
         case "img": append(element.attributes["alt"] ?? "", context)
         case "td", "th": if !runs.isEmpty { append(" ", context) }
         default: break
