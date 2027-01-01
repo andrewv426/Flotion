@@ -117,7 +117,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct FlotionApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
-    @ObservedObject private var format = FormatMenu.shared
     @State private var sidebarHidden = false
     @State private var fitsBothPanels = true
 
@@ -125,7 +124,6 @@ struct FlotionApp: App {
     private var showsSidebar: Bool { sidebarFits && !sidebarHidden }
 
     var body: some Scene {
-        let canLink = format.selection.canLink
         let minimum = Theme.minimumWidthForBothPanels
         Window("Flotion", id: "main") {
             RootView(model: model, showsSidebar: showsSidebar)
@@ -161,10 +159,6 @@ struct FlotionApp: App {
                 Button("Export Page as Markdown…") { model.exportMarkdown() }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
             }
-            CommandGroup(after: .toolbar) {
-                Button("Search Pages") { model.showQuickFind.toggle() }
-                    .keyboardShortcut(canLink ? nil : KeyboardShortcut("k"))
-            }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { model.editor?.undo() }
                     .keyboardShortcut("z")
@@ -181,27 +175,42 @@ struct FlotionApp: App {
                     .disabled(!sidebarFits)
                 AssistantMenuItem(ai: model.ai)
             }
-            CommandMenu("Format") {
-                Button("Link…") { _ = EditorController.editLink(in: NSApp.keyWindow) }
-                    .keyboardShortcut(canLink ? KeyboardShortcut("k") : nil)
-                    .disabled(!canLink)
-                Divider()
-                format.item("Bold", .bold, #selector(BlockTextView.toggleBold(_:)))
-                    .keyboardShortcut("b")
-                format.item("Italic", .italic, #selector(BlockTextView.toggleItalic(_:)))
-                    .keyboardShortcut("i")
-                format.item("Inline Code", .code, #selector(BlockTextView.toggleCode(_:)))
-                    .keyboardShortcut("e")
-                format.item("Strikethrough", .strike, #selector(BlockTextView.toggleStrike(_:)))
-                    .keyboardShortcut("s", modifiers: [.command, .shift])
-                Divider()
-                Button("Open or Close Toggle") { NSApp.sendAction(#selector(BlockTextView.toggleFolding(_:)), to: nil, from: nil) }
-                    .keyboardShortcut(.return)
-            }
+            FormatCommands(model: model)
         }
 
         Settings {
             SettingsView(model: model)
+        }
+    }
+}
+
+/// Keep selection changes local to the menus that share Command-K.
+private struct FormatCommands: Commands {
+    let model: AppModel
+    @ObservedObject private var format = FormatMenu.shared
+
+    var body: some Commands {
+        let canLink = format.selection.canLink
+        CommandGroup(after: .toolbar) {
+            Button("Search Pages") { model.showQuickFind.toggle() }
+                .keyboardShortcut(canLink ? nil : KeyboardShortcut("k"))
+        }
+        CommandMenu("Format") {
+            Button("Link…") { _ = EditorController.editLink(in: NSApp.keyWindow) }
+                .keyboardShortcut(canLink ? KeyboardShortcut("k") : nil)
+                .disabled(!canLink)
+            Divider()
+            format.item("Bold", .bold, #selector(BlockTextView.toggleBold(_:)))
+                .keyboardShortcut("b")
+            format.item("Italic", .italic, #selector(BlockTextView.toggleItalic(_:)))
+                .keyboardShortcut("i")
+            format.item("Inline Code", .code, #selector(BlockTextView.toggleCode(_:)))
+                .keyboardShortcut("e")
+            format.item("Strikethrough", .strike, #selector(BlockTextView.toggleStrike(_:)))
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+            Divider()
+            Button("Open or Close Toggle") { NSApp.sendAction(#selector(BlockTextView.toggleFolding(_:)), to: nil, from: nil) }
+                .keyboardShortcut(.return)
         }
     }
 }

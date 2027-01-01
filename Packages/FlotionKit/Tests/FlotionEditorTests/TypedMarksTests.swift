@@ -3,6 +3,30 @@ import FlotionEditor
 import Testing
 
 @MainActor @Suite struct TypedMarksTests {
+    @Test func adjacentEastAsianText() {
+        let cases: [(String, String, String, Marks)] = [
+            ("日本", "**太字**", "です", .bold), ("用", "*斜体*", "字", .italic), ("あ", "~~取消~~", "ア", .strike),
+            ("コー", "`code`", "です", .code), ("新", "[地図](https://example.org)", "へ", []),
+            ("Ａ", "**全角**", "９", .bold), ("가", "**굵게**", "는", .bold), ("𠮷", "**名**", "前", .bold)
+        ]
+        for (left, syntax, right, marks) in cases {
+            let line = left + syntax + right
+            let typed = MarkdownCodec.typedInline(in: line, caret: (left + syntax).utf16.count)
+            #expect(typed?.marks == marks, "typed \(line)")
+            let pasted = MarkdownCodec.pastedMarkdown(line)?.first?.runs
+            #expect(pasted?.count == 3 && pasted?[1].marks == marks, "pasted \(line)")
+            if marks.isEmpty {
+                #expect(typed?.link == "https://example.org")
+                #expect(pasted?.dropFirst().first?.link == typed?.link)
+            }
+        }
+        for word in ["a", "я", "α", "3"] {
+            let line = word + "**bold**" + word
+            #expect(MarkdownCodec.typedInline(in: line, caret: (word + "**bold**").utf16.count) == nil)
+            #expect(MarkdownCodec.pastedMarkdown(line) == nil)
+        }
+    }
+
     @Test func boundaries() {
         for source in ["snake_case_name", "2*3*4", "word*inside*", "path/**file**", "a`code`", "**bold*", "_ word_",
                        "**word **", "****", "~~ ~~", "~~~", "[](/)", "[label ](https://example.org)", "handlers[name](event)",
