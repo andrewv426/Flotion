@@ -59,8 +59,10 @@ import Testing
                     editor.redo()
                     #expect(editor.blocks == after && editor.focus == focus, "redo trial \(trial), step \(step)")
                 }
-                //the audit stops each trial when it leaves the supported nesting range
-                if after.indices.contains(where: { after[$0].depth > min(6, $0 == 0 ? 0 : after[$0 - 1].depth + 1) }) { break }
+                #expect(after.indices.allSatisfy { i in
+                    let limit = i == 0 ? 0 : min(6, after[i - 1].depth + 1)
+                    return (0...limit).contains(after[i].depth)
+                }, "depth trial \(trial), step \(step)")
             }
         }
     }
@@ -87,21 +89,16 @@ import Testing
                     fresh[i].runs = [TextRun(appended)]
                     editor.applyRemote(fresh)
                     permanent.insert(character)
-                    continue
                 case 2, 3: editor.undo()
                 case 4, 5: editor.redo()
                 case 6:
                     editor.split(block.id, at: random.pick(block.runs.utf16Count + 1))
-                    continue
                 case 7 where i > 0 && block.depth == 0:
                     editor.deleteBackwardAtStart(block.id)
-                    continue
                 case 8:
                     editor.indent(block.id)
-                    continue
                 default:
                     editor.setRuns([TextRun(appended)], for: block.id, caret: appended.utf16.count)
-                    continue
                 }
 
                 let blocks = editor.blocks

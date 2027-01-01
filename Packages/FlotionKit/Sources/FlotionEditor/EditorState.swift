@@ -42,6 +42,7 @@ public final class EditorState {
     /// Called whenever there is something new to save.
     public var onDirty: (() -> Void)?
 
+    private static let maxDepth = 6
     private var dirty = Set<String>()
     private var deleted = Set<String>()
     /// Toggles opened or closed since the last save. Kept apart from edits: folding is not one.
@@ -139,8 +140,26 @@ public final class EditorState {
         onDirty?()
     }
 
+    //a new neighbour can change the allowed depth, even for a row outside the edit
+    private func repairDepths() -> Bool {
+        var repaired = false
+        var limit = 0
+        for i in blocks.indices {
+            let depth = min(max(0, blocks[i].depth), limit)
+            if depth != blocks[i].depth {
+                blocks[i].depth = depth
+                touch(i)
+                repaired = true
+            }
+            limit = min(Self.maxDepth, depth + 1)
+        }
+        return repaired
+    }
+
     /// Reports a change, first opening any closed toggle that would hide the caret.
     private func changed(_ change: EditorChange) {
+        var change = change
+        if change == .structure || command != nil, repairDepths() { change = .structure }
         if let command {
             self.command = nil
             let before = command.blocks.filter { command.ids.contains($0.id) }
@@ -222,7 +241,7 @@ public final class EditorState {
         beginCommand()
         blocks[i].type = match.type
         blocks[i].runs = blocks[i].runs.droppingUTF16Prefix(match.prefix.utf16.count)
-        if match.type == .todo { blocks[i].props.checked = false }
+        if match.type == .todo, blocks[i].props.checked == nil { blocks[i].props.checked = false }
         touch(i)
         focus = Focus(blockID: blocks[i].id, offset: 0)
         changed(.rows([i]))
@@ -242,7 +261,7 @@ public final class EditorState {
             touch(i)
         }
         let block = blocks[i]
-        let isList = block.type == .bullet || block.type == .numbered || block.type == .todo
+        let isList = block.type.isListItem
 
         // Return on an empty list item or quote leaves the list instead of adding another item.
         if block.runs.isEmpty, isList || block.type == .quote {
@@ -260,7 +279,10 @@ public final class EditorState {
         blocks[i].runs = head
         var next = Block(pageID: pageID, type: isList ? block.type : .paragraph, depth: block.depth,
                          position: position(after: i), runs: tail)
-        if next.type == .todo { next.props.checked = false }
+        if next.type == .todo {
+            next.props.checked = offset == 0 && block.props.checked == true
+            if offset == 0 { blocks[i].props.checked = false }
+        }
         // Splitting at the very start of a heading pushes the heading down, as in Notion.
         if offset == 0, !isList, block.type != .paragraph, !tail.isEmpty {
             next.type = block.type
@@ -335,7 +357,7 @@ public final class EditorState {
         beginCommand()
         if block.type != .paragraph {
             blocks[i].type = .paragraph
-            blocks[i].props = BlockProps()
+            blocks[i].props = BlockProps(checked: block.props.checked)
             touch(i)
             focus = Focus(blockID: id, offset: 0)
             changed(.rows([i]))
@@ -379,8 +401,8 @@ public final class EditorState {
     public func indent(_ id: String) {
         guard let i = index(of: id), i > 0 else { return }
         let limit = blocks[i - 1].depth + 1
-        let moving = carried(with: i)
-        guard blocks[i].depth < limit, blocks[moving].allSatisfy({ $0.depth < 6 }) else { return }
+        let moving = movingRange(at: i)
+        guard blocks[i].depth < limit, blocks[moving].allSatisfy({ $0.depth < Self.maxDepth }) else { return }
         beginCommand(at: i)
         for j in moving {
             blocks[j].depth += 1
@@ -393,22 +415,27 @@ public final class EditorState {
         guard let i = index(of: id), blocks[i].depth > 0 else { return }
         beginCommand(at: i)
         let depth = blocks[i].depth - 1
-        // Out of a toggle, the block goes below everything that stays inside. A toggle likewise goes below
-        // the lines that would otherwise end up in it.
+        //move below siblings that would otherwise become children of the outdented item
         let leaves = blocks.enclosingToggle(of: i).map { blocks[$0].depth == depth } ?? false
-        let moving = leaves ? i..<blocks.contents(at: i).upperBound : carried(with: i)
+        let moving = leaves ? i..<blocks.contents(at: i).upperBound : movingRange(at: i)
         for j in moving {
             blocks[j].depth -= 1
             touch(j)
         }
         var end = moving.upperBound
         while end < blocks.count, blocks[end].depth > depth { end += 1 }
-        guard leaves || blocks[i].type == .toggle, end > moving.upperBound else { return changed(.rows(Array(moving))) }
+        guard leaves || blocks[i].type.isParent, end > moving.upperBound else {
+            return changed(.rows(Array(moving)))
+        }
         relocate(moving, to: end)
         changed(.structure)
     }
 
-    /// The block at `i` with what moves along with it: everything inside, for a toggle.
+    //moving a list item takes its children. deleting it leaves them in the document
+    private func movingRange(at i: Int) -> Range<Int> {
+        i..<(blocks[i].type.isParent ? blocks.contents(at: i).upperBound : i + 1)
+    }
+
     private func carried(with i: Int) -> Range<Int> {
         i..<(blocks[i].type == .toggle ? blocks.contents(at: i).upperBound : i + 1)
     }
@@ -449,7 +476,10 @@ public final class EditorState {
             if type == blocks[i].type { return changed(.rows([i])) }
         }
         blocks[i].type = type
-        blocks[i].props = type == .todo ? BlockProps(checked: false) : BlockProps()
+        let checked = blocks[i].props.checked
+        blocks[i].props = BlockProps()
+        if type == .paragraph { blocks[i].props.checked = checked }
+        if type == .todo { blocks[i].props.checked = checked ?? false }
         if !type.hasText { blocks[i].runs = [] }
         touch(i)
         if !type.hasText {
@@ -494,7 +524,7 @@ public final class EditorState {
     /// reusing the last block when it already is one so repeated clicks do not pile up blocks.
     @discardableResult
     public func focusEnd() -> String {
-        if let last = blocks.last, last.type == .paragraph, last.runs.isEmpty {
+        if let last = blocks.last, last.depth == 0, last.type == .paragraph, last.runs.isEmpty {
             focus = Focus(blockID: last.id, offset: 0)
             changed(.rows([blocks.count - 1]))
             return last.id
@@ -508,6 +538,12 @@ public final class EditorState {
     private func delete(_ id: String, focusing next: Focus?) {
         guard let i = index(of: id) else { return }
         beginCommand()
+        if blocks[i].type != .toggle {
+            for child in blocks.contents(at: i) {
+                blocks[child].depth -= 1
+                touch(child)
+            }
+        }
         for j in carried(with: i).reversed() { remove(at: j) }
         if blocks.isEmpty {
             let first = Block(pageID: pageID, type: .paragraph, position: 1024)
@@ -588,23 +624,26 @@ public final class EditorState {
     }
 
     /// Drag reorder: move the block at `source` so it lands at `destination` (an index in the list before removal).
-    /// A toggle takes everything inside it along, and a block dropped between two lines of a toggle goes into it.
+    /// List items and toggles move with their children. Dropping between lines of a toggle goes inside it.
     public func move(from source: Int, to destination: Int) {
         guard blocks.indices.contains(source) else { return }
-        let moving = carried(with: source)
+        let moving = movingRange(at: source)
         // Just below a closed toggle means below what it hides.
         var destination = min(destination, blocks.count)
         let hidden = blocks.hiddenIndexes
         while hidden.contains(destination) { destination += 1 }
         guard !(moving.lowerBound...moving.upperBound).contains(destination) else { return }
-        beginCommand(at: source)
         let inside = destination < blocks.count ? blocks.enclosingToggle(of: destination).map { blocks[$0].depth + 1 } : nil
+        let limit = destination > 0 ? blocks[destination - 1].depth + 1 : 0
+        var depth = max(min(blocks[source].depth, limit), inside ?? 0)
+        //a parent must not take in the lines it lands above
+        if destination < blocks.count, blocks[source].type.isParent {
+            depth = max(depth, blocks[destination].depth)
+        }
+        let shift = depth - blocks[source].depth
+        guard blocks[moving].allSatisfy({ $0.depth + shift <= Self.maxDepth }) else { return }
+        beginCommand(at: source)
         let now = relocate(moving, to: destination)
-        let i = now.lowerBound
-        var depth = max(min(blocks[i].depth, i > 0 ? blocks[i - 1].depth + 1 : 0), inside ?? 0)
-        // A toggle must not take in the lines it lands above.
-        if blocks[i].type == .toggle, now.upperBound < blocks.count { depth = max(depth, blocks[now.upperBound].depth) }
-        let shift = depth - blocks[i].depth
         for j in now where shift != 0 { blocks[j].depth += shift }
         changed(.structure)
     }
@@ -689,6 +728,7 @@ public final class EditorState {
             }
             blocks.append(contentsOf: replacements.values)
             blocks.sort { $0.position < $1.position }
+            separatePositions()
             for block in restored {
                 dirty.insert(block.id)
                 deleted.remove(block.id)
@@ -754,6 +794,7 @@ public final class EditorState {
             if old != block { affected.insert(block.id) }
         }
         discardHistory(changing: affected)
+        separatePositions()
         changed(.structure)
         return conflicts
     }
@@ -774,6 +815,22 @@ public final class EditorState {
         folded.remove(id)
         deleted.insert(id)
         onDirty?()
+    }
+
+    //a split and an outside insert can choose the same gap, including when redoing the split
+    private func separatePositions() {
+        var i = 1
+        while i < blocks.count {
+            guard blocks[i].position == blocks[i - 1].position else { i += 1; continue }
+            var end = i + 1
+            while end < blocks.count, blocks[end].position == blocks[i].position { end += 1 }
+            for j in i..<end {
+                blocks[j].position = position(after: j - 1, before: end)
+                dirty.insert(blocks[j].id)
+            }
+            onDirty?()
+            i = end
+        }
     }
 
     /// A position between the block at `i` and its successor (`i == -1` means before the first).
@@ -797,6 +854,11 @@ public final class EditorState {
             dirty.insert(blocks[k].id)
         }
     }
+}
+
+private extension BlockType {
+    var isParent: Bool { self == .toggle || isListItem }
+    var isListItem: Bool { self == .bullet || self == .numbered || self == .todo }
 }
 
 // MARK: - Run arithmetic in UTF-16 units
