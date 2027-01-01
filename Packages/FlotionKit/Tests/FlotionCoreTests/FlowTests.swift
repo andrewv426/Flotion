@@ -974,7 +974,10 @@ private let growth = """
         let half = scene.displayHeight(forWidth: scene.w / 2) - (scene.h / 2).rounded(.up)
         #expect(half >= strip, "the drawing halves, and a narrower caption only gains lines")
         let still = try FlowScene(source: pipeline)
-        #expect(still.displayHeight(forWidth: .infinity) == still.h, "no caption or controls without steps")
+        #expect(still.displayHeight(forWidth: .infinity) > still.h, "still flow figure reserves its answer line")
+        var noLens = still
+        noLens.lens = nil
+        #expect(noLens.displayHeight(forWidth: .infinity) == noLens.h, "no caption, answer or controls without steps or lens")
     }
 
     @Test func badSourceThrowsEveryProblemByLine() {

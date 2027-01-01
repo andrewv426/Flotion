@@ -69,6 +69,7 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
     private(set) var blockID = ""
     private weak var controller: EditorController?
     private var hasInteractiveContent = false
+    private var hasLens = false
     private var hoverArea: NSTrackingArea?
     private var isHovered = false
     var isBlockSelected = false {
@@ -125,8 +126,10 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         self.controller = controller
         depth = block.depth
         frameless = diagram == nil || diagram?.format == .flow
+        let scene = diagram.flatMap { $0.format == .flow ? FlowScenes.scene(for: $0) : nil }
+        hasLens = scene?.lens != nil
         hasInteractiveContent = diagram.map { diagram in
-            diagram.format != .flow || FlowScenes.scene(for: diagram)?.stepped == true
+            diagram.format != .flow || scene.map { $0.stepped || $0.lens != nil } == true
         } ?? false
         numberLabel.stringValue = "Fig. \(number)"
         titleLabel.stringValue = diagram?.title ?? "Figure unavailable"
@@ -204,6 +207,12 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
     func interactiveHit(at point: NSPoint) -> NSView? {
         guard hasInteractiveContent, let webView else { return nil }
         return webView.hitTest(frameView.convert(point, from: self))
+    }
+
+    /// Tells the player the note scrolled under a still pointer so hover-only lighting clears.
+    func noteDidScroll() {
+        guard hasLens, let webView else { return }
+        webView.evaluateJavaScript("window.flotion?.onScroll?.()", completionHandler: nil)
     }
 
     override func mouseDown(with event: NSEvent) {

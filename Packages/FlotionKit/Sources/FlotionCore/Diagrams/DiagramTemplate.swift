@@ -167,11 +167,14 @@ public enum DiagramTemplate {
             <!doctype html><html><head>\(head)<style>\(flowStyle)</style></head>
             <body>
             <div class="fig" id="fig" tabindex="0">
-              <svg class="stage" id="stage" role="img"></svg>
+              <svg class="stage" id="stage" role="group"></svg>
               <div class="strip">
                 <div class="stations" id="dots" role="group" aria-label="Steps"><i class="fill" id="fill"></i></div>
                 <div class="cap">
-                  <div class="cap-box" aria-live="polite"><div class="cap-copy" id="caption"><span class="cap-title" id="cap-title"></span><span class="cap-text" id="cap-text"></span></div></div>
+                  <div class="cap-box" aria-live="polite">
+                    <div class="cap-copy" id="caption"><span class="cap-title" id="cap-title"></span><span class="cap-text" id="cap-text"></span></div>
+                    <div class="ans-copy" id="step-ans" hidden><span class="ans-lead" id="step-ans-lead"></span><span class="ans-body" id="step-ans-body"></span></div>
+                  </div>
                   <div class="controls">
                     <button class="nav" id="prev" aria-label="Previous step"><svg viewBox="0 0 12 12"><path d="M7.5 2.5 4 6l3.5 3.5"/></svg></button>
                     <button class="nav" id="next" aria-label="Next step"><svg viewBox="0 0 12 12"><path d="M4.5 2.5 8 6 4.5 9.5"/></svg></button>
@@ -179,9 +182,12 @@ public enum DiagramTemplate {
                   </div>
                 </div>
               </div>
+              <div class="foot" id="foot" hidden>
+                <p class="ans" id="ans" aria-live="polite"><span class="ans-lead" id="ans-lead"></span><span class="ans-body" id="ans-body"></span></p>
+              </div>
             </div>
             <script type="application/json" id="scene">\(json)</script>
-            <script>\(flowPlayer)</script>
+            <script>\(flowPlayer(for: scene))</script>
             </body></html>
             """
     }

@@ -207,13 +207,15 @@ public struct FlowScene: Codable, Sendable, Equatable {
         public var groups: [GroupState]
         public var sends: [Send]
         public var marks: [MarkState]
+        /// One answer per lens part; `nil` means unchanged since the step before.
+        public var says: [Say?]
 
-        private enum CodingKeys: String, CodingKey { case title, caption, nodes, edges, groups, sends, marks }
+        private enum CodingKeys: String, CodingKey { case title, caption, nodes, edges, groups, sends, marks, says }
 
         public init(title: String, caption: String, nodes: [NodeState] = [], edges: [EdgeState] = [],
-                    groups: [GroupState] = [], sends: [Send] = [], marks: [MarkState] = []) {
+                    groups: [GroupState] = [], sends: [Send] = [], marks: [MarkState] = [], says: [Say?] = []) {
             self.title = title; self.caption = caption; self.nodes = nodes; self.edges = edges
-            self.groups = groups; self.sends = sends; self.marks = marks
+            self.groups = groups; self.sends = sends; self.marks = marks; self.says = says
         }
 
         public init(from decoder: Decoder) throws {
@@ -225,6 +227,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
             groups = try c.decode([GroupState].self, forKey: .groups)
             sends = try c.decode([Send].self, forKey: .sends)
             marks = try c.decodeIfPresent([MarkState].self, forKey: .marks) ?? []
+            says = try c.decodeIfPresent([Say?].self, forKey: .says) ?? []
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -236,6 +239,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
             try c.encode(groups, forKey: .groups)
             try c.encode(sends, forKey: .sends)
             if !marks.isEmpty { try c.encode(marks, forKey: .marks) }
+            if !says.isEmpty { try c.encode(says, forKey: .says) }
         }
     }
 
@@ -254,15 +258,19 @@ public struct FlowScene: Codable, Sendable, Equatable {
     public var groups: [Group]
     public var marks: [Mark]
     public var steps: [Step]
+    /// Interactive pointing metadata. `nil` when the figure does not answer to pointing.
+    public var lens: Lens?
     private var heights = HeightCache()
 
-    private enum CodingKeys: String, CodingKey { case x, y, w, h, stepped, titleWidth, nodes, edges, groups, marks, steps }
+    private enum CodingKeys: String, CodingKey { case x, y, w, h, stepped, titleWidth, nodes, edges, groups, marks, steps, lens }
 
     public init(x: Double, y: Double, w: Double, h: Double, stepped: Bool, titleWidth: Double,
-                nodes: [Node] = [], edges: [Edge] = [], groups: [Group] = [], marks: [Mark] = [], steps: [Step]) {
+                nodes: [Node] = [], edges: [Edge] = [], groups: [Group] = [], marks: [Mark] = [], steps: [Step],
+                lens: Lens? = nil) {
         self.x = x; self.y = y; self.w = w; self.h = h
         self.stepped = stepped; self.titleWidth = titleWidth
         self.nodes = nodes; self.edges = edges; self.groups = groups; self.marks = marks; self.steps = steps
+        self.lens = lens
     }
 
     public init(from decoder: Decoder) throws {
@@ -278,6 +286,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
         groups = try c.decode([Group].self, forKey: .groups)
         marks = try c.decodeIfPresent([Mark].self, forKey: .marks) ?? []
         steps = try c.decode([Step].self, forKey: .steps)
+        lens = try c.decodeIfPresent(Lens.self, forKey: .lens)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -293,6 +302,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
         try c.encode(groups, forKey: .groups)
         if !marks.isEmpty { try c.encode(marks, forKey: .marks) }
         try c.encode(steps, forKey: .steps)
+        if let lens { try c.encode(lens, forKey: .lens) }
     }
 
     /// The step line under the drawing with the space around it, and the caption under that: as many lines
@@ -300,16 +310,26 @@ public struct FlowScene: Codable, Sendable, Equatable {
     public static let stripHeight = 58.0
     public static let captionLine = 21.0
     public static let controlsWidth = 96.0
+    /// Space above the answer line under a still interactive figure.
+    public static let answerGap = 12.0
 
     /// The height the diagram needs in a column `width` points wide: the drawing, which is never enlarged,
-    /// only scaled down to fit, then the step line and room for the longest caption at that width.
+    /// only scaled down to fit, then the step line and room for the longest caption or answer at that width.
     public func displayHeight(forWidth width: Double) -> Double {
         let scale = w > 0 ? min(1, max(0.1, width / w)) : 1
         let drawing = (h * scale).rounded(.up)
-        guard stepped else { return drawing }
         // An unbounded column, as when a diagram's stored height is worked out, sets captions as wide as the drawing.
         let column = width.isFinite ? width : max(w, 420)
-        return drawing + Self.stripHeight + heights.value(for: column) { captionHeight(forWidth: column) }
+        if stepped {
+            let captionH = heights.value(for: column) { captionHeight(forWidth: column) }
+            let answerH = lens != nil ? heights.value(for: -column) { answerHeight(forWidth: column, hasControls: true) } : 0
+            return drawing + Self.stripHeight + max(captionH, answerH)
+        }
+        if lens != nil {
+            let answerH = heights.value(for: -column) { answerHeight(forWidth: column, hasControls: false) }
+            return drawing + Self.answerGap + answerH
+        }
+        return drawing
     }
 
     /// Whether the step titles are too wide for their stations, so numbers show instead.
@@ -325,6 +345,20 @@ public struct FlowScene: Codable, Sendable, Equatable {
                 : FlowText.lines(step.caption, size: 14, width: measure)
         }.max() ?? 0
         return Double(max(1, lines)) * Self.captionLine + 4
+    }
+
+    private func answerHeight(forWidth width: Double, hasControls: Bool) -> Double {
+        guard let lens else { return 0 }
+        let measure = max(80, hasControls ? width - Self.controlsWidth : width) * 0.97 - 4
+        var maxLines = FlowText.lines(lens.hint, size: 14, width: measure)
+        for step in steps {
+            for case let say? in step.says {
+                let text = say.body.isEmpty ? say.lead : say.lead + "  " + say.body
+                let lines = FlowText.lines(text, size: 14, width: measure, boldPrefix: say.lead.utf16.count)
+                if lines > maxLines { maxLines = lines }
+            }
+        }
+        return Double(max(1, maxLines)) * Self.captionLine + 4
     }
 
     /// Parses and lays out Flow source (ordinary `flow` or any registered form).
@@ -385,7 +419,10 @@ public struct FlowScene: Codable, Sendable, Equatable {
         }
         marks = []
         let index = Dictionary(uniqueKeysWithValues: diagram.nodes.enumerated().map { ($1.id, $0) })
-        steps = diagram.states().enumerated().map { i, state in
+        let states = diagram.states()
+        let graphLens = Self.buildGraphLens(diagram: diagram, layout: layout, states: states)
+        lens = graphLens?.lens
+        steps = states.enumerated().map { i, state in
             Step(title: i < diagram.steps.count ? diagram.steps[i].title : "",
                  caption: i < diagram.steps.count ? diagram.steps[i].caption : "",
                  nodes: zip(diagram.nodes, state.nodes).map { dnode, snode in
@@ -400,7 +437,8 @@ public struct FlowScene: Codable, Sendable, Equatable {
                                heads: Self.resolvedHeads($0.heads, flipped: $1.flipped), tone: $0.tone?.rawValue)
                  },
                  groups: state.groups.map { GroupState(on: $0.visible, dim: $0.dim) },
-                 sends: state.sends.map { Send(edge: $0.edge, forward: $0.against == layout.edges[$0.edge].flipped, to: index[$0.to] ?? 0) })
+                 sends: state.sends.map { Send(edge: $0.edge, forward: $0.against == layout.edges[$0.edge].flipped, to: index[$0.to] ?? 0) },
+                 says: graphLens?.says[i] ?? [])
         }
     }
 

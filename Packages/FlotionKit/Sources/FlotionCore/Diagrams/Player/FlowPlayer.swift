@@ -1,6 +1,30 @@
 extension DiagramTemplate {
+    /// Registry of optional tool scripts. Each document includes only the tool its scene uses.
+    static let flowTools: [String: String] = [
+        "rows": flowToolRows,
+        "grips": flowToolGrips,
+        "ruler": flowToolRuler,
+        "sum": flowToolSum,
+        "compare": flowToolCompare,
+        "quarters": flowToolQuarters,
+        "zoom": flowToolZoom,
+        "moment": flowToolMoment,
+        "fold": flowToolFold,
+        "share": flowToolShare,
+        "regions": flowToolRegions,
+    ]
+
     /// Draws a persistent scene and animates its changes as the player moves between steps.
-    static let flowPlayer = [flowPlayerSetup, flowPlayerMarks, flowPlayerSteps].joined(separator: "\n\n")
+    static func flowPlayer(for scene: FlowScene) -> String {
+        var parts = [flowPlayerSetup, flowPlayerMarks, flowPlayerSteps]
+        if let tool = scene.lens?.tool, let script = flowTools[tool.name], !script.isEmpty {
+            parts.append(script)
+        }
+        parts.append(flowPlayerLens)
+        parts.append(flowPlayerWalk)
+        parts.append(flowPlayerEnd)
+        return parts.joined(separator: "\n\n")
+    }
 
     static let flowPlayerSetup = #"""
         (function () {
@@ -15,6 +39,8 @@ extension DiagramTemplate {
           const $ = id => document.getElementById(id);
           const fig = $('fig'), stage = $('stage');
           const caption = $('caption'), captionTitle = $('cap-title'), captionText = $('cap-text');
+          const foot = $('foot'), ans = $('ans'), ansLead = $('ans-lead'), ansBody = $('ans-body');
+          const stepAns = $('step-ans'), stepAnsLead = $('step-ans-lead'), stepAnsBody = $('step-ans-body');
           // A CSS cubic-bezier evaluated in script, for motion driven frame by frame.
           const bezier = (x1, y1, x2, y2) => x => {
             const at = (a, b, s) => 3 * a * (1 - s) * (1 - s) * s + 3 * b * (1 - s) * s * s + s * s * s;
@@ -39,14 +65,14 @@ extension DiagramTemplate {
             morph: 480, draw: 420, edgeDraw: 360,
             enterAfterMorph: 240, enterAfterDraw: 200,
             text: 260, textOut: 160, captionOut: 180, captionIn: 260, tokenFade: 90,
-            autoplay: 2300, afterJourney: 1000,
+            autoplay: 2300, afterJourney: 1000, letGo: 80,
           };
           stage.setAttribute('viewBox', [S.x, S.y, S.w, S.h].join(' '));
           stage.style.maxWidth = S.w + 'px';
           if (!S.stepped) fig.classList.add('static');
-          const layer = () => stage.appendChild(el('g', {}));
+          const layer = cls => stage.appendChild(el('g', cls ? { class: cls } : {}));
           // A live arrow is drawn again in its own layer, so it paints over resting arrows it crosses.
-          const gBack = layer(), gGroups = layer(), gEdges = layer(), gLift = layer(), gLabels = layer(), gNodes = layer(), gFront = layer(), gTokens = layer();
+          const gBack = layer(), gGroups = layer(), gEdges = layer(), gLift = layer(), gLens = layer('lens-layer'), gLabels = layer(), gNodes = layer(), gFront = layer(), gHits = layer('lens-hits'), gTokens = layer();
 
           const marks = (S.marks || []).map(d => {
             const host = d.layer === 'front' ? gFront : gBack;
@@ -247,6 +273,7 @@ extension DiagramTemplate {
           }
 
           function go(i, animate) {
+            if (typeof releaseLens === 'function') releaseLens();
             const direction = i < index ? -1 : 1;
             index = i;
             const step = S.steps[index];
@@ -337,6 +364,7 @@ extension DiagramTemplate {
               });
               transitionDuration = M.leadIn + maxDuration + Math.max(M.pulse, M.bump);
             }
+            if (typeof syncLensHits === 'function') syncLensHits();
           }
 
           // A tapering trail follows each message along the actual curve, in either direction. Its length
@@ -415,13 +443,16 @@ extension DiagramTemplate {
           $('play').onclick = () => { timer ? stop() : start(); };
           document.addEventListener('keydown', e => {
             if (!S.stepped) return;
+            if (e.target.closest?.('[data-k]')) return;
             if (e.key === 'ArrowRight') { seek(index + 1); e.preventDefault(); }
             if (e.key === 'ArrowLeft') { seek(index - 1); e.preventDefault(); }
             // A focused button takes Space as a press, as it should.
             if (e.key === ' ' && !e.target.closest?.('button')) { timer ? stop() : start(); e.preventDefault(); }
           });
+        """#
 
-          window.flotion = { count: S.steps.length, go: seek, index: () => index };
+    static let flowPlayerEnd = #"""
+          window.flotion = Object.assign({ count: S.steps.length, go: seek, index: () => index }, lensApi);
           icon(false);
           stage.classList.add('no-anim');
           go(0, false);

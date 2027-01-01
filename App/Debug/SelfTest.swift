@@ -863,8 +863,34 @@ enum SelfTest {
                 await checkFlowStillLabel(web: web, check: check)
                 await checkFlowMarks(web: web, check: check)
                 if let scene = try? FlowScene(source: source) {
-                    web.loadHTMLString(DiagramTemplate.flowDocument(scene), baseURL: nil)
-                    await pause(300)
+                    let doc = DiagramTemplate.flowDocument(scene).replacingOccurrences(of: "<script>", with: "<script>window.__selftestScrollStep=1;")
+                    web.loadHTMLString(doc, baseURL: nil)
+                    for _ in 0..<100 {
+                        if (try? await web.evaluateJavaScript("window.__selftestScrollStep === 1 && !!window.flotion && !!window.flotion.point") as? Bool) == true { break }
+                        await pause(30)
+                    }
+                    // Scroll clears hover-only lighting on a stepped figure, while keeping a kept part.
+                    if let scroll = web.enclosingScrollView, let firstKey = scene.lens?.parts.first?.key {
+                        let clip = scroll.contentView
+                        let saved = clip.bounds.origin
+                        let pointed = try? await web.evaluateJavaScript("""
+                            (() => { window.flotion.point('\(firstKey)'); return window.flotion.state().kind; })()
+                            """) as? String
+                        check(pointed == "pointing", "stepped figure enters pointing state before scroll, got \(String(describing: pointed))")
+                        clip.scroll(to: NSPoint(x: saved.x, y: max(0, saved.y - 60 == saved.y ? saved.y + 60 : saved.y - 60)))
+                        scroll.reflectScrolledClipView(clip)
+                        await pause(120)
+                        let afterScroll = try? await web.evaluateJavaScript("window.flotion.state().kind + ':' + document.getElementById('stage').hasAttribute('data-lens-on')") as? String
+                        check(afterScroll == "rest:false", "scrolling the note lets go of a pointed part on a stepped figure, got \(String(describing: afterScroll))")
+                        let kept = try? await web.evaluateJavaScript("(() => { window.flotion.pick('\(firstKey)'); return window.flotion.state().kind; })()") as? String
+                        check(kept == "kept", "picking a part keeps it on a stepped figure")
+                        clip.scroll(to: saved)
+                        scroll.reflectScrolledClipView(clip)
+                        await pause(120)
+                        let keptAfterScroll = try? await web.evaluateJavaScript("window.flotion.state().kind + ':' + document.getElementById('stage').hasAttribute('data-lens-on')") as? String
+                        check(keptAfterScroll == "kept:true", "scrolling the note keeps a kept part on a stepped figure, got \(String(describing: keptAfterScroll))")
+                        _ = try? await web.evaluateJavaScript("window.flotion.release()")
+                    }
                 }
             } else {
                 check(false, "a web view exists for the visible diagram block")
@@ -886,16 +912,57 @@ enum SelfTest {
                     table.scrollRowToVisible(row)
                     table.layoutSubtreeIfNeeded()
                     let rect = table.rect(ofRow: row)
-                    let point = NSPoint(x: rect.midX, y: rect.midY)
-                    let cell = table.hitTest(table.convert(point, to: table.superview)) as? DiagramBlockCell
-                    check(cell != nil, "a click on a static diagram targets block selection")
-                    if let click = NSEvent.mouseEvent(with: .leftMouseDown, location: table.convert(point, to: nil),
+                    let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? DiagramBlockCell
+                    // Drawing clicks belong to the still figure's lens now; the caption selects the block.
+                    await waitFor { cell?.webView != nil }
+                    cell?.layoutSubtreeIfNeeded()
+                    if let staticWeb = cell?.webView {
+                        for _ in 0..<100 {
+                            if (try? await staticWeb.evaluateJavaScript("!!window.flotion && !!window.flotion.point") as? Bool) == true { break }
+                            await pause(30)
+                        }
+                        let drawingPoint = table.convert(NSPoint(x: staticWeb.bounds.midX, y: staticWeb.bounds.midY), from: staticWeb)
+                        // Dequeue a mouse-down so NSApp.currentEvent is not a stale scrollWheel from earlier in the test.
+                        if let click = NSEvent.mouseEvent(with: .leftMouseDown, location: table.convert(drawingPoint, to: nil),
+                                                          modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
+                                                          context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                            NSApp.postEvent(click, atStart: true)
+                            _ = NSApp.nextEvent(matching: .leftMouseDown, until: .distantPast, inMode: .default, dequeue: true)
+                        }
+                        let drawingHit = table.hitTest(table.convert(drawingPoint, to: table.superview))
+                        check(drawingHit === staticWeb || drawingHit?.isDescendant(of: staticWeb) == true,
+                              "a click on a still figure's drawing reaches the player, got \(String(describing: drawingHit))")
+                        // Scroll clears hover-only lighting on a still figure, while keeping a kept part.
+                        if let scroll = staticWeb.enclosingScrollView {
+                            let clip = scroll.contentView
+                            let saved = clip.bounds.origin
+                            _ = try? await staticWeb.evaluateJavaScript("window.flotion.point('n:first')")
+                            clip.scroll(to: NSPoint(x: saved.x, y: max(0, saved.y > 60 ? saved.y - 60 : saved.y + 60)))
+                            scroll.reflectScrolledClipView(clip)
+                            await pause(120)
+                            let afterScroll = try? await staticWeb.evaluateJavaScript("window.flotion.state().kind + ':' + document.getElementById('stage').hasAttribute('data-lens-on')") as? String
+                            check(afterScroll == "rest:false", "scrolling the note lets go of a pointed part on a still figure, got \(String(describing: afterScroll))")
+                            _ = try? await staticWeb.evaluateJavaScript("window.flotion.pick('n:first')")
+                            clip.scroll(to: saved)
+                            scroll.reflectScrolledClipView(clip)
+                            await pause(120)
+                            let keptAfterScroll = try? await staticWeb.evaluateJavaScript("window.flotion.state().kind + ':' + document.getElementById('stage').hasAttribute('data-lens-on')") as? String
+                            check(keptAfterScroll == "kept:true", "scrolling the note keeps a kept part on a still figure, got \(String(describing: keptAfterScroll))")
+                            _ = try? await staticWeb.evaluateJavaScript("window.flotion.release()")
+                        }
+                    } else {
+                        check(false, "the still figure has a web view for pointing and scroll checks")
+                    }
+                    let captionPoint = NSPoint(x: rect.midX, y: rect.minY + 20)
+                    let captionHit = table.hitTest(table.convert(captionPoint, to: table.superview)) as? DiagramBlockCell
+                    check(captionHit != nil, "a click on a static diagram caption targets block selection")
+                    if let click = NSEvent.mouseEvent(with: .leftMouseDown, location: table.convert(captionPoint, to: nil),
                                                        modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
                                                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
                         table.mouseDown(with: click)
                     }
                     check(controller.selectedDiagramID == block.id && cell?.isBlockSelected == true && cell?.actionsButton.isHidden == false,
-                          "clicking the drawing selects it, highlights it and reveals its actions")
+                          "clicking the caption selects it, highlights it and reveals its actions")
                     snapshot("07-diagram-selected")
                     pressDiagramKey("\u{7F}", code: 51, in: table)
                     check(controller.selectedDiagramID == nil && editor.index(of: block.id) == nil,

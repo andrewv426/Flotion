@@ -9,8 +9,8 @@ import WebKit
 @MainActor
 enum FigureRenderer {
     /// With `motion`, renders what plays between steps instead: frames through every change of step, at the
-    /// first width only.
-    static func run(input: String, output: String, motion: Bool = false, widths: [Double] = [708, 390]) async -> Int32 {
+    /// first width only. With `point`, renders rest plus one PNG per interactive lens part.
+    static func run(input: String, output: String, motion: Bool = false, point: Bool = false, widths: [Double] = [708, 390]) async -> Int32 {
         let fm = FileManager.default
         let inputURL = URL(fileURLWithPath: input)
         let outputURL = URL(fileURLWithPath: output)
@@ -131,6 +131,31 @@ enum FigureRenderer {
                         }
                         _ = try? await web.evaluateJavaScript("heldClock.advance(4000)")
                     }
+                    continue
+                }
+                if point {
+                    _ = try? await web.evaluateJavaScript("""
+                        (() => {
+                          document.documentElement.style.background = '\(bg)';
+                          document.body.style.background = '\(bg)';
+                          document.getElementById('stage').classList.add('no-anim');
+                          window.flotion.release();
+                          document.getAnimations().forEach(a => a.finish());
+                          document.getElementById('stage').getBoundingClientRect();
+                        })()
+                        """)
+                    try? await Task.sleep(for: .milliseconds(40))
+                    await write("\(stem)-rest-\(appearance)-\(Int(width))")
+                    guard let parts = scene.lens?.parts else { continue }
+                    for part in parts {
+                        let safe = part.key.replacingOccurrences(of: ":", with: "-").replacingOccurrences(of: "/", with: "-")
+                        let didPoint = (try? await web.evaluateJavaScript("window.flotion.point('\(part.key.replacingOccurrences(of: "'", with: "\\'"))')") as? Bool) ?? false
+                        guard didPoint else { continue }
+                        _ = try? await web.evaluateJavaScript("document.getAnimations().forEach(a => a.finish())")
+                        try? await Task.sleep(for: .milliseconds(40))
+                        await write("\(stem)-point-\(safe)-\(appearance)-\(Int(width))")
+                    }
+                    _ = try? await web.evaluateJavaScript("window.flotion.release(); document.getElementById('stage').classList.remove('no-anim');")
                     continue
                 }
                 for step in 0..<max(1, scene.steps.count) {

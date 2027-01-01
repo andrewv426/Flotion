@@ -354,7 +354,10 @@ private struct BaselineEntry: Codable {
         let expected = try JSONDecoder().decode([BaselineEntry].self, from: fixtureData)
         #expect(expected.count == sources.count)
         for entry in expected {
-            let scene = try FlowScene(source: entry.source)
+            var scene = try FlowScene(source: entry.source)
+            // Baseline predates interactive lenses; strip lens metadata to verify drawing stays byte-for-byte identical.
+            scene.lens = nil
+            for i in scene.steps.indices { scene.steps[i].says = [] }
             let actual = String(decoding: try encoder.encode(scene), as: UTF8.self)
             #expect(actual == entry.json, "baseline mismatch for \(entry.name)")
         }
