@@ -7,13 +7,18 @@ struct RowSelection: Equatable {
     let end: Int?
     let active: Bool
 
+    @MainActor var color: NSColor {
+        active ? .selectedTextBackgroundColor : .unemphasizedSelectedTextBackgroundColor
+    }
+
     @MainActor func draw(in cell: FlippedCell) {
         let column = Theme.contentColumn(in: cell.bounds.width)
-        let text = (cell as? TextBlockCell)?.blockTextView
-        let left = text?.frame.minX ?? column.x
+        let block = cell as? TextBlockCell
+        let text = block?.blockTextView
+        let left = block?.selectionLeft ?? column.x
         let right = column.x + column.width
         let bottom = cell.bounds.maxY
-        (active ? NSColor.selectedTextBackgroundColor : NSColor.unemphasizedSelectedTextBackgroundColor).setFill()
+        color.setFill()
         func fill(_ x: CGFloat, _ y: CGFloat, _ maxX: CGFloat, _ maxY: CGFloat) {
             if maxX > x && maxY > y { NSRect(x: x, y: y, width: maxX - x, height: maxY - y).fill() }
         }

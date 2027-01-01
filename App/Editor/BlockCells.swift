@@ -187,6 +187,7 @@ final class TextBlockCell: FlippedCell {
     let arrow = ToggleArrow()
     private let bar = NSView()
     let backdrop = NSView()
+    var selectionLeft: CGFloat { backdrop.isHidden ? blockTextView.frame.minX : backdrop.frame.minX }
     private var block = Block()
     private var style = Theme.style(for: .paragraph)
 
@@ -500,6 +501,9 @@ final class TitleCell: FlippedCell {
 
 /// Rows without editable text: divider and sub-page link.
 final class StaticBlockCell: FlippedCell {
+    override var pageSelection: RowSelection? {
+        didSet { if oldValue != pageSelection { applyLayerColors() } }
+    }
     let line = NSView()
     let label = NSButton(title: "", target: nil, action: nil)
     private var block = Block()
@@ -526,7 +530,10 @@ final class StaticBlockCell: FlippedCell {
     }
 
     private func applyLayerColors() {
-        withEffectiveAppearance { line.layer?.backgroundColor = Theme.rule.cgColor }
+        withEffectiveAppearance {
+            let rule = pageSelection == nil ? Theme.rule : Theme.ink.withAlphaComponent(0.3)
+            line.layer?.backgroundColor = rule.cgColor
+        }
     }
 
     /// `icon` is the linked page's own icon, shown only when it has one.

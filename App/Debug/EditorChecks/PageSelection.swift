@@ -2,10 +2,12 @@
 import AppKit
 import FlotionCore
 import FlotionEditor
+import WebKit
 
 // Exercise the normal key-window path without activating the app or touching the user's pointer.
 final class SelectionWindow: NSWindow {
-    override var isKeyWindow: Bool { true }
+    private var hasFocus = true
+    override var isKeyWindow: Bool { hasFocus }
 
     private let editor = EditorController()
     private var table: EditorTableView { editor.table }
@@ -70,7 +72,150 @@ final class SelectionWindow: NSWindow {
         sendEvent(event)
     }
 
-    func checkSelection(check: (Bool, String) -> Void, snapshot: (String, NSView?, URL?) -> Void) {
+    // Wait until AppKit is tracking the press. A late release also bounds a broken tracking loop.
+    private func hold(_ point: NSPoint, clicks: Int = 1, dragTo target: NSPoint? = nil,
+                      during: @escaping @MainActor () -> Void) -> Bool {
+        func event(_ kind: NSEvent.EventType, at location: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: kind, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: windowNumber, context: nil, eventNumber: 1, clickCount: clicks, pressure: 1)!
+        }
+        let up = event(.leftMouseUp, at: target ?? point)
+        var released = false
+        let release: @MainActor () -> Void = {
+            released = true
+            NSApp.postEvent(up, atStart: true)
+        }
+        let press = Timer(timeInterval: 0.02, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                during()
+                if target == nil { release() }
+            }
+        }
+        let timeout = Timer(timeInterval: 0.4, repeats: false) { _ in
+            MainActor.assumeIsolated { release() }
+        }
+        RunLoop.current.add(press, forMode: .eventTracking)
+        RunLoop.current.add(timeout, forMode: .eventTracking)
+        defer { press.invalidate(); timeout.invalidate() }
+        if let target { NSApp.postEvent(event(.leftMouseDragged, at: target), atStart: true) }
+        sendEvent(event(.leftMouseDown, at: point))
+        return !press.isValid && !released
+    }
+
+    private func checkPresses(_ check: (Bool, String) -> Void) {
+        let rows = [Block(.paragraph, "The river turns."), Block(.paragraph, "North bank")]
+        let state = show(rows)
+        let location = point(1, 6)
+        let first = text(1)
+        var pressed = false
+        _ = hold(location) { [self] in
+            pressed = firstResponder === first && first.selectedRange() == NSRange(location: 6, length: 0)
+        }
+        check(pressed, "caret moves on press before mouse release")
+        var selected = false
+        _ = hold(location, clicks: 2) { [self] in
+            selected = firstResponder === first && first.selectedRange() == NSRange(location: 4, length: 5)
+        }
+        check(selected, "word highlights on double click before mouse release")
+        let stopped = hold(point(2, 3), dragTo: point(1, 1)) { [self] in
+            show([Block(.paragraph, "Second page"), Block(.paragraph, "More")])
+        }
+        check(stopped && state.selection?.spansBlocks == true && editor.state !== state, "page switch ends tracking without mouse release")
+        let lostFocus = hold(point(1, 5), dragTo: point(2, 2)) { [self] in
+            hasFocus = false
+        }
+        hasFocus = true
+        check(lostFocus, "losing focus ends tracking without mouse release")
+        key("x", 7)
+        check(editor.state?.blocks.map(\.plainText) == ["Seconxre"], "next key works after interrupted tracking")
+        let other = SelectionWindow.make()
+        other.isReleasedWhenClosed = false
+        other.show(rows)
+        let closed = other.hold(other.point(1, 4), dragTo: other.point(2, 2)) { other.close() }
+        check(closed && !other.isVisible, "closing the window ends tracking without mouse release")
+    }
+
+    private func checkMixedSelection(check: (Bool, String) -> Void, snapshot: (String, NSView?, URL?) -> Void) async {
+        setContentSize(NSSize(width: 560, height: 620))
+        let figure = Diagram(title: "From the footbridge to the mill", format: .html, source: """
+        <style>
+          body { color-scheme:light dark; background:Canvas; color:CanvasText; margin:0; font:14px system-ui }
+          svg { width:100%; height:100% }
+        </style>
+        <svg viewBox="0 0 510 100">
+          <path d="M-5 65 C150 0 275 102 520 35" stroke="#70a4c4" stroke-width="15" fill="none"/>
+          <path d="M66 34 L74 72" stroke="#83654d" stroke-width="8"/>
+          <circle cx="419" cy="56" r="7" fill="#a64f38"/>
+          <g fill="currentColor"><text x="88" y="30">Footbridge</text><text x="407" y="34">Mill</text></g>
+        </svg>
+        """, height: 105)
+        editor.diagram = { _ in figure }
+        editor.titleOfPage = { _ in "Field notes from the north bank" }
+        let rows = [
+            Block(.paragraph, "Start at the old bridge and walk east along the river. Follow the footpath past the oak trees to the first bend."),
+            Block(runs: [TextRun("Save the route as "), TextRun("river.gpx", marks: .code), TextRun(" before leaving.")]),
+            Block(.code, "distance = 3.5\nminutes = distance * 12"),
+            Block(.todo, "Pack a water bottle"),
+            Block(.bullet, "Take the steps down to the river", depth: 1),
+            Block(.toggle, "Wet weather route", props: BlockProps(collapsed: true)),
+            Block(.paragraph, "Take the upper trail.", depth: 1),
+            Block(.pageLink, "", props: BlockProps(targetPageID: "notes")),
+            Block(.diagram, "", props: BlockProps(diagramID: figure.id)),
+            Block(.paragraph, "Keep the river on your left until the water wheel comes into view. Turn right at the mill to return to the village.")
+        ]
+        let state = show(rows)
+        let last = editor.endRow - 1
+        let a = point(1, 24), b = point(last, 84)
+        guard let cell = table.view(atColumn: 0, row: last - 1, makeIfNecessary: false) as? DiagramBlockCell else {
+            check(false, "figure is visible inside the range")
+            return
+        }
+        for _ in 0..<100 {
+            if let web = cell.webView, !web.isLoading, web.url != nil { break }
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        guard let web = cell.webView, let frame = web.superview else {
+            check(false, "figure is ready to snapshot")
+            return
+        }
+        let loads = cell.loads
+        drag(a, [b])
+        check(state.selectedBlocks?.blocks.count == rows.count && state.selectedBlocks?.start == 24 &&
+              state.selectedBlocks?.end == 84, "wrapped endpoints include all intervening blocks")
+        for mode in ["light", "dark"] {
+            scroll.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
+            scroll.displayIfNeeded()
+            try? await Task.sleep(for: .milliseconds(120))
+            // cacheDisplay cannot capture the separate WebKit process. Put its snapshot
+            // at the same position in the view hierarchy while drawing the native cells.
+            guard let image = try? await web.takeSnapshot(configuration: nil) else {
+                check(false, "capture the web content in \(mode)")
+                continue
+            }
+            let preview = NSImageView(frame: web.frame)
+            preview.image = image
+            frame.addSubview(preview, positioned: .above, relativeTo: web)
+            defer { preview.removeFromSuperview() }
+            var backgrounds: [NSColor] = []
+            for active in [true, false] {
+                makeFirstResponder(active ? editor.pageInput : table)
+                scroll.displayIfNeeded()
+                check(cell.pageSelection?.active == active, "figure stays selected in \(mode) with focus \(active)")
+                let sample = cell.convert(NSRect(x: 10, y: 10, width: 3, height: 3), from: web)
+                if let rep = cell.bitmapImageRepForCachingDisplay(in: sample) {
+                    cell.cacheDisplay(in: sample, to: rep)
+                    if let pixel = rep.colorAt(x: 1, y: 1) { backgrounds.append(pixel) }
+                }
+                snapshot("range-mixed-\(mode)" + (active ? "" : "-inactive"), scroll, nil)
+            }
+            check(backgrounds.count == 2 && backgrounds[0] != backgrounds[1], "focus changes the highlight over the web drawing in \(mode)")
+        }
+        check(cell.loads == loads && !cell.isBlockSelected, "range leaves figure playback and actions alone")
+    }
+
+
+    func checkSelection(check: (Bool, String) -> Void, snapshot: (String, NSView?, URL?) -> Void) async {
+        checkPresses(check)
         defer { orderOut(nil) }
         let rows = [Block(.paragraph, "The river turns east beyond the old bridge."), Block(.bullet, "North bank"),
                     Block(.bullet, "Gravel path"), Block(.quote, "Look for the narrow crossing."), Block(.divider, ""),
@@ -216,6 +361,7 @@ final class SelectionWindow: NSWindow {
         guard firstResponder === input else { check(false, "Undo Paste restores range input"); return }
         Clipboard.matchStyle(in: self, from: board)
         check(pasted.blocks.count == 1 && pasted.blocks[0].plainText.contains("- North bank"), "Paste and Match Style keeps Markdown literal")
+        await checkMixedSelection(check: check, snapshot: snapshot)
     }
 
     func measureSelection(_ record: (String, Double, String, Double) -> Void) {

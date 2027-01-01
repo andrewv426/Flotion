@@ -61,6 +61,26 @@ enum FlowScenes {
 /// formats keep a thin frame at the height their author gave.
 /// Web views exist only for rows on screen, because the table reuses a handful of cells.
 final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
+    // Opaque web content covers the selection drawn behind the cell.
+    private final class SelectionTint: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard let selection = (superview as? DiagramBlockCell)?.pageSelection else { return }
+            selection.color.withAlphaComponent(0.38).setFill()
+            bounds.fill()
+        }
+    }
+
+    private let tint = SelectionTint()
+    override var pageSelection: RowSelection? {
+        didSet {
+            guard oldValue != pageSelection else { return }
+            tint.isHidden = pageSelection == nil
+            tint.needsDisplay = true
+            titleLabel.textColor = pageSelection == nil ? Theme.secondary : Theme.ink
+        }
+    }
     private let frameView = NSView()
     private let selectionView = NSView()
     let numberLabel = NSTextField(labelWithString: "")
@@ -98,6 +118,9 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         titleLabel.lineBreakMode = .byTruncatingTail
         addSubview(selectionView)
         addSubview(frameView)
+        tint.isHidden = true
+        tint.wantsLayer = true
+        addSubview(tint)
         addSubview(numberLabel)
         addSubview(titleLabel)
         actionsButton.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)?
@@ -185,6 +208,7 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         frameView.frame = NSRect(x: x, y: captionY + Self.caption, width: width,
                                  height: bounds.height - captionY - Self.caption - Self.bottom - spacing.bottomChange)
             .insetBy(dx: frameless ? -DiagramTemplate.flowBleed : 0, dy: 0)
+        tint.frame = NSRect(x: x, y: frameView.frame.minY, width: width, height: frameView.frame.height)
         selectionView.frame = NSRect(x: x, y: captionY, width: width, height: frameView.frame.maxY - captionY)
             .insetBy(dx: -Self.selectionOutset.width, dy: -Self.selectionOutset.height)
             .intersection(bounds)
