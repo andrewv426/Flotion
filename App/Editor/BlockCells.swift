@@ -6,6 +6,7 @@ import FlotionCore
 final class BlockTextView: NSTextView {
     var blockID: String = ""
     var isTitle = false
+    var isCodeBlock = false
     var selectedEmptyBlock = false
     var composingPageSelection = false
     var blockStyle = Theme.style(for: .paragraph)
@@ -131,7 +132,7 @@ final class BlockTextView: NSTextView {
     }
 
     private func toggle(_ mark: Marks) {
-        guard !isTitle, let storage = textStorage else { return }
+        guard allowsMarks, let storage = textStorage else { return }
         let range = selectedRange()
         if range.length == 0 {
             var marks = Marks(rawValue: typingAttributes[RichText.marksKey] as? Int ?? 0)
@@ -235,6 +236,7 @@ final class TextBlockCell: FlippedCell {
         blockTextView.controller = controller
         blockTextView.delegate = controller
         blockTextView.blockID = block.id
+        blockTextView.isCodeBlock = block.type == .code
         blockTextView.blockStyle = style
         blockTextView.placeholder = block.type == .paragraph ? "Type '/' for commands" : block.type.placeholder
         let text = RichText.attributed(block)

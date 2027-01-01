@@ -81,7 +81,13 @@ extension BlockTextView {
                 typingAttributes = RichText.attributes(style: blockStyle, marks: marks, link: address)
             }
         }
+        // Check composition before insertText commits it. Pasting and multi-character input stay literal.
+        let canConvert = allowsMarks
         super.insertText(string, replacementRange: replacementRange)
+        if canConvert, let typed = string as? String, typed.utf8.count == 1, "*_`~)".contains(typed),
+           controller?.state?.convertTypedInline(in: blockID, at: selectedRange().location) == true {
+            typingAttributes = RichText.attributes(style: blockStyle)
+        }
     }
 }
 

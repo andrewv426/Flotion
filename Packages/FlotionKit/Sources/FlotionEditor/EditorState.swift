@@ -264,6 +264,28 @@ public final class EditorState {
         return true
     }
 
+    /// Record the literal keystroke first so Undo can restore the delimiters and caret.
+    @discardableResult
+    public func convertTypedInline(in id: String, at caret: Int) -> Bool {
+        guard let i = index(of: id), blocks[i].type.hasText, blocks[i].type != .code,
+              let match = MarkdownCodec.typedInline(in: blocks[i].plainText, caret: caret) else { return false }
+        let runs = blocks[i].runs
+        let head = runs.splitUTF16(at: match.start).head
+        var middle = runs.droppingUTF16Prefix(match.content.lowerBound).splitUTF16(at: match.content.count).head
+        let tail = runs.droppingUTF16Prefix(caret)
+        guard !middle.isEmpty, runs.droppingUTF16Prefix(caret - 1).first?.marks.contains(.code) == false else { return false }
+        for j in middle.indices {
+            middle[j].marks.formUnion(match.marks)
+            if let link = match.link, middle[j].link == nil { middle[j].link = link }
+        }
+        beginCommand()
+        blocks[i].runs = (head + middle + tail).normalized()
+        touch(i)
+        focus = Focus(blockID: id, offset: match.start + match.content.count)
+        changed(.rows([i]))
+        return true
+    }
+
     // MARK: Structural commands
 
     /// Return key: split the block at the caret.
@@ -792,6 +814,28 @@ public final class EditorState {
         }
         changed(.rows(ranges.map(\.index)))
         return true
+    }
+
+    public func changeCase(_ transform: (String) -> String) {
+        let ranges = formattingRanges()
+        guard let last = ranges.last, let original = selection else { return }
+        let length = blocks[last.index].runs.utf16Count
+        beginCommand()
+        for (i, range) in ranges {
+            let (head, rest) = blocks[i].runs.splitUTF16(at: range.lowerBound)
+            var (middle, tail) = rest.splitUTF16(at: range.count)
+            for j in middle.indices { middle[j].text = transform(middle[j].text) }
+            blocks[i].runs = (head + middle + tail).normalized()
+            touch(i)
+        }
+        // Uppercasing can expand a character, for example ß to SS.
+        func adjusted(_ point: TextPoint) -> TextPoint {
+            guard blocks[last.index].id == point.blockID, point.offset == last.range.upperBound else { return point }
+            let delta = blocks[last.index].runs.utf16Count - length
+            return TextPoint(blockID: point.blockID, offset: point.offset + delta)
+        }
+        selection = PageSelection(anchor: adjusted(original.anchor), end: adjusted(original.end))
+        changed(.rows(ranges.map(\.index)))
     }
 
     public func toggleSelectionMark(_ mark: Marks) {

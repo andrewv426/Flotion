@@ -41,27 +41,8 @@ extension MarkdownCodec {
                 if node.childCount > 1, node.children.contains(where: { $0.childCount > 0 }) { return true }
             case let item as ListItem:
                 if item.checkbox != nil || item.childCount > 1 { return true }
-            case let link as Markdown.Link:
-                // Reject indexing and call syntax such as handlers[name](event).
-                guard !link.plainText.isEmpty, let target = link.destination,
-                      target.contains(where: { "/#.".contains($0) }) || target.prefixMatch(of: /[a-zA-Z][a-zA-Z0-9+.\-]*:/) != nil else { return false }
-                let bytes = line(start.line).utf8
-                let previous = String(decoding: bytes.prefix(start.column - 1), as: UTF8.self).last
-                if let previous, previous.isLetter || previous.isNumber || "_)]".contains(previous) { return false }
-                return bytes.dropFirst(start.column - 1).first == UInt8(ascii: "[")
-            case is Strong, is Emphasis, is Strikethrough:
-                guard let value = node as? any PlainTextConvertibleMarkup,
-                      value.plainText.contains(where: { $0.isLetter || $0.isNumber }) else { return false }
-                if line(start.line).utf8.dropFirst(start.column - 1).first == UInt8(ascii: "_"),
-                   !value.plainText.contains(where: \.isWhitespace) { return false }
-                // Intraword asterisks and path components are more often code or globs.
-                let before = String(decoding: line(start.line).utf8.prefix(start.column - 1), as: UTF8.self)
-                let after = String(decoding: line(end.line).utf8.dropFirst(end.column - 1), as: UTF8.self)
-                func boundary(_ c: Character?) -> Bool {
-                    guard let c else { return true }
-                    return c.isWhitespace || (c.isPunctuation && !"/\\_".contains(c))
-                }
-                return boundary(before.last) && boundary(after.first)
+            case is Markdown.Link, is Strong, is Emphasis, is Strikethrough:
+                return clearInline(node, first: line(start.line), last: line(end.line))
             case is Paragraph: break
             default: return false
             }
@@ -69,5 +50,87 @@ extension MarkdownCodec {
         }
         guard document.children.contains(where: clear) else { return nil }
         return MarkdownReader(source: source, pasteStart: number).blocks(document: document)
+    }
+
+    /// TextKit reports UTF-16 offsets. The Markdown parser reports UTF-8 columns.
+    public struct TypedInline {
+        public let start: Int
+        public let content: Range<Int>
+        public let marks: Marks
+        public let link: String?
+    }
+
+    public static func typedInline(in text: String, caret: Int) -> TypedInline? {
+        guard caret > 0, caret <= text.utf16.count else { return nil }
+        let end = String.Index(utf16Offset: caret, in: text)
+        let prefix = text[..<end]
+        let start = prefix.lastIndex(where: \.isNewline).map { text.index(after: $0) } ?? text.startIndex
+        let line = String(text[start..<end])
+        let document = Document(parsing: line, options: .disableSmartOpts)
+        guard let paragraph = document.child(at: 0) as? Paragraph, paragraph.childCount > 0,
+              let node = paragraph.child(at: paragraph.childCount - 1), let range = node.range,
+              range.lowerBound.column > 0 else { return nil }
+        var offset = range.lowerBound.column - 1
+        let marks: Marks
+        let opening: String
+        var link: String?
+        switch node {
+        case is Strong: marks = .bold; opening = "**"
+        case is Emphasis: marks = .italic; opening = line.last == "_" ? "_" : "*"
+        case is Strikethrough: marks = .strike; opening = "~~"
+        case let code as InlineCode:
+            marks = .code
+            opening = "`"
+            // InlineCode's source range excludes its backticks.
+            offset = line.utf8.count - code.code.utf8.count - 2
+        case let anchor as Markdown.Link:
+            guard let destination = anchor.destination,
+                  URLComponents(string: destination)?.scheme == nil || LinkAddress.url(destination) != nil else { return nil }
+            link = destination
+            marks = []
+            opening = "["
+        default: return nil
+        }
+        guard offset >= 0, offset < line.utf8.count else { return nil }
+        let raw = String(decoding: line.utf8.dropFirst(offset), as: UTF8.self)
+        let closing = link.map { "](" + $0 + ")" } ?? opening
+        guard raw.hasPrefix(opening), raw.hasSuffix(closing), raw.count > opening.count + closing.count,
+              line.utf8.prefix(offset).last != opening.utf8.first,
+              clearInline(node, first: line, last: line, typedAt: offset),
+              boundary(text[end...].first) else { return nil }
+        let inner = raw.dropFirst(opening.count).dropLast(closing.count)
+        // CommonMark can read **word* as emphasis before the second closing star arrives.
+        guard inner.first?.isWhitespace == false, inner.last?.isWhitespace == false,
+              !(node is Emphasis && inner.first == opening.first) else { return nil }
+        let lower = caret - raw.utf16.count
+        return TypedInline(start: lower, content: (lower + opening.utf16.count)..<(caret - closing.utf16.count),
+                           marks: marks, link: link)
+    }
+
+    private static func boundary(_ c: Character?) -> Bool {
+        guard let c else { return true }
+        return c.isWhitespace || (c.isPunctuation && !"/\\_".contains(c))
+    }
+
+    private static func clearInline(_ node: any Markup, first: String, last: String, typedAt offset: Int? = nil) -> Bool {
+        guard let range = node.range else { return false }
+        let start = offset ?? (range.lowerBound.column - 1)
+        let previous = String(decoding: first.utf8.prefix(start), as: UTF8.self).last
+        let delimiter = first.utf8.dropFirst(start).first
+        if let link = node as? Markdown.Link {
+            // Reject indexing and call syntax such as handlers[name](event).
+            guard !link.plainText.isEmpty, let target = link.destination,
+                  target.contains(where: { "/#.".contains($0) }) || target.prefixMatch(of: /[a-zA-Z][a-zA-Z0-9+.\-]*:/) != nil else { return false }
+            if let previous, previous.isLetter || previous.isNumber || "_)]".contains(previous) { return false }
+            return delimiter == UInt8(ascii: "[")
+        }
+        guard boundary(previous) else { return false }
+        if node is InlineCode { return true }
+        guard let value = node as? any PlainTextConvertibleMarkup,
+              value.plainText.contains(where: { $0.isLetter || $0.isNumber }) else { return false }
+        // Typing a closing underscore is explicit. A pasted identifier needs stronger evidence.
+        if offset == nil, delimiter == UInt8(ascii: "_"), !value.plainText.contains(where: \.isWhitespace) { return false }
+        let after = String(decoding: last.utf8.dropFirst(range.upperBound.column - 1), as: UTF8.self)
+        return boundary(after.first)
     }
 }

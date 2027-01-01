@@ -19,6 +19,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
     }
 
+    func applicationDidUpdate(_ notification: Notification) {
+        if NSApp.isActive { FormatMenu.shared.update(in: NSApp.keyWindow) }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         #if DEBUG || SELFTEST
         if TestHost.isBackground { return false }
@@ -113,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct FlotionApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
+    @ObservedObject private var format = FormatMenu.shared
     @State private var sidebarHidden = false
     @State private var fitsBothPanels = true
 
@@ -120,6 +125,7 @@ struct FlotionApp: App {
     private var showsSidebar: Bool { sidebarFits && !sidebarHidden }
 
     var body: some Scene {
+        let canLink = format.selection.canLink
         let minimum = Theme.minimumWidthForBothPanels
         Window("Flotion", id: "main") {
             RootView(model: model, showsSidebar: showsSidebar)
@@ -157,6 +163,7 @@ struct FlotionApp: App {
             }
             CommandGroup(after: .toolbar) {
                 Button("Search Pages") { model.showQuickFind.toggle() }
+                    .keyboardShortcut(canLink ? nil : KeyboardShortcut("k"))
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { model.editor?.undo() }
@@ -175,18 +182,17 @@ struct FlotionApp: App {
                 AssistantMenuItem(ai: model.ai)
             }
             CommandMenu("Format") {
-                Button("Link…") {
-                    if !EditorController.editLink(in: NSApp.keyWindow) { model.showQuickFind.toggle() }
-                }
-                .keyboardShortcut("k")
+                Button("Link…") { _ = EditorController.editLink(in: NSApp.keyWindow) }
+                    .keyboardShortcut(canLink ? KeyboardShortcut("k") : nil)
+                    .disabled(!canLink)
                 Divider()
-                Button("Bold") { NSApp.sendAction(#selector(BlockTextView.toggleBold(_:)), to: nil, from: nil) }
+                format.item("Bold", .bold, #selector(BlockTextView.toggleBold(_:)))
                     .keyboardShortcut("b")
-                Button("Italic") { NSApp.sendAction(#selector(BlockTextView.toggleItalic(_:)), to: nil, from: nil) }
+                format.item("Italic", .italic, #selector(BlockTextView.toggleItalic(_:)))
                     .keyboardShortcut("i")
-                Button("Inline Code") { NSApp.sendAction(#selector(BlockTextView.toggleCode(_:)), to: nil, from: nil) }
+                format.item("Inline Code", .code, #selector(BlockTextView.toggleCode(_:)))
                     .keyboardShortcut("e")
-                Button("Strikethrough") { NSApp.sendAction(#selector(BlockTextView.toggleStrike(_:)), to: nil, from: nil) }
+                format.item("Strikethrough", .strike, #selector(BlockTextView.toggleStrike(_:)))
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                 Divider()
                 Button("Open or Close Toggle") { NSApp.sendAction(#selector(BlockTextView.toggleFolding(_:)), to: nil, from: nil) }
