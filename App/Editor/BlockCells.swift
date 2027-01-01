@@ -216,6 +216,12 @@ class FlippedCell: NSTableCellView {
         didSet { if oldValue != pageSelection { needsDisplay = true } }
     }
 
+    override func layout() {
+        super.layout()
+        // The text and markers can move while the selection offsets stay the same.
+        if pageSelection != nil { needsDisplay = true }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         pageSelection?.draw(in: self)

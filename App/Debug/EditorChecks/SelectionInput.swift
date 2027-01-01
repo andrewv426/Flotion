@@ -6,6 +6,7 @@ import FlotionEditor
 extension SelectionWindow {
     func checkSelectionInput(check: (Bool, String) -> Void, snapshot: (String, NSView?, URL?) -> Void) async {
         defer { orderOut(nil) }
+        checkHighlightLayout(check, snapshot: snapshot)
         checkOldSelection(check, snapshot: snapshot)
         checkFirstKey(check)
         checkCompositionUndo(check)
@@ -144,6 +145,41 @@ extension SelectionWindow {
         drag(point(3, 6), [point(1, 4)])
         check(state.selection?.anchor.offset == 6 && state.selection?.end.offset == 4 && state.selection?.spansBlocks == true,
               "first drag after Escape starts from the press")
+    }
+
+    private func checkHighlightLayout(_ check: (Bool, String) -> Void, snapshot: (String, NSView?, URL?) -> Void) {
+        let state = show([Block(.paragraph, "Along the river"), Block(.bullet, "Cross the footbridge"),
+                          Block(.bullet, "Take the path through the meadow"), Block(.bullet, "Stop at the old mill")])
+        drag(point(2, 3), [point(4, 9)])
+        let table = editor.table
+        guard let cell = text(3).superview as? TextBlockCell else { return check(false, "selected row is visible") }
+        // AppKit may invalidate only the backing layer of a table cell.
+        var redrawPending: Bool { cell.needsDisplay || cell.layer?.needsDisplay() == true }
+        let before = cell.selectionLeft
+        editor.scrollView.displayIfNeeded()
+        key("\t", 48)
+        table.layoutSubtreeIfNeeded()
+        check(cell.selectionLeft > before && redrawPending, "indent redraws an unchanged highlight at its new position")
+        snapshot("input-indent", editor.scrollView, nil)
+        editor.scrollView.displayIfNeeded()
+        let indented = cell.selectionLeft
+        state.setSelectionType(.quote)
+        table.layoutSubtreeIfNeeded()
+        check(cell.selectionLeft != indented && redrawPending && cell.pageSelection != nil, "type change redraws a selected row")
+        setContentSize(NSSize(width: 435, height: 400))
+        editor.scrollView.layoutSubtreeIfNeeded()
+        check(cell.pageSelection != nil && cell.frame.width <= 435, "resizing keeps the selected row in the text column")
+        snapshot("input-quote", editor.scrollView, nil)
+
+        let folded = show([Block(.paragraph, "Follow the path"), Block(.toggle, "Details", props: BlockProps(collapsed: true)),
+                           Block(.paragraph, "Keep to the left", depth: 1), Block(.paragraph, "Cross the bridge")])
+        drag(point(1, 4), [point(3, 9)])
+        let range = folded.selection
+        editor.toggleFolded(folded.blocks[1].id)
+        table.layoutSubtreeIfNeeded()
+        check(folded.selection == range && (text(3).superview as? TextBlockCell)?.pageSelection != nil &&
+              (text(4).superview as? TextBlockCell)?.pageSelection?.end == 9, "opening a toggle highlights its children inside the range")
+        snapshot("input-toggle", editor.scrollView, nil)
     }
 }
 #endif
