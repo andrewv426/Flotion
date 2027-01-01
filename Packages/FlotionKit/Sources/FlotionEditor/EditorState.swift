@@ -761,6 +761,39 @@ public final class EditorState {
         replaceText(in: blocks[first].id, range: replaced, with: drafts, pasting: pasting)
     }
 
+    /// Text that can take inline formatting, in document order. A local range can
+    /// override the caret to edit a link without changing the selection for Undo.
+    public func formattingRanges(in local: Focus? = nil) -> [(index: Int, range: Range<Int>)] {
+        if let focus = local ?? focus, let i = index(of: focus.blockID) {
+            guard blocks[i].type.hasText, blocks[i].type != .code, focus.length > 0,
+                  focus.offset >= 0, focus.offset + focus.length <= blocks[i].runs.utf16Count else { return [] }
+            return [(i, focus.offset..<(focus.offset + focus.length))]
+        }
+        guard let slice = selectedBlocks else { return [] }
+        return slice.indices.compactMap { i in
+            guard blocks[i].type.hasText, blocks[i].type != .code else { return nil }
+            let start = i == slice.rows.startIndex ? slice.start : 0
+            let end = i == slice.rows.endIndex - 1 ? slice.end : blocks[i].runs.utf16Count
+            return start < end ? (i, start..<end) : nil
+        }
+    }
+
+    @discardableResult
+    public func setLink(_ address: String?, in local: Focus? = nil) -> Bool {
+        let ranges = formattingRanges(in: local)
+        guard !ranges.isEmpty else { return false }
+        beginCommand()
+        for (i, range) in ranges {
+            let (head, rest) = blocks[i].runs.splitUTF16(at: range.lowerBound)
+            var (middle, tail) = rest.splitUTF16(at: range.count)
+            for j in middle.indices { middle[j].link = address }
+            blocks[i].runs = (head + middle + tail).normalized()
+            touch(i)
+        }
+        changed(.rows(ranges.map(\.index)))
+        return true
+    }
+
     public func toggleSelectionMark(_ mark: Marks) {
         guard let selectedBlocks else { return }
         let updates = selectedBlocks.markedRuns(mark)

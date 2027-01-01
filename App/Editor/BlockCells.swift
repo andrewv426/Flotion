@@ -24,6 +24,8 @@ final class BlockTextView: NSTextView {
         tv.textContainer?.widthTracksTextView = true
         tv.isAutomaticQuoteSubstitutionEnabled = false
         tv.isAutomaticDashSubstitutionEnabled = false
+        tv.linkTextAttributes = [.foregroundColor: Theme.accent, .underlineStyle: NSUnderlineStyle.single.rawValue,
+                                 .underlineColor: Theme.accent.withAlphaComponent(0.4), .cursor: NSCursor.pointingHand]
         tv.insertionPointColor = Theme.ink
         tv.focusRingType = .none
         return tv

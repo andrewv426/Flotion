@@ -460,6 +460,7 @@ enum SelfTest {
         if let window = window() { checkHiddenText(in: window, check: check, snapshot: snapshot) }
         if let window = window() { checkEditorUndo(in: window, check: check, snapshot: snapshot) }
         if let window = window() { checkBlockKeys(in: window, check: check, snapshot: snapshot) }
+        await SelectionWindow.make().checkLinks(check: check, snapshot: snapshot)
         await SelectionWindow.make().checkSelection(check: check, snapshot: snapshot)
         if let window = window() { checkClipboard(in: window, check: check, snapshot: snapshot) }
         check(model.title == "Getting started", "first launch opens the welcome page")

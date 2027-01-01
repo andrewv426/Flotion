@@ -1,4 +1,5 @@
 import AppKit
+import FlotionCore
 import FlotionEditor
 
 extension BlockTextView {
@@ -12,6 +13,8 @@ extension BlockTextView {
               !event.modifierFlags.contains(.control) else { return super.mouseDown(with: event) }
         let index = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
         let shift = event.modifierFlags.contains(.shift)
+        editor.pendingLink?.cancel()
+        let pressed = !shift && event.clickCount == 1 ? linkUnderPointer(event) : nil
         let anchor = shift && state.focus?.isTitle != true ? state.selection?.anchor : nil
         if !shift {
             if editor.pageInput.rows != nil {
@@ -19,7 +22,7 @@ extension BlockTextView {
                 editor.syncPageSelection()
             }
             // AppKit handles dragging text that was already selected.
-            if event.clickCount == 1 && NSLocationInRange(index, selectedRange()) {
+            if pressed == nil && event.clickCount == 1 && NSLocationInRange(index, selectedRange()) {
                 return super.mouseDown(with: event)
             }
         }
@@ -54,7 +57,13 @@ extension BlockTextView {
             }
             guard tracking() else { return }
             if next == nil && !scroll { continue }
-            if next?.type == .leftMouseUp && !dragging { return }
+            if let next, next.type == .leftMouseUp && !dragging {
+                if let pressed, !next.modifierFlags.contains(.shift), let released = linkUnderPointer(next),
+                   pressed == released, let url = LinkAddress.url(pressed.address) {
+                    editor.openAfterSingleClick(url)
+                }
+                return
+            }
             dragging = true
             point = next?.locationInWindow ?? point
             let table = editor.table

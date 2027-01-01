@@ -157,7 +157,6 @@ struct FlotionApp: App {
             }
             CommandGroup(after: .toolbar) {
                 Button("Search Pages") { model.showQuickFind.toggle() }
-                    .keyboardShortcut("k")
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { model.editor?.undo() }
@@ -176,6 +175,11 @@ struct FlotionApp: App {
                 AssistantMenuItem(ai: model.ai)
             }
             CommandMenu("Format") {
+                Button("Link…") {
+                    if !EditorController.editLink(in: NSApp.keyWindow) { model.showQuickFind.toggle() }
+                }
+                .keyboardShortcut("k")
+                Divider()
                 Button("Bold") { NSApp.sendAction(#selector(BlockTextView.toggleBold(_:)), to: nil, from: nil) }
                     .keyboardShortcut("b")
                 Button("Italic") { NSApp.sendAction(#selector(BlockTextView.toggleItalic(_:)), to: nil, from: nil) }

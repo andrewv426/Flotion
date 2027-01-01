@@ -39,8 +39,14 @@ enum RichText {
         if marks.contains(.strike) || dimmed { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         if let link {
             attrs[linkKey] = link
+            if let url = LinkAddress.url(link) {
+                attrs[.link] = url
+                attrs[.cursor] = NSCursor.pointingHand
+                attrs[.toolTip] = url.absoluteString
+            }
             attrs[.foregroundColor] = Theme.accent
             attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            attrs[.underlineColor] = Theme.accent.withAlphaComponent(0.4)
         }
         return attrs
     }

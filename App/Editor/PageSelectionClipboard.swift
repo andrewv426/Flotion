@@ -29,6 +29,7 @@ extension PageSelectionInput {
     override func readSelection(from board: NSPasteboard) -> Bool { paste(from: board) }
 
     func paste(from board: NSPasteboard, matchingStyle: Bool = false) -> Bool {
+        if !matchingStyle, let state = editor?.state, Clipboard.pasteAddress(from: board, into: state) { return true }
         guard let state = editor?.state, let first = slice?.blocks.first, let i = state.index(of: first.id),
               let blocks = Clipboard.blocks(from: board, startingAt: state.listNumber(at: i),
                                             literal: matchingStyle || first.type == .code, marks: insertionMarks, link: nil)

@@ -34,6 +34,23 @@ enum Clipboard {
             && board.setData(rtf, forType: .rtf)
     }
 
+    /// An address by itself is a destination. Longer text still goes through the paste parsers.
+    static func pasteAddress(from board: NSPasteboard, into state: EditorState, at focus: Focus? = nil,
+                             marks: Marks = []) -> Bool {
+        guard let text = board.string(forType: .string) ?? board.string(forType: .URL),
+              let url = LinkAddress.url(text) else { return false }
+        if let focus {
+            state.focus = focus
+            if focus.length == 0 {
+                let label = TextRun(text, marks: marks, link: url.absoluteString)
+                state.replaceText(in: focus.blockID, range: focus.offset..<focus.offset,
+                                  with: [Block(runs: [label])], pasting: true)
+                return true
+            }
+        }
+        return state.setLink(url.absoluteString)
+    }
+
     static func blocks(from board: NSPasteboard, startingAt number: Int, literal: Bool,
                        marks: Marks, link: String?) -> [Block]? {
         if !literal, let data = board.data(forType: blocksType),

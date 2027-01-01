@@ -196,6 +196,13 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     var generation = -1
 
     var onTitleChange: ((String) -> Void)?
+    var linkField: LinkField?
+    var pendingLink: Task<Void, Never>?
+    var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var copyLink: (String) -> Void = { address in
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(address, forType: .string)
+    }
     var onOpenPage: ((String) -> Void)?
     var titleOfPage: (String) -> String = { _ in "Untitled" }
     var iconOfPage: (String) -> String? = { _ in nil }
@@ -415,6 +422,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         let interval = signposter.beginInterval("showPage")
         closeSlashMenu()
         clearDiagramSelection()
+        linkField?.close(restore: false)
+        pendingLink?.cancel()
         self.state?.onChange = nil
         self.state = state
         if table.window?.firstResponder === pageInput { table.window?.makeFirstResponder(table) }
@@ -501,6 +510,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     private func apply(_ change: EditorChange) {
         guard let state else { return }
         applyingChange = true
+        linkField?.close(restore: false)
         defer { applyingChange = false; syncPageSelection() }
         if case .folding = change {} else { noteEdited() }
         figureNumbers = nil
@@ -1317,13 +1327,11 @@ extension BlockTextView {
         let index = range.length > 0 ? range.location : max(0, range.location - 1)
         let style = storage.length == 0 ? typingAttributes : storage.attributes(at: index, effectiveRange: nil)
         let marks = Marks(rawValue: style[RichText.marksKey] as? Int ?? 0)
-        func link(at offset: Int) -> String? {
-            guard offset >= 0, offset < storage.length else { return nil }
-            return storage.attribute(RichText.linkKey, at: offset, effectiveRange: nil) as? String
-        }
-        let before = link(at: range.location - 1)
-        let link = before == link(at: NSMaxRange(range)) ? before : nil
+        let link = storage.interiorLink(at: range)
         let literal = matchingStyle || state.blocks[i].type == .code
+        if !literal, Clipboard.pasteAddress(from: board, into: state, at: Focus(blockID: blockID, offset: range.location, length: range.length), marks: marks) {
+            return true
+        }
         guard let blocks = Clipboard.blocks(from: board, startingAt: state.listNumber(at: i), literal: literal,
                                             marks: marks, link: link) else { return false }
         state.replaceText(in: blockID, range: range.location..<NSMaxRange(range), with: blocks, pasting: true)
