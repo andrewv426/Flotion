@@ -1185,7 +1185,15 @@ enum SelfTest {
                 }
 
                 // Page icons show only where the user set one: in the sidebar and in sub-page links.
-                let links = visibleCells(StaticBlockCell.self, in: table).filter { !$0.label.isHidden }.map(\.label.attributedTitle.string)
+                let linkRows = (model.editor?.blocks ?? []).enumerated().compactMap { $0.element.type == .pageLink ? $0.offset + 1 : nil }
+                if let first = linkRows.first, let last = linkRows.last {
+                    table.scrollRowToVisible(last)
+                    table.scrollRowToVisible(first)
+                    table.layoutSubtreeIfNeeded()
+                }
+                let links = linkRows.compactMap { table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? StaticBlockCell }
+                    .filter { !$0.label.isHidden }.map(\.label.attributedTitle.string)
+                table.scrollRowToVisible(0)
                 check(links == ["📐  Consensus", "Queues"], "a sub-page link shows the page's icon only when it has one, got \(links)")
                 check(model.pages.first { $0.id == welcomeID }?.icon == nil, "the welcome page has no icon of its own")
                 let icons = [consensus, queues].map { page in model.pages.first { $0.id == page.id }.flatMap(SidebarView.icon(for:)) }
@@ -1251,8 +1259,17 @@ enum SelfTest {
                 }
 
                 // Layer colours are fixed CGColors; they must follow a switch between light and dark.
-                if let w = window(), let code = visibleCells(TextBlockCell.self, in: table).first(where: { $0.blockTextView.string == "GET post:7" }),
-                   let line = visibleCells(StaticBlockCell.self, in: table).first(where: { !$0.line.isHidden }) {
+                let codeRow = model.editor?.blocks.firstIndex { $0.plainText == "GET post:7" }.map { $0 + 1 }
+                let lineRow = model.editor?.blocks.firstIndex { $0.type == .divider }.map { $0 + 1 }
+                if let codeRow, let lineRow {
+                    table.scrollRowToVisible(lineRow)
+                    table.scrollRowToVisible(codeRow)
+                    table.layoutSubtreeIfNeeded()
+                }
+                if let w = window(),
+                   let code = codeRow.flatMap({ table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? TextBlockCell }),
+                   let line = lineRow.flatMap({ table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? StaticBlockCell }),
+                   !line.line.isHidden {
                     func resolved(_ color: NSColor, _ name: NSAppearance.Name) -> CGColor? {
                         var out: CGColor?
                         NSAppearance(named: name)?.performAsCurrentDrawingAppearance { out = color.cgColor }
