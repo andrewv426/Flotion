@@ -188,15 +188,31 @@ private final class MarkdownReader {
         }
     }
 
+    /// cmark-gfm looks for [x] anywhere on the line and misses boxes after a quote
+    /// marker. The item's source column points at its own list marker, even when nested.
+    private func taskState(_ item: ListItem) -> Bool? {
+        guard let start = item.range?.lowerBound, lines.indices.contains(start.line - 1), start.column > 0 else {
+            return item.checkbox.map { $0 == .checked }
+        }
+        let line = String(decoding: lines[start.line - 1].dropFirst(start.column - 1), as: UTF8.self)
+        let marker = /(?:[-+*]|[0-9]{1,9}[.)])[ \t]+\[([ xX])\](?:[ \t]|$)/
+        return line.prefixMatch(of: marker).map { $0.1 != " " }
+    }
+
     private func appendItem(_ item: ListItem, type: BlockType, depth: Int, into out: inout [Block]) {
         let children = Array(item.children)
         let text = children.first as? Paragraph
         // cmark reads the empty label as inline HTML after a checkbox, and a block otherwise.
         let inline = text?.child(at: 0) as? InlineHTML
         let empty = text?.childCount == 1 && inline?.rawHTML == MarkdownCodec.emptyParagraph
-        let label = empty ? [] : text.map { runs(of: $0) } ?? []
-        let props = BlockProps(checked: item.checkbox.map { $0 == .checked })
-        out.append(Block(type: item.checkbox == nil ? type : .todo, depth: depth, runs: label, props: props))
+        var label = empty ? [] : text.map { runs(of: $0) } ?? []
+        let checked = item.checkbox != nil || label.first?.text.first == "[" ? taskState(item) : nil
+        if checked != nil, item.checkbox == nil, !label.isEmpty {
+            // Unrecognized boxes are still part of the first text node.
+            label[0].text = String(label[0].text.dropFirst(3).drop { $0 == " " || $0 == "\t" })
+            if label[0].text.isEmpty { label.removeFirst() }
+        }
+        out.append(Block(type: checked == nil ? type : .todo, depth: depth, runs: label, props: BlockProps(checked: checked)))
         let html = (children.first as? HTMLBlock)?.rawHTML.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasLabel = text != nil || html == MarkdownCodec.emptyParagraph
         appendBlocks(children.dropFirst(hasLabel ? 1 : 0), depth: depth + 1, into: &out)
@@ -455,6 +471,13 @@ extension MarkdownCodec {
 
     private static let inlineSyntax = Set("\\`[]~*_<&".utf8)
 
+    // At line or span edges whitespace can become an entity. Only interior whitespace
+    // reliably keeps a literal star from opening or closing emphasis.
+    private static func interiorSpace(_ space: Character?, beyond: Character?) -> Bool {
+        guard let space, let beyond else { return false }
+        return space.isWhitespace && !space.isNewline && !beyond.isNewline
+    }
+
     private static func escape(_ text: String) -> String {
         guard text.utf8.contains(where: inlineSyntax.contains) else { return text }
         var out = ""
@@ -467,7 +490,8 @@ extension MarkdownCodec {
                 let next = text[text.index(after: i)...]
                 let before = i == text.startIndex ? nil : text[text.index(before: i)]
                 switch ch {
-                case "*" where before?.isWhitespace == true && next.first?.isWhitespace == true: break
+                case "*" where interiorSpace(before, beyond: text[..<i].dropLast().last)
+                            && interiorSpace(next.first, beyond: next.dropFirst().first): break
                 case "_" where before?.isLetter == true && next.first?.isLetter == true: break
                 case "<" where next.first?.isWhitespace != false: break
                 case "&" where !next.starts(with: /#?[a-zA-Z0-9]+;/): break

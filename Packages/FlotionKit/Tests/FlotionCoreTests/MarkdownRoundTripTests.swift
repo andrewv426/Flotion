@@ -155,6 +155,54 @@ import Testing
         }
     }
 
+    @Test func taskStateComesFromTheBox() {
+        for marker in ["-", "*", "+", "1.", "1)"] {
+            for (box, example) in [(" ", "x"), (" ", "X"), ("x", " "), ("X", " ")] {
+                let literal = "[\(example)]"
+                for label in ["Type `\(literal)` to finish", "See \(literal)(https://example.org)", "Write \(literal) here"] {
+                    let expected = MarkdownCodec.parse(label).first?.runs
+                    let line = "\(marker) [\(box)] \(label)"
+                    for prefix in ["", "> ", "- parent\n    ", "> - parent\n>     "] {
+                        let source = prefix + line
+                        let blocks = MarkdownCodec.parse(source)
+                        #expect(blocks.last?.type == .todo, "\(source)")
+                        #expect(blocks.last?.props.checked == (box != " "), "\(source)")
+                        #expect(blocks.last?.runs == expected, "\(source)")
+                        check(blocks)
+                    }
+                }
+            }
+        }
+        let nested = MarkdownCodec.parse("- parent\n\n    10) [ ] Type `[x]` to finish")
+        #expect(nested.last?.depth == 1 && nested.last?.props.checked == false)
+        check([Block(type: .todo, runs: [TextRun("&&amp;[x] ", marks: [.code, .bold, .italic])],
+                     props: BlockProps(checked: false))])
+    }
+
+    @Test func proseAndMarkedSpaces() {
+        for text in ["2 * 3 * 4", "R&D, 2 < 3, snake_case_name", "Type `[x]` to finish", "東京 * 2", "x\t*\ty"] {
+            let blocks = MarkdownCodec.parse(text)
+            #expect(MarkdownCodec.render(blocks) == text)
+        }
+        for text in [" * y", "x * ", "x\n* y", "x *\ny", "\n * y", "x * \ny"] {
+            let blocks = [Block(type: .heading1, runs: [TextRun(text, marks: .italic)])]
+            check(blocks)
+        }
+    }
+
+    @Test func markedLineStarts() {
+        let types: [BlockType] = [.paragraph, .heading1, .heading2, .heading3, .quote, .bullet, .numbered, .todo, .toggle]
+        for type in types {
+            let props = BlockProps(checked: type == .todo ? false : nil)
+            for bits in 0..<16 {
+                for marker in ["*", "_", "~", "+", "-", "1."] {
+                    let run = TextRun("\n\(marker) y", marks: Marks(rawValue: bits))
+                    check([Block(type: type, runs: [run], props: props)])
+                }
+            }
+        }
+    }
+
     // SplitMix64 with the review probe's draw order. Each seed visits 1,500 short documents.
     private struct Generator: RandomNumberGenerator {
         var state: UInt64
@@ -172,11 +220,13 @@ import Testing
         var random = Generator(state: UInt64(seed))
         let types: [BlockType] = [.paragraph, .heading1, .heading3, .bullet, .numbered, .todo, .quote, .code, .divider, .toggle]
         let words = ["river", "a", "2", "*", "_x_", "`", "a b", "[l]", "<b>", "&amp;", "-", "1. q", "#",
-                     "> ", "|", "~~", "\n", " ", "é", "👩🏽‍🚀", "!", "(c)", "\n- y", "\n\n", "::", "https://x.y/a_b"]
+                     "> ", "|", "~~", "\n", " ", "é", "👩🏽‍🚀", "!", "(c)", "\n- y", "\n\n", "::", "https://x.y/a_b",
+                     "[x] ", "[X] ", "[ ] ", "\n* y", "**", "__", "``", "```", "~~~", "---", "\t", "\u{a0}", "東京",
+                     "<details>", "</details>", "<!-- x -->", "<https://a.b>", "](", "![", "\\"]
         for i in 0..<1500 {
             var blocks: [Block] = []
             var maxDepth = 0
-            for _ in 0..<Int.random(in: 1...4, using: &random) {
+            for _ in 0..<Int.random(in: 1...6, using: &random) {
                 let type = types.randomElement(using: &random)!
                 let depth = Int.random(in: 0...maxDepth, using: &random)
                 var runs: [TextRun] = []
