@@ -365,8 +365,30 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
 
     private func reloadRows() {
+        let previousEnd = endRow
         shownBlocks = blocksToShow()
-        table.reloadData()
+        guard let view = activeTextView, view.hasMarkedText(), !view.isTitle else {
+            table.reloadData()
+            return
+        }
+        let oldRow = table.row(for: view)
+        guard oldRow > 0, let i = state?.index(of: view.blockID), let row = row(ofBlock: i) else {
+            // A deleted block has nowhere to save. Clear its candidate before reusing the view.
+            view.finishComposition()
+            table.reloadData()
+            return
+        }
+        // Replacing the input method's row ends conversion, even when only a neighbour changed.
+        var removed = IndexSet(integersIn: 1..<previousEnd)
+        removed.remove(oldRow)
+        var inserted = IndexSet(integersIn: 1..<endRow)
+        inserted.remove(row)
+        table.beginUpdates()
+        table.removeRows(at: removed, withAnimation: [])
+        table.insertRows(at: inserted, withAnimation: [])
+        table.endUpdates()
+        refreshSpacing(at: row)
+        flushHeights()
     }
 
     /// Adds and removes the rows of blocks that a toggle now shows or hides. Every other row keeps its
@@ -425,7 +447,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         let interval = signposter.beginInterval("showPage")
         closeSlashMenu()
         clearDiagramSelection()
-        self.state?.commitMarkedText?()
+        self.state?.markedText?.commit()
         self.state?.onChange = nil
         self.state = state
         if table.window?.firstResponder === pageInput { table.window?.makeFirstResponder(table) }

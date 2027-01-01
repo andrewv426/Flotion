@@ -82,7 +82,7 @@ final class BlockTextView: NSTextView {
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         if !hasMarkedText() {
             compositionStart = self.selectedRange()
-            controller?.state?.commitMarkedText = { [weak self] in self?.finishComposition() }
+            controller?.state?.markedText = (blockID, { [weak self] in self?.finishComposition() })
             NotificationCenter.default.addObserver(self, selector: #selector(windowClosing(_:)),
                                                    name: NSWindow.willCloseNotification, object: window)
         }
@@ -123,7 +123,7 @@ final class BlockTextView: NSTextView {
 
     private func commitComposition() {
         NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
-        controller?.state?.commitMarkedText = nil
+        controller?.state?.markedText = nil
         controller?.commitText(in: self)
         compositionStart = nil
     }

@@ -11,6 +11,7 @@ extension SelectionWindow {
         checkFirstKey(check)
         checkCompositionUndo(check)
         checkLeaving(check, snapshot: snapshot)
+        checkCompositionRefresh(check)
         await checkCompositionSaves(check)
     }
 
@@ -63,6 +64,56 @@ extension SelectionWindow {
         other.mark(other.place(1, 6))
         other.close()
         check(closing.blocks[0].plainText == "alpha 日本語beta gamma", "closing the window commits marked text")
+    }
+
+    private func checkCompositionRefresh(_ check: (Bool, String) -> Void) {
+        let rows = [Block(.paragraph, "North"), Block(.paragraph, "alpha beta"), Block(.paragraph, "South")]
+        for insert in [false, true] {
+            let state = show(rows)
+            let view = place(2, 6)
+            mark(view)
+            let candidate = view.selectedRange()
+            var fresh = state.blocks
+            if insert {
+                for position in (1...25).reversed() {
+                    var extra = Block(.paragraph, "Bridge \(position)")
+                    extra.position = Double(position)
+                    fresh.insert(extra, at: 0)
+                }
+            } else {
+                fresh[0].runs = [TextRun("River")]
+            }
+            state.applyRemote(fresh)
+            let row = fresh.count - 1
+            let target = text(row)
+            let change = insert ? "inserting above" : "changing another block"
+            check(target === view && firstResponder === view && view.hasMarkedText() && view.string == "alpha 日本語beta"
+                  && view.selectedRange() == candidate && !state.canUndo && state.blocks == fresh, "\(change) leaves the same candidate active")
+            target.insertText("日本語で", replacementRange: NSRange(location: NSNotFound, length: 0))
+            check(state.blocks[row - 1].plainText == "alpha 日本語でbeta", "can continue composing after \(change)")
+            state.undo()
+            check(state.blocks.map(\.plainText) == fresh.map(\.plainText) && !state.canUndo,
+                  "Undo after \(change) keeps the outside changes")
+        }
+
+        let same = show(rows)
+        let view = place(2, 6)
+        mark(view)
+        var fresh = same.blocks
+        fresh[1].runs = [TextRun("Outside")]
+        let conflicts = same.applyRemote(fresh)
+        check(conflicts == [fresh[1].id] && !view.hasMarkedText() && text(2).string == "alpha 日本語beta"
+              && same.blocks[1].plainText == "alpha 日本語beta", "an outside edit of the marked block keeps the local candidate")
+        same.undo()
+        check(same.blocks[1].plainText == "alpha beta" && !same.canUndo, "Undo after an outside conflict removes the candidate once")
+
+        let removed = show(rows)
+        let doomed = place(2, 6)
+        mark(doomed)
+        removed.applyRemote([removed.blocks[0], removed.blocks[2]])
+        check(removed.blocks.map(\.plainText) == ["North", "South"] && text(2).string == "South"
+              && !removed.hasPendingChanges && !doomed.hasMarkedText() && removed.markedText == nil,
+              "deleting the marked block leaves its neighbours intact")
     }
 
     private func checkCompositionSaves(_ check: (Bool, String) -> Void) async {
