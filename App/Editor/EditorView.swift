@@ -20,6 +20,7 @@ struct EditorView: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         let controller = context.coordinator
+        controller.find = model.pageFind
         controller.onTitleChange = { [model] in model.setTitle($0) }
         controller.onOpenPage = { [model] id in Task { await model.open(id) } }
         controller.titleOfPage = { [model] in model.title(of: $0) }
@@ -192,7 +193,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     let pageInput = PageSelectionInput(frame: .zero)
     private(set) var state: EditorState?
     private(set) var selectedDiagramID: String?
-    private var title = ""
+    private(set) var title = ""
+    weak var find: PageFind? { didSet { find?.editor = self } }
     var generation = -1
 
     var onTitleChange: ((String) -> Void)?
@@ -455,6 +457,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         if let cell = table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? TitleCell, cell.textView.string != newTitle {
             cell.configure(title: newTitle, edited: editedText, controller: self)
         }
+        if !applyingChange { find?.update(afterEdit: true) }
     }
 
     // MARK: The line under the title
@@ -561,7 +564,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
             }
             flushHeights()
         }
-        applyFocus()
+        if find?.editing != true { applyFocus() }
+        find?.update(afterEdit: true)
     }
 
     func applyFocus() {
@@ -726,6 +730,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     /// A diagram's content or height changed: refresh its rows in place.
     func reloadDiagrams() {
+        defer { find?.update(afterEdit: true) }
         guard let state else { return }
         for (i, block) in state.blocks.enumerated() where block.type == .diagram {
             heights[block.id] = nil
@@ -970,6 +975,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         if row == 0 {
             let cell: TitleCell = dequeue("title")
             cell.configure(title: title, edited: editedText, controller: self)
+            find?.paint(cell, blockIndex: -1)
             return cell
         }
         if row == endRow {
@@ -1050,6 +1056,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
 
     private func configure(_ view: NSView, for block: Block, index: Int) {
+        find?.paint(view, blockIndex: index)
         if let row = row(ofBlock: index), let cell = view as? FlippedCell {
             cell.spacing = spacing(at: row)
             cell.pageSelection = highlight(row: row)
@@ -1109,6 +1116,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     func textDidChange(_ notification: Notification) {
         guard let tv = notification.object as? BlockTextView, !tv.hasMarkedText() else { return }
+        defer { find?.update(afterEdit: true) }
         let typedSlash = typedSlashAt
         typedSlashAt = nil
         let after = selection(in: tv)
@@ -1175,6 +1183,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         let range = tv.selectedRange()
         state.focus = selection(in: tv)
         if slashMenu?.session.blockID == tv.blockID, let handled = slashMenuKey(selector) { return handled }
+        if selector == #selector(NSResponder.cancelOperation(_:)), find?.isOpen == true { find?.finish(); return true }
         if navigate(from: tv, command: selector) { return true }
 
         if tv.isTitle {

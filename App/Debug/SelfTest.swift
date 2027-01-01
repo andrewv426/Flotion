@@ -464,6 +464,7 @@ enum SelfTest {
         SelectionWindow.make().checkLinks(check: check, snapshot: snapshot)
         await SelectionWindow.make().checkTypedMarks(check: check, snapshot: snapshot)
         await SelectionWindow.make().checkSelection(check: check, snapshot: snapshot)
+        await checkFind(check: check, snapshot: snapshot)
         if let window = window() { checkClipboard(in: window, check: check, snapshot: snapshot) }
         checkHTMLPaste(check)
         check(model.title == "Getting started", "first launch opens the welcome page")
@@ -1984,6 +1985,8 @@ extension SelfTest {
         record("open 500-block page (median of 6)", percentile(open500, 0.5), budget: 50)
         record("open 5,000-block page (median of 6)", percentile(open5000, 0.5), budget: 150)
         record("open 5,000-block page (worst of 6)", open5000.max() ?? -1, budget: 150)
+
+        record("find in 5,000 blocks (worst key)", await measureFind(model.pageFind), budget: 30)
 
         // A toggle around half of a 5,000-block page, opened and closed.
         if let folder = controller(), let page = try? workspace.createPage(title: "Large toggle"), var blocks = try? workspace.blocks(pageID: large) {

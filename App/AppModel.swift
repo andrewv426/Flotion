@@ -16,10 +16,13 @@ final class AppModel {
 
     var pages: [Page] = []
     var trash: [Page] = []
-    var selectedPageID: String?
+    var selectedPageID: String? {
+        didSet { if oldValue != selectedPageID { pageFind.dismiss() } }
+    }
     var title: String = ""
     var expanded: Set<String> = []
     var showQuickFind = false
+    let pageFind = PageFind()
     /// Text selected in the editor; the AI panel and "Edit with assistant" act on it.
     var selection: EditorSelection?
     @ObservationIgnored private(set) var ai: AIController?

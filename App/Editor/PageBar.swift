@@ -15,7 +15,9 @@ struct PageBar: View {
                     Breadcrumb(model: model, trail: trail)
                 }
                 Spacer(minLength: 0)
-                if let ai = model.ai, !ai.isPanelOpen {
+                if model.pageFind.isOpen {
+                    PageFindField(find: model.pageFind)
+                } else if let ai = model.ai, !ai.isPanelOpen {
                     TextButton(title: "Assistant", help: "Open the assistant (⌘J)") { ai.isPanelOpen = true }
                 }
             }
