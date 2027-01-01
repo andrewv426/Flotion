@@ -194,7 +194,7 @@ private struct FormatCommands: Commands {
         let canLink = format.selection.canLink
         CommandGroup(after: .toolbar) {
             Button("Search Pages") {
-                model.editor?.commitMarkedText?()
+                model.editor?.markedText?.commit()
                 model.showQuickFind.toggle()
             }
             .keyboardShortcut(canLink ? nil : KeyboardShortcut("k"))
@@ -225,7 +225,7 @@ private struct AssistantMenuItem: View {
 
     var body: some View {
         Button(model.ai?.isPanelOpen == true ? "Hide Assistant" : "Show Assistant") {
-            model.editor?.commitMarkedText?()
+            model.editor?.markedText?.commit()
             model.ai?.isPanelOpen.toggle()
         }
         .keyboardShortcut("j")

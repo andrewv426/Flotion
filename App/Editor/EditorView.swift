@@ -373,8 +373,30 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
 
     private func reloadRows() {
+        let previousEnd = endRow
         shownBlocks = blocksToShow()
-        table.reloadData()
+        guard let view = activeTextView, view.hasMarkedText(), !view.isTitle else {
+            table.reloadData()
+            return
+        }
+        let oldRow = table.row(for: view)
+        guard oldRow > 0, let i = state?.index(of: view.blockID), let row = row(ofBlock: i) else {
+            // A deleted block has nowhere to save. Clear its candidate before reusing the view.
+            view.finishComposition()
+            table.reloadData()
+            return
+        }
+        // Replacing the input method's row ends conversion, even when only a neighbour changed.
+        var removed = IndexSet(integersIn: 1..<previousEnd)
+        removed.remove(oldRow)
+        var inserted = IndexSet(integersIn: 1..<endRow)
+        inserted.remove(row)
+        table.beginUpdates()
+        table.removeRows(at: removed, withAnimation: [])
+        table.insertRows(at: inserted, withAnimation: [])
+        table.endUpdates()
+        refreshSpacing(at: row)
+        flushHeights()
     }
 
     /// Adds and removes the rows of blocks that a toggle now shows or hides. Every other row keeps its
@@ -434,7 +456,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         closeSlashMenu()
         clearDiagramSelection()
         linkField?.close(restore: false)
-        self.state?.commitMarkedText?()
+        self.state?.markedText?.commit()
         self.state?.onChange = nil
         self.state = state
         if table.window?.firstResponder === pageInput { table.window?.makeFirstResponder(table) }
@@ -1202,7 +1224,11 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
 
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard let tv = textView as? BlockTextView, !tv.hasMarkedText(), let state else { return false }
+        guard let tv = textView as? BlockTextView, let state else { return false }
+        if tv.hasMarkedText() {
+            // The input method saw the key first. AppKit's fallback would replace the candidate with a tab.
+            return selector == #selector(NSResponder.insertTab(_:)) || selector == #selector(NSResponder.insertBacktab(_:))
+        }
         let range = tv.selectedRange()
         state.focus = selection(in: tv)
         if slashMenu?.session.blockID == tv.blockID, let handled = slashMenuKey(selector) { return handled }

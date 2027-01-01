@@ -43,8 +43,8 @@ public final class EditorState {
         get { selection?.focus }
         set { selection = newValue.map(PageSelection.init) }
     }
-    /// End the view's current input session before saving a departing page.
-    public var commitMarkedText: (() -> Void)?
+    /// The candidate still belongs to the input method until focus leaves or its block changes.
+    public var markedText: (blockID: String, commit: () -> Void)?
     public var onChange: ((EditorChange) -> Void)?
     /// Called whenever there is something new to save.
     public var onDirty: (() -> Void)?
@@ -998,6 +998,12 @@ public final class EditorState {
     /// keeps the local version; the returned ids are those conflicts.
     @discardableResult
     public func applyRemote(_ fresh: [Block]) -> [String] {
+        // A competing text edit follows the same local-wins rule as unsaved typing.
+        if let markedText, let i = index(of: markedText.blockID),
+           let incoming = fresh.first(where: { $0.id == markedText.blockID }),
+           incoming.runs != blocks[i].runs || incoming.type != blocks[i].type {
+            markedText.commit()
+        }
         var conflicts: [String] = []
         let local = Dictionary(uniqueKeysWithValues: blocks.map { ($0.id, $0) })
         var merged: [Block] = []

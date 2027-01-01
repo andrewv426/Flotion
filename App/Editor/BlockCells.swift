@@ -91,7 +91,7 @@ final class BlockTextView: NSTextView {
                 let range = replacementRange.location == NSNotFound ? self.selectedRange() : replacementRange
                 compositionStyle = (range.location, storage.length - range.length, typingAttributes)
             }
-            controller?.state?.commitMarkedText = { [weak self] in self?.finishComposition() }
+            controller?.state?.markedText = (blockID, { [weak self] in self?.finishComposition() })
             NotificationCenter.default.addObserver(self, selector: #selector(windowClosing(_:)),
                                                    name: NSWindow.willCloseNotification, object: window)
         }
@@ -141,7 +141,7 @@ final class BlockTextView: NSTextView {
 
     private func commitComposition() {
         NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
-        controller?.state?.commitMarkedText = nil
+        controller?.state?.markedText = nil
         // AppKit can reuse the previous composition's link, even in another row.
         // Leave candidate styling to the input method until the text is committed.
         if let style = compositionStyle, let storage = textStorage, storage.length > style.outside {

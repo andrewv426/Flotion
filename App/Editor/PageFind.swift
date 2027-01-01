@@ -30,7 +30,7 @@ final class PageFind: NSObject, NSTextFieldDelegate {
 
     func open(moving direction: Int = 0) {
         guard let editor, let state = editor.state else { return }
-        state.commitMarkedText?()
+        state.markedText?.commit()
         if isOpen {
             guard let text = editor.table.window?.firstResponder as? BlockTextView,
                   text.controller === editor, text.selectedRange().length > 0 else {
