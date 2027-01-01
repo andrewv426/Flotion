@@ -88,6 +88,51 @@ extension SelectionWindow {
         fromLink.undo()
         check(fromLink.blocks.count == 2 && fromLink.blocks[0].runs == linked.runs, "combined Undo restores the linked range")
 
+        let refresh = show([linked, Block(.paragraph, "path")])
+        contentView?.addSubview(find.field)
+        find.field.stringValue = "path"
+        find.open()
+        let editing = place(1, 1)
+        compose(japanese, in: editing)
+        var changed = refresh.blocks
+        var above = Block(.paragraph, "path")
+        above.position = 1
+        changed.insert(above, at: 0)
+        changed[2].runs = [TextRun("road")]
+        refresh.applyRemote(changed)
+        displayIfNeeded()
+        check(find.matches.count == 1 && find.current?.blockID == above.id && find.current?.blockIndex == 0 &&
+              text(2) === editing && editing.hasMarkedText() && editing.string == "m日本語ap",
+              "combined Find follows outside edits while a linked row moves during composition")
+        check(EditorController.editLink(in: self) && editor.linkField?.address.stringValue == url &&
+              refresh.blocks[1].runs == [TextRun("m日本語ap", link: url)],
+              "combined link field targets the moved row and commits the candidate")
+        changed = refresh.blocks
+        changed.removeFirst()
+        refresh.applyRemote(changed)
+        check(editor.linkField == nil && find.matches.isEmpty && refresh.blocks[0].runs == [TextRun("m日本語ap", link: url)],
+              "combined another outside edit closes the link field and clears stale Find results")
+        find.dismiss()
+        find.field.removeFromSuperview()
+
+        let titled = show([Block(.paragraph, "North")])
+        editor.table.scrollRowToVisible(0)
+        editor.table.layoutSubtreeIfNeeded()
+        guard let title = (editor.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? TitleCell)?.textView else {
+            return check(false, "combined title available")
+        }
+        makeFirstResponder(title)
+        title.setSelectedRange(NSRange(location: 6, length: 0))
+        compose(japanese, in: title)
+        var fresh = titled.blocks
+        fresh[0].runs = [TextRun("South")]
+        titled.applyRemote(fresh)
+        check(editor.title == "River 日本語walk" && titled.blocks == fresh && titled.markedText == nil,
+              "combined title keeps Japanese when a block changes from outside")
+        titled.undo()
+        check(editor.title == "River walk" && titled.blocks == fresh && !titled.canUndo,
+              "combined title Undo removes the composition once and keeps outside edits")
+
         guard let controller = model.pageFind.editor, let state = model.editor, let main = controller.table.window,
               let i = state.blocks.firstIndex(where: { $0.type.hasText }), let row = controller.row(ofBlock: i) else {
             return check(false, "combined main editor attached")

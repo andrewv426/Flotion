@@ -375,13 +375,13 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     private func reloadRows() {
         let previousEnd = endRow
         shownBlocks = blocksToShow()
-        guard let view = activeTextView, view.hasMarkedText(), !view.isTitle else {
+        guard let view = activeTextView, view.hasMarkedText() else {
             table.reloadData()
             return
         }
         let oldRow = table.row(for: view)
         guard oldRow > 0, let i = state?.index(of: view.blockID), let row = row(ofBlock: i) else {
-            // A deleted block has nowhere to save. Clear its candidate before reusing the view.
+            // Commit the title before row zero is rebuilt. Deleted blocks simply discard the candidate.
             view.finishComposition()
             table.reloadData()
             return
