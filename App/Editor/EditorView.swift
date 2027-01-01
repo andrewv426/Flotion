@@ -216,7 +216,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     /// Measured heights, by block. A row is measured when the table asks for its height, so the
     /// table never has to be corrected about a row it is showing (see `tableView(_:heightOfRow:)`).
-    private var heights: [String: CGFloat] = [:]
+    private var heights: [String: (block: Block, height: CGFloat)] = [:]
     private var staleRows = IndexSet()
     private var flushScheduled = false
     /// Whether the next flush keeps the rows on screen where they are (see `noteHeights`).
@@ -485,11 +485,13 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
                 heights[state.blocks[i].id] = nil
                 if let cell = loadedCell(ofBlock: i) { configure(cell, for: state.blocks[i], index: i) }
                 if let row = row(ofBlock: i) { staleRows.insert(row) }
-                // Numbers of the list items below may have changed too.
-                var j = i + 1
-                while j < state.blocks.count, state.blocks[j].type == .numbered {
-                    if let cell = loadedCell(ofBlock: j) { configure(cell, for: state.blocks[j], index: j) }
-                    j += 1
+            }
+            //nested rows can separate two items in the same list
+            if let first = indexes.min() {
+                table.enumerateAvailableRowViews { rowView, row in
+                    guard let i = self.blockIndex(ofRow: row), i > first, state.blocks[i].type == .numbered,
+                          let cell = rowView.view(atColumn: 0) as? TextBlockCell else { return }
+                    self.configure(cell, for: state.blocks[i], index: i)
                 }
             }
             flushHeights()
@@ -697,12 +699,18 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         return TitleCell.height(textHeight: RichText.height(of: text, width: width, lineHeight: style.lineHeight))
     }
 
+    private func cachedHeight(_ block: Block) -> CGFloat? {
+        guard let saved = heights[block.id], saved.block.type == block.type, saved.block.depth == block.depth,
+              saved.block.runs == block.runs, saved.block.props.diagramID == block.props.diagramID else { return nil }
+        return saved.height
+    }
+
     /// Measures a block and remembers the result, counting the time against `measureSlice`.
     private func measuredHeight(_ block: Block) -> CGFloat {
         let start = CACurrentMediaTime()
         let exact = exactHeight(block)
         measureSpent += CACurrentMediaTime() - start
-        heights[block.id] = exact
+        heights[block.id] = (block, exact)
         return exact
     }
 
@@ -747,7 +755,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
             pendingRows.remove(row)
             guard let i = blockIndex(ofRow: row) else { continue }
             let block = state.blocks[i]
-            guard heights[block.id] == nil else { continue }
+            guard cachedHeight(block) == nil else { continue }
             if abs(measuredHeight(block) - estimatedHeight(block)) > 0.5 { changed.insert(row) }
         }
         noteHeights(changed, holdingPosition: true)
@@ -757,7 +765,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     /// A row that is about to be shown with an estimate still standing (it came on screen before
     /// `settlePendingRows` reached it): measures it and corrects the table after this pass.
     private func settleHeight(_ block: Block, row: Int) {
-        guard heights[block.id] == nil else { return }
+        guard cachedHeight(block) == nil else { return }
         pendingRows.remove(row)
         if abs(measuredHeight(block) - estimatedHeight(block)) > 0.5 {
             staleRows.insert(row)
@@ -872,7 +880,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         }
         guard let i = blockIndex(ofRow: row) else { return 24 }
         let block = state.blocks[i]
-        if let known = heights[block.id] { return known }
+        if let known = cachedHeight(block) { return known }
         // Measured here, the height is right before the row is ever laid out, so there is nothing to
         // correct once it shows.
         if !block.type.hasText || nearRows.contains(row) || canMeasureFarRow() { return measuredHeight(block) }
@@ -1005,6 +1013,9 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     // MARK: Text view delegate
 
     func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+        if let tv = textView as? BlockTextView, !tv.isTitle {
+            guard let state, let i = state.index(of: tv.blockID), state.blocks[i].type.hasText else { return false }
+        }
         typedSlashAt = replacementString == "/" ? range.location : nil
         return true
     }
@@ -1027,9 +1038,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         // A Markdown shortcut may restyle the row; `apply(.rows)` has then already refreshed it.
         let converted = state.setRuns(RichText.runs(from: tv.attributedString()), for: tv.blockID, caret: caret)
         if !converted, let j = state.index(of: tv.blockID) {
-            let exact = exactHeight(state.blocks[j])
-            if heights[tv.blockID] != exact {
-                heights[tv.blockID] = exact
+            let previous = heights[tv.blockID]?.height
+            if measuredHeight(state.blocks[j]) != previous {
                 if let row = row(ofBlock: j) { staleRows.insert(row) }
                 flushHeights()
             }

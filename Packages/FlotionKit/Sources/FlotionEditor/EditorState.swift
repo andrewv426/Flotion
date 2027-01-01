@@ -142,7 +142,7 @@ public final class EditorState {
     /// shortcut changed the block's type (the caller must refresh that row's text).
     @discardableResult
     public func setRuns(_ runs: [TextRun], for id: String, caret: Int) -> Bool {
-        guard let i = index(of: id), blocks[i].runs != runs else { return false }
+        guard let i = index(of: id), blocks[i].type.hasText, blocks[i].runs != runs else { return false }
         typingCheckpoint(id)
         blocks[i].runs = runs
         touch(i)
@@ -363,20 +363,23 @@ public final class EditorState {
 
     public func setType(_ type: BlockType, for id: String) {
         guard let i = index(of: id), blocks[i].type != type else { return }
+        let wasText = blocks[i].type.hasText
         checkpoint()
         blocks[i].type = type
         blocks[i].props = type == .todo ? BlockProps(checked: false) : BlockProps()
         if !type.hasText { blocks[i].runs = [] }
         touch(i)
-        if !type.hasText, i == blocks.count - 1 || !blocks[i + 1].type.hasText {
-            let next = Block(pageID: pageID, type: .paragraph, depth: blocks[i].depth, position: position(after: i))
-            blocks.insert(next, at: i + 1)
-            touch(i + 1)
-            focus = Focus(blockID: next.id, offset: 0)
+        if !type.hasText {
+            if i == blocks.count - 1 || !blocks[i + 1].type.hasText {
+                let next = Block(pageID: pageID, type: .paragraph, depth: blocks[i].depth, position: position(after: i))
+                blocks.insert(next, at: i + 1)
+                touch(i + 1)
+            }
+            focus = Focus(blockID: blocks[i + 1].id, offset: 0)
             changed(.structure)
         } else {
             focus = Focus(blockID: id, offset: min(focus?.offset ?? 0, blocks[i].runs.utf16Count))
-            changed(.rows([i]))
+            changed(wasText ? .rows([i]) : .structure)
         }
     }
 
@@ -437,7 +440,7 @@ public final class EditorState {
     /// One replacement block is spliced into the text; several become following blocks,
     /// with whatever came after the range attached to the last of them.
     public func replaceText(in id: String, range: Range<Int>, with drafts: [Block]) {
-        guard let i = index(of: id), let first = drafts.first else { return }
+        guard let i = index(of: id), blocks[i].type.hasText, let first = drafts.first else { return }
         checkpoint()
         let (head, rest) = blocks[i].runs.splitUTF16(at: range.lowerBound)
         let tail = rest.droppingUTF16Prefix(range.upperBound - range.lowerBound)
