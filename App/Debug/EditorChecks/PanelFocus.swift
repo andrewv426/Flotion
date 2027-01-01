@@ -165,6 +165,31 @@ extension SelfTest {
                   "closing \(search ? "search" : "the assistant") returns the selection across blocks")
         }
 
+        // A second Undo after clearing the field must leave the edit behind the panel alone.
+        window.makeFirstResponder(note)
+        note.setSelectedRange(caret)
+        note.insertText("Q", replacementRange: caret)
+        let edited = state.blocks[0].plainText
+        check(edited == "Q" + original, "the note has an edit to undo")
+        for search in [true, false] {
+            ai.draft = ""
+            if search { model.showQuickFind = true } else { ai.isPanelOpen = true }
+            await update()
+            if fieldEditor() != nil { window.key("w", 13) }
+            await update()
+            model.undo(in: window)
+            model.undo(in: window)
+            check(fieldEditor()?.string == "" && state.blocks[0].plainText == edited,
+                  "Undo twice in \(search ? "search" : "chat") leaves the note unchanged")
+            model.redo(in: window)
+            check(fieldEditor()?.string == "w" && state.blocks[0].plainText == edited,
+                  "Redo restores only the \(search ? "query" : "draft")")
+            if search { model.showQuickFind = false } else { ai.isPanelOpen = false }
+            await update()
+        }
+        model.undo(in: window)
+        check(state.blocks[0].plainText == original, "Undo in the note still removes its edit")
+
         // The loaded page is the second result. Give the outgoing note its own identity
         // so Return must load the page from the workspace, even with just one saved page.
         guard let page = model.pages.first(where: { $0.id == model.selectedPageID }) else {

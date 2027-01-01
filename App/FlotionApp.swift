@@ -160,9 +160,9 @@ struct FlotionApp: App {
                     .keyboardShortcut("e", modifiers: [.command, .shift])
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { model.editor?.undo() }
+                Button("Undo") { model.undo(in: NSApp.keyWindow) }
                     .keyboardShortcut("z")
-                Button("Redo") { model.editor?.redo() }
+                Button("Redo") { model.redo(in: NSApp.keyWindow) }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
             }
             CommandGroup(after: .pasteboard) {
@@ -181,6 +181,25 @@ struct FlotionApp: App {
 
         Settings {
             SettingsView(model: model)
+        }
+    }
+}
+
+extension AppModel {
+    // A field editor owns its entire undo history, including the empty stack.
+    func undo(in window: NSWindow?) {
+        if let text = window?.firstResponder as? NSTextView, text.isFieldEditor {
+            text.undoManager?.undo()
+        } else {
+            editor?.undo()
+        }
+    }
+
+    func redo(in window: NSWindow?) {
+        if let text = window?.firstResponder as? NSTextView, text.isFieldEditor {
+            text.undoManager?.redo()
+        } else {
+            editor?.redo()
         }
     }
 }
