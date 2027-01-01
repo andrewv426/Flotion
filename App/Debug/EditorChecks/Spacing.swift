@@ -66,6 +66,17 @@ extension SelfTest {
                 check(abs(position - baseline) <= 0.25, "\(type) aligns with the first line at depth \(depth)")
             }
         }
+
+        for type in BlockType.allCases {
+            check(Theme.titleRowBottom + Theme.topPadding(for: type, after: nil) == 17,
+                  "The first \(type) starts 17 pt below the edited line")
+        }
+        for (first, next, gap) in [(BlockType.bullet, BlockType.bullet, 2), (.numbered, .numbered, 2),
+                                   (.todo, .todo, 2), (.quote, .quote, 4), (.heading1, .heading2, 10),
+                                   (.heading1, .heading3, 10), (.heading2, .heading3, 10), (.paragraph, .paragraph, 6)] {
+            check(Theme.style(for: first).bottom + Theme.topPadding(for: next, after: first) == CGFloat(gap),
+                  "\(gap) pt between \(first) and \(next)")
+        }
     }
 }
 #endif

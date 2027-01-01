@@ -203,7 +203,7 @@ final class TextBlockCell: FlippedCell {
     private func applyLayerColors() {
         withEffectiveAppearance {
             backdrop.layer?.backgroundColor = Theme.wash.cgColor
-            bar.layer?.backgroundColor = Theme.accent.cgColor
+            bar.layer?.backgroundColor = Theme.secondary.cgColor
             bullet.layer?.backgroundColor = Theme.secondary.cgColor
         }
     }
@@ -270,7 +270,7 @@ final class TextBlockCell: FlippedCell {
                 number.setFrameOrigin(NSPoint(x: right - number.frame.width, y: baseline - number.firstBaselineOffsetFromTop))
             }
         }
-        bar.frame = NSRect(x: markerX, y: style.top - 2, width: 2, height: textHeight + 4)
+        bar.frame = NSRect(x: markerX, y: 0, width: 2, height: bounds.height)
         backdrop.frame = NSRect(x: markerX, y: 4, width: column.width - CGFloat(block.depth) * Theme.indentStep, height: bounds.height - 8)
     }
 
@@ -527,7 +527,7 @@ final class StaticBlockCell: FlippedCell {
         super.layout()
         let column = Theme.contentColumn(in: bounds.width)
         let x = column.x + CGFloat(block.depth) * Theme.indentStep
-        line.frame = NSRect(x: x, y: (bounds.height / 2).rounded(), width: column.width - (x - column.x), height: 1)
+        line.frame = NSRect(x: x, y: Theme.dividerPadding, width: column.width - (x - column.x), height: 1)
         label.frame = NSRect(x: x, y: 3, width: min(label.intrinsicContentSize.width, column.width - (x - column.x)), height: bounds.height - 6)
     }
 

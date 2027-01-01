@@ -161,9 +161,9 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
     }
 
     /// Space above the caption, the caption line with the gap under it, and space below the drawing.
-    private static let top: CGFloat = 12
+    private static let top = Theme.figurePadding
     private static let caption: CGFloat = 28
-    private static let bottom: CGFloat = 8
+    private static let bottom = Theme.figurePadding
     /// How far the selection reaches beyond the figure.
     private static let selectionOutset = NSSize(width: 12, height: 8)
 

@@ -76,7 +76,8 @@ enum Theme {
     private static let heading3 = BlockStyle(font: .systemFont(ofSize: 17, weight: .semibold), lineHeight: 24, top: 16, bottom: 3,
                                              boldFont: .systemFont(ofSize: 17, weight: .heavy))
     private static let code = BlockStyle(font: .monospacedSystemFont(ofSize: 13.5, weight: .regular), lineHeight: 21, top: 14, bottom: 14)
-    private static let quote = BlockStyle(font: serif(17), lineHeight: 26, top: 6, bottom: 6)
+    private static let quote = BlockStyle(font: serif(17), lineHeight: 26, top: 2, bottom: 2)
+    private static let list = BlockStyle(font: body.font, lineHeight: body.lineHeight, top: 1, bottom: 1)
     private static let body = BlockStyle(font: .systemFont(ofSize: 16), lineHeight: 25, top: 3, bottom: 3)
 
     static func style(for type: BlockType) -> BlockStyle {
@@ -86,7 +87,23 @@ enum Theme {
         case .heading3: heading3
         case .code: code
         case .quote: quote
+        case .bullet, .numbered, .todo: list
         default: body
+        }
+    }
+
+    static let figurePadding: CGFloat = 10
+    static let dividerPadding: CGFloat = 12
+
+    /// Padding above the content, given the previous visible row. Nil means the edited line.
+    static func topPadding(for type: BlockType, after previous: BlockType?) -> CGFloat {
+        guard let previous else { return 17 - titleRowBottom }
+        switch (previous, type) {
+        case (.heading1, .heading2), (.heading1, .heading3), (.heading2, .heading3):
+            return 10 - style(for: previous).bottom
+        case (_, .divider): return dividerPadding
+        case (_, .diagram): return figurePadding
+        default: return style(for: type).top
         }
     }
 
