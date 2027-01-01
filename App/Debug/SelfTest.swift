@@ -464,6 +464,7 @@ enum SelfTest {
         SelectionWindow.make().checkLinks(check: check, snapshot: snapshot)
         await SelectionWindow.make().checkTypedMarks(check: check, snapshot: snapshot)
         await SelectionWindow.make().checkCombined(model: model, check: check)
+        await checkPanelFocus(check)
         await SelectionWindow.make().checkSelection(check: check, snapshot: snapshot)
         await checkFind(check: check, snapshot: snapshot)
         if let window = window() { checkClipboard(in: window, check: check, snapshot: snapshot) }

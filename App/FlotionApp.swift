@@ -245,6 +245,12 @@ struct RootView: View {
     let model: AppModel
     let showsSidebar: Bool
 
+    private func restoreEditorFocus() {
+        guard !model.showQuickFind, let editor = model.pageFind.editor else { return }
+        editor.syncPageSelection()
+        editor.applyFocus()
+    }
+
     var body: some View {
         if let error = model.startupError {
             Text(error).padding(40)
@@ -270,6 +276,7 @@ struct RootView: View {
                     Rectangle().fill(Color(nsColor: Theme.rule)).frame(width: 1)
                     AIPanelView(model: model, ai: ai)
                         .frame(width: Theme.assistantWidth)
+                        .onDisappear(perform: restoreEditorFocus)
                 }
             }
             .overlay(alignment: .top) {
@@ -279,6 +286,7 @@ struct RootView: View {
                             .contentShape(Rectangle())
                             .onTapGesture { model.showQuickFind = false }
                         QuickFindView(model: model).padding(.top, 110)
+                            .onDisappear(perform: restoreEditorFocus)
                     }
                 }
             }
