@@ -96,6 +96,36 @@ extension SelfTest {
         drag(start, Array(repeating: below, count: 12))
         check(table.visibleRect.minY > origin && many.selection?.spansBlocks == true, "drag past the edge scrolls a long page")
         check(editor.cellsCreated < 100, "drag keeps unloaded rows out of the view hierarchy")
+
+        func key(_ chars: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                         context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
+            window.sendEvent(event)
+        }
+        place(1, 0)
+        let count = editor.cellsCreated
+        key("a", 0, .command)
+        check(many.focus?.length == 12, "Command A selects the line")
+        key("a", 0, .command)
+        check(many.selectedBlocks?.blocks.count == 5000 && editor.cellsCreated == count, "Command A twice selects the page without loading rows")
+
+        let arrows: [(String, UInt16)] = [("\u{f702}", 123), ("\u{f703}", 124), ("\u{f700}", 126), ("\u{f701}", 125)]
+        for flags: NSEvent.ModifierFlags in [[.shift], [.shift, .option], [.shift, .command]] {
+            for (chars, code) in arrows {
+                let forward = code == 124 || code == 125
+                let state = show(rows)
+                place(3, forward ? 11 : 0)
+                key(chars, code, flags.union([.function, .numericPad]))
+                check(state.selection?.spansBlocks == true, "Shift arrow \(code) with modifiers \(flags.rawValue) crosses the edge")
+                key(chars, code, [.function, .numericPad])
+                check(state.focus?.length == 0, "plain arrow collapses a range")
+            }
+        }
+        let escape = show(rows)
+        drag(a, [b])
+        key("\u{1b}", 53)
+        check(escape.focus?.length == 0, "Escape leaves one caret")
     }
 }
 #endif

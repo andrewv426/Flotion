@@ -12,7 +12,16 @@ extension BlockTextView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if !handleLineBreak(event) { super.keyDown(with: event) }
+        if controller?.selectionKey(event, from: self) == true || handleLineBreak(event) { return }
+        let start = controller?.state?.selection?.anchor
+        super.keyDown(with: event)
+        //NSTextView reports only the sorted range. Keep the fixed end for the next Shift arrow.
+        if event.modifierFlags.contains(.shift), (123...126).contains(event.keyCode),
+           let start, start.blockID == blockID, window?.firstResponder === self {
+            let range = selectedRange()
+            let end = start.offset == range.location ? NSMaxRange(range) : range.location
+            controller?.state?.select(from: start, to: TextPoint(blockID: blockID, offset: end))
+        }
     }
 
     override func interpretKeyEvents(_ events: [NSEvent]) {
@@ -20,11 +29,11 @@ extension BlockTextView {
         super.interpretKeyEvents(events)
     }
 
-    fileprivate func caretRect(at offset: Int) -> NSRect {
+    func caretRect(at offset: Int) -> NSRect {
         firstRect(forCharacterRange: NSRange(location: offset, length: 0), actualRange: nil)
     }
 
-    fileprivate func insertion(atX x: CGFloat, y: CGFloat) -> Int {
+    func insertion(atX x: CGFloat, y: CGFloat) -> Int {
         guard let window else { return 0 }
         let point = window.convertPoint(fromScreen: NSPoint(x: x, y: y))
         return characterIndexForInsertion(at: convert(point, from: nil))
@@ -80,7 +89,7 @@ extension EditorController {
         return false
     }
 
-    private func textRow(from row: Int, direction: Int) -> Int? {
+    func textRow(from row: Int, direction: Int) -> Int? {
         guard let state else { return nil }
         var next = row + direction
         while let i = blockIndex(ofRow: next) {
