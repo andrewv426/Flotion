@@ -172,7 +172,7 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         let column = Theme.contentColumn(in: bounds.width)
         let x = column.x + CGFloat(depth) * Theme.indentStep
         let width = column.width - (x - column.x)
-        let captionY = Self.top
+        let captionY = Self.top + spacing.topChange
         numberLabel.sizeToFit()
         titleLabel.sizeToFit()
         // Labels draw their text 2 pt in from their frames. The two fonts differ, so the title is placed by
@@ -182,10 +182,12 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         let titleX = numberLabel.frame.maxX + 3
         titleLabel.frame = NSRect(x: titleX, y: baseline - titleLabel.firstBaselineOffsetFromTop,
                                   width: max(0, x + width - titleX), height: titleLabel.frame.height)
-        frameView.frame = NSRect(x: x, y: Self.top + Self.caption, width: width, height: bounds.height - Self.top - Self.caption - Self.bottom)
+        frameView.frame = NSRect(x: x, y: captionY + Self.caption, width: width,
+                                 height: bounds.height - captionY - Self.caption - Self.bottom - spacing.bottomChange)
             .insetBy(dx: frameless ? -DiagramTemplate.flowBleed : 0, dy: 0)
         selectionView.frame = NSRect(x: x, y: captionY, width: width, height: frameView.frame.maxY - captionY)
             .insetBy(dx: -Self.selectionOutset.width, dy: -Self.selectionOutset.height)
+            .intersection(bounds)
         if selectionView.frame.minX - 28 >= 4 {
             actionsButton.frame = NSRect(x: selectionView.frame.minX - 28, y: captionY - 2, width: 24, height: 22)
         } else {

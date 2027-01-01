@@ -314,6 +314,21 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         shownBlocks.indices.contains(row - 1) ? shownBlocks[row - 1] : nil
     }
 
+    private func spacing(at row: Int) -> Theme.BlockSpacing {
+        guard let state, let index = blockIndex(ofRow: row) else { return Theme.BlockSpacing() }
+        let previous = blockIndex(ofRow: row - 1).map { state.blocks[$0] }
+        let next = blockIndex(ofRow: row + 1).map { state.blocks[$0].type }
+        return Theme.spacing(for: state.blocks[index].type, after: previous, before: next)
+    }
+
+    /// A neighbour changed. Keep the text, selection and intrinsic height intact.
+    private func refreshSpacing(at row: Int) {
+        guard blockIndex(ofRow: row) != nil else { return }
+        let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? FlippedCell
+        cell?.spacing = spacing(at: row)
+        staleRows.insert(row)
+    }
+
     /// Nil for a block inside a closed toggle.
     private func row(ofBlock i: Int) -> Int? {
         var low = 0, high = shownBlocks.count
@@ -356,6 +371,12 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         table.removeRows(at: removed, withAnimation: [])
         table.insertRows(at: IndexSet(after.subtracting(before).compactMap(row(ofBlock:))), withAnimation: [])
         table.endUpdates()
+        // At either edge of a folded range, the adjacent visible block just changed.
+        for range in before.symmetricDifference(after).rangeView {
+            if let i = after.integerLessThan(range.lowerBound), let row = row(ofBlock: i) { refreshSpacing(at: row) }
+            if let i = after.integerGreaterThanOrEqualTo(range.upperBound), let row = row(ofBlock: i) { refreshSpacing(at: row) }
+        }
+        flushHeights()
         refreshNearRows()
     }
 
@@ -495,7 +516,11 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
             for i in indexes where state.blocks.indices.contains(i) {
                 heights[state.blocks[i].id] = nil
                 if let cell = loadedCell(ofBlock: i) { configure(cell, for: state.blocks[i], index: i) }
-                if let row = row(ofBlock: i) { staleRows.insert(row) }
+                if let row = row(ofBlock: i) {
+                    staleRows.insert(row)
+                    refreshSpacing(at: row - 1)
+                    refreshSpacing(at: row + 1)
+                }
             }
             //nested rows can separate two items in the same list
             if let first = indexes.min() {
@@ -693,7 +718,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     private func staticHeight(_ block: Block) -> CGFloat {
         switch block.type {
-        case .divider: 25
+        case .divider: 2 * Theme.dividerPadding + 1
         case .diagram: DiagramBlockCell.rowHeight(for: block.props.diagramID.flatMap(diagram),
                                                   width: Theme.contentColumn(in: table.bounds.width).width - CGFloat(block.depth) * Theme.indentStep)
         default: 36
@@ -898,13 +923,15 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         }
         guard let i = blockIndex(ofRow: row) else { return 24 }
         let block = state.blocks[i]
-        if let known = cachedHeight(block) { return known }
+        let spacing = spacing(at: row)
+        let adjustment = spacing.topChange + spacing.bottomChange
+        if let known = cachedHeight(block) { return known + adjustment }
         // Measured here, the height is right before the row is ever laid out, so there is nothing to
         // correct once it shows.
-        if !block.type.hasText || nearRows.contains(row) || canMeasureFarRow() { return measuredHeight(block) }
+        if !block.type.hasText || nearRows.contains(row) || canMeasureFarRow() { return measuredHeight(block) + adjustment }
         pendingRows.insert(row)
         scheduleSettle()
-        return estimatedHeight(block)
+        return estimatedHeight(block) + adjustment
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -992,6 +1019,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
 
     private func configure(_ view: NSView, for block: Block, index: Int) {
+        if let row = row(ofBlock: index) { (view as? FlippedCell)?.spacing = spacing(at: row) }
         if let cell = view as? TextBlockCell {
             cell.configure(block, number: block.type == .numbered ? (state?.listNumber(at: index) ?? 1) : 0, controller: self)
         } else if let cell = view as? DiagramBlockCell {
@@ -1070,9 +1098,16 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         let converted = state.setRuns(RichText.runs(from: tv.attributedString()), for: tv.blockID, caret: caret,
                                       selectionLength: after.length, replacing: before, edit: edit)
         if !converted, let j = state.index(of: tv.blockID) {
-            let previous = heights[tv.blockID]?.height
-            if measuredHeight(state.blocks[j]) != previous {
-                if let row = row(ofBlock: j) { staleRows.insert(row) }
+            let previous = heights[tv.blockID]
+            let height = measuredHeight(state.blocks[j])
+            if let row = row(ofBlock: j) {
+                if height != previous?.height { staleRows.insert(row) }
+                if let next = blockIndex(ofRow: row + 1) {
+                    let type = state.blocks[next].type
+                    if Theme.topPadding(for: type, after: previous?.block) != Theme.topPadding(for: type, after: state.blocks[j]) {
+                        refreshSpacing(at: row + 1)
+                    }
+                }
                 flushHeights()
             }
         }

@@ -157,6 +157,10 @@ final class BlockTextView: NSTextView {
 }
 
 class FlippedCell: NSTableCellView {
+    var spacing = Theme.BlockSpacing() {
+        didSet { if spacing != oldValue { needsLayout = true } }
+    }
+
     override var isFlipped: Bool { true }
 }
 
@@ -240,8 +244,10 @@ final class TextBlockCell: FlippedCell {
         let column = Theme.contentColumn(in: bounds.width)
         let inset = Theme.textInset(for: block)
         let textX = column.x + inset
-        let textHeight = bounds.height - style.top - style.bottom
-        blockTextView.placeText(in: NSRect(x: textX, y: style.top, width: column.width - inset - (block.type == .code ? 16 : 0), height: textHeight))
+        let top = style.top + spacing.topChange
+        let bottom = style.bottom + spacing.bottomChange
+        let textHeight = bounds.height - top - bottom
+        blockTextView.placeText(in: NSRect(x: textX, y: top, width: column.width - inset - (block.type == .code ? 16 : 0), height: textHeight))
         let markerX = column.x + CGFloat(block.depth) * Theme.indentStep
         if !bullet.isHidden || !number.isHidden || !checkbox.isHidden || !arrow.isHidden {
             let layout = blockTextView.textLayoutManager
@@ -252,7 +258,7 @@ final class TextBlockCell: FlippedCell {
                     return false
                 }
             }
-            let baseline = style.top + origin - style.baselineOffset
+            let baseline = top + origin - style.baselineOffset
             let middle = baseline - style.font.xHeight / 2
             bullet.frame = NSRect(x: markerX + 6, y: middle - 2.5, width: 5, height: 5)
             checkbox.frame = NSRect(x: markerX - 1.5, y: middle - 9, width: 18, height: 18)
@@ -270,8 +276,16 @@ final class TextBlockCell: FlippedCell {
                 number.setFrameOrigin(NSPoint(x: right - number.frame.width, y: baseline - number.firstBaselineOffsetFromTop))
             }
         }
-        bar.frame = NSRect(x: markerX, y: 0, width: 2, height: bounds.height)
-        backdrop.frame = NSRect(x: markerX, y: 4, width: column.width - CGFloat(block.depth) * Theme.indentStep, height: bounds.height - 8)
+        if !bar.isHidden {
+            let start = spacing.joinsQuoteAbove ? 0 : top
+            let end = spacing.joinsQuoteBelow ? bounds.height : bounds.height - bottom
+            bar.frame = NSRect(x: markerX, y: start, width: 2, height: end - start)
+        }
+        if !backdrop.isHidden {
+            backdrop.frame = NSRect(x: markerX, y: top - Theme.codeInset,
+                                    width: column.width - CGFloat(block.depth) * Theme.indentStep,
+                                    height: textHeight + 2 * Theme.codeInset)
+        }
     }
 
     @objc private func toggleCheckbox() {
@@ -527,8 +541,11 @@ final class StaticBlockCell: FlippedCell {
         super.layout()
         let column = Theme.contentColumn(in: bounds.width)
         let x = column.x + CGFloat(block.depth) * Theme.indentStep
-        line.frame = NSRect(x: x, y: Theme.dividerPadding, width: column.width - (x - column.x), height: 1)
-        label.frame = NSRect(x: x, y: 3, width: min(label.intrinsicContentSize.width, column.width - (x - column.x)), height: bounds.height - 6)
+        line.frame = NSRect(x: x, y: Theme.dividerPadding + spacing.topChange, width: column.width - (x - column.x), height: 1)
+        let style = Theme.style(for: .pageLink)
+        let top = style.top + spacing.topChange
+        label.frame = NSRect(x: x, y: top, width: min(label.intrinsicContentSize.width, column.width - (x - column.x)),
+                             height: bounds.height - top - style.bottom - spacing.bottomChange)
     }
 
     override func resetCursorRects() {

@@ -102,24 +102,79 @@ enum Theme {
     static let figurePadding: CGFloat = 10
     static let dividerPadding: CGFloat = 12
 
-    /// Padding above the content, given the previous visible row. Nil means the edited line.
-    static func topPadding(for type: BlockType, after previous: BlockType?) -> CGFloat {
-        guard let previous else { return 17 - titleRowBottom }
-        switch (previous, type) {
-        case (.heading1, .heading2), (.heading1, .heading3), (.heading2, .heading3):
-            return 10 - style(for: previous).bottom
-        case (_, .divider): return dividerPadding
-        case (_, .diagram): return figurePadding
-        default: return style(for: type).top
+    static let codeInset: CGFloat = 10
+    private static let groupGap: CGFloat = 10
+
+    /// Changes to a block's own padding, kept separate from its cached height.
+    struct BlockSpacing: Equatable {
+        var topChange: CGFloat = 0
+        var bottomChange: CGFloat = 0
+        var joinsQuoteAbove = false
+        var joinsQuoteBelow = false
+    }
+
+    private static func isList(_ type: BlockType) -> Bool {
+        type == .bullet || type == .numbered || type == .todo
+    }
+
+    private static func isGroup(_ type: BlockType) -> Bool {
+        type == .quote || isList(type)
+    }
+
+    // Measure code from the edge of its fill. The inset inside it stays fixed.
+    private static func outerPadding(_ type: BlockType) -> (top: CGFloat, bottom: CGFloat) {
+        switch type {
+        case .divider: return (dividerPadding, dividerPadding)
+        case .diagram: return (figurePadding, figurePadding)
+        case .code: return (code.top - codeInset, code.bottom - codeInset)
+        default:
+            let style = style(for: type)
+            return (style.top, style.bottom)
         }
+    }
+
+    private static func bottomPadding(for type: BlockType, before next: BlockType?) -> CGFloat {
+        let bottom = outerPadding(type).bottom
+        // Leave room in the next row even after a figure or rule with a wide margin.
+        return next.map(isGroup) == true ? min(bottom, groupGap / 2) : bottom
+    }
+
+    /// Space above the visible content, given the previous visible block.
+    static func topPadding(for type: BlockType, after previous: Block?) -> CGFloat {
+        guard let previous else { return 17 - titleRowBottom }
+        let above = previous.type
+        if isList(type) {
+            switch above {
+            case .heading1, .heading2, .heading3: return body.top
+            case .paragraph where previous.runs.last?.text.last == ":": return body.top
+            default: break
+            }
+        }
+        switch (above, type) {
+        case (.heading1, .heading2), (.heading1, .heading3), (.heading2, .heading3):
+            return 10 - style(for: above).bottom
+        default:
+            if above != type && (isGroup(above) || isGroup(type)) {
+                return groupGap - bottomPadding(for: above, before: type)
+            }
+            return outerPadding(type).top
+        }
+    }
+
+    static func spacing(for type: BlockType, after previous: Block?, before next: BlockType?) -> BlockSpacing {
+        let own = outerPadding(type)
+        return BlockSpacing(topChange: topPadding(for: type, after: previous) - own.top,
+                            bottomChange: bottomPadding(for: type, before: next) - own.bottom,
+                            joinsQuoteAbove: type == .quote && previous?.type == .quote,
+                            joinsQuoteBelow: type == .quote && next == .quote)
     }
 
     /// The "Edited today at 14:02" line under the title: its font, line and the gap above it.
     static let metaFont = NSFont.systemFont(ofSize: 12.5)
     static let metaLineHeight: CGFloat = 18
     static let metaGap: CGFloat = 4
-    /// Below the meta line, before the first block.
-    static let titleRowBottom: CGFloat = 14
+    /// The title takes 9 of the 17 pt gap so a first figure has 8 pt for its selection outline.
+    static let titleRowBottom: CGFloat = 9
 
     /// The figure number and the figure's title above every diagram.
     static let figureNumberFont = serif(13, weight: .medium)

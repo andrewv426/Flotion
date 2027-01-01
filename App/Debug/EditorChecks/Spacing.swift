@@ -74,7 +74,7 @@ extension SelfTest {
         for (first, next, gap) in [(BlockType.bullet, BlockType.bullet, 2), (.numbered, .numbered, 2),
                                    (.todo, .todo, 2), (.quote, .quote, 4), (.heading1, .heading2, 10),
                                    (.heading1, .heading3, 10), (.heading2, .heading3, 10), (.paragraph, .paragraph, 6)] {
-            check(Theme.style(for: first).bottom + Theme.topPadding(for: next, after: first) == CGFloat(gap),
+            check(Theme.style(for: first).bottom + Theme.topPadding(for: next, after: Block(type: first)) == CGFloat(gap),
                   "\(gap) pt between \(first) and \(next)")
         }
 
