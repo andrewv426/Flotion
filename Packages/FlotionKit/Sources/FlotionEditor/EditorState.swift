@@ -18,7 +18,7 @@ public struct Focus: Equatable, Sendable {
 }
 
 public enum TextEdit: Sendable {
-    case typing, formatting, paste
+    case typing, formatting, paste, lineBreak
 }
 
 public enum EditorChange: Equatable, Sendable {
@@ -304,6 +304,19 @@ public final class EditorState {
         blocks.insert(next, at: at)
         touch(at)
         focus = Focus(blockID: at == i ? toggle.id : next.id, offset: 0)
+        changed(.structure)
+    }
+
+    /// Join the next visible text block without deleting a static block or a hidden line.
+    public func deleteForwardAtEnd(_ id: String) {
+        guard let i = index(of: id), blocks[i].type.hasText else { return }
+        let next = blocks[i].props.collapsed == true ? blocks.contents(at: i).upperBound : i + 1
+        guard blocks.indices.contains(next), blocks[next].type.hasText else { return }
+        focus = Focus(blockID: id, offset: blocks[i].runs.utf16Count)
+        beginCommand()
+        blocks[i].runs = (blocks[i].runs + blocks[next].runs).normalized()
+        touch(i)
+        remove(at: next)
         changed(.structure)
     }
 

@@ -459,6 +459,7 @@ enum SelfTest {
         snapshot("01-launch")
         if let window = window() { checkHiddenText(in: window, check: check, snapshot: snapshot) }
         if let window = window() { checkEditorUndo(in: window, check: check, snapshot: snapshot) }
+        if let window = window() { checkBlockKeys(in: window, check: check, snapshot: snapshot) }
         check(model.title == "Getting started", "first launch opens the welcome page")
         check((model.editor?.blocks.count ?? 0) == 10, "welcome page has its 10 blocks")
         let welcomeID = model.selectedPageID
@@ -747,10 +748,10 @@ enum SelfTest {
                     if let tv = previous?.blockTextView {
                         w.makeFirstResponder(tv)
                         tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
-                        key(#selector(NSResponder.moveDown(_:)))
+                        key(#selector(NSResponder.deleteForward(_:)))
                     }
                     check(controller.selectedDiagramID == diagram.id && w.firstResponder === table,
-                          "Down from text selects the whole diagram")
+                          "Forward Delete from text selects the whole diagram")
                     pressDiagramKey("\u{1B}", code: 53, in: table)
                     check(controller.selectedDiagramID == nil && responder() === previous?.blockTextView,
                           "Escape clears the diagram selection and returns to text")

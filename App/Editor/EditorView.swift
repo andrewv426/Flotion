@@ -216,6 +216,8 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     private var typedSlashAt: Int?
     private var selectionBeforeEdit: Focus?
     fileprivate var isPasting = false
+    private var insertingBreak = false
+    var verticalColumn: CGFloat?
     private var applyingChange = false
 
     /// Measured heights, by block. A row is measured when the table asks for its height, so the
@@ -311,7 +313,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     /// and keeps them, hundreds for a long toggle.
     private var shownBlocks: [Int] = []
 
-    private func blockIndex(ofRow row: Int) -> Int? {
+    func blockIndex(ofRow row: Int) -> Int? {
         shownBlocks.indices.contains(row - 1) ? shownBlocks[row - 1] : nil
     }
 
@@ -331,7 +333,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
 
     /// Nil for a block inside a closed toggle.
-    private func row(ofBlock i: Int) -> Int? {
+    func row(ofBlock i: Int) -> Int? {
         var low = 0, high = shownBlocks.count
         while low < high {
             let middle = (low + high) / 2
@@ -414,6 +416,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         clearDiagramSelection()
         self.state?.onChange = nil
         self.state = state
+        verticalColumn = nil
         selectionBeforeEdit = nil
         self.title = title
         self.editedAt = editedAt
@@ -1094,7 +1097,10 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         let after = selection(in: tv)
         let before = selectionBeforeEdit ?? after
         //formatting updates the text storage directly and calls didChangeText
-        let edit: TextEdit = isPasting ? .paste : selectionBeforeEdit == nil ? .formatting : .typing
+        let edit: TextEdit
+        if insertingBreak { edit = .lineBreak }
+        else if isPasting { edit = .paste }
+        else { edit = selectionBeforeEdit == nil ? .formatting : .typing }
         selectionBeforeEdit = nil
         if tv.isTitle {
             state?.editTitle(from: title, to: tv.string, replacing: before, after: after, edit: edit)
@@ -1135,6 +1141,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     func textViewDidChangeSelection(_ notification: Notification) {
         guard let tv = notification.object as? BlockTextView else { return }
+        verticalColumn = nil
         if !applyingChange, table.window?.firstResponder === tv {
             state?.focus = selection(in: tv)
         }
@@ -1143,33 +1150,31 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
 
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard let tv = textView as? BlockTextView, let state else { return false }
+        guard let tv = textView as? BlockTextView, !tv.hasMarkedText(), let state else { return false }
         let range = tv.selectedRange()
         state.focus = selection(in: tv)
+        if slashMenu?.session.blockID == tv.blockID, let handled = slashMenuKey(selector) { return handled }
+        if navigate(from: tv, command: selector) { return true }
 
         if tv.isTitle {
-            if selector == #selector(NSResponder.moveDown(_:)),
-               let first = state.blocks.first(where: { $0.type.hasText || $0.type == .diagram }) {
-                focusBlock(first.id, direction: 1)
-                return true
+            guard selector == #selector(NSResponder.insertNewline(_:)) || selector == #selector(NSResponder.insertTab(_:)) else { return false }
+            if let first = state.blocks.first(where: { $0.type.hasText }) {
+                state.focus = Focus(blockID: first.id, offset: 0)
+                applyFocus()
+            } else {
+                state.insertBlock(Block(type: .paragraph), after: nil)
             }
-            if selector == #selector(NSResponder.insertNewline(_:)) || selector == #selector(NSResponder.moveDown(_:)) || selector == #selector(NSResponder.insertTab(_:)) {
-                if let first = state.blocks.first(where: { $0.type.hasText }) {
-                    state.focus = Focus(blockID: first.id, offset: 0)
-                    applyFocus()
-                } else {
-                    state.insertBlock(Block(type: .paragraph), after: nil)
-                }
-                return true
-            }
-            return false
+            return true
         }
-
-        if slashMenu?.session.blockID == tv.blockID, let handled = slashMenuKey(selector) { return handled }
 
         let id = tv.blockID
         let isCode = state.index(of: id).map { state.blocks[$0].type == .code } ?? false
         switch selector {
+        case #selector(NSResponder.insertLineBreak(_:)):
+            insertingBreak = true
+            defer { insertingBreak = false }
+            tv.insertText("\n", replacementRange: range)
+            return true
         case #selector(NSResponder.insertNewline(_:)):
             if isCode { return false }
             state.split(id, at: range.location, replacing: range.length)
@@ -1185,12 +1190,12 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         case #selector(NSResponder.insertBacktab(_:)):
             state.outdent(id)
             return true
-        case #selector(NSResponder.moveUp(_:)):
-            guard tv.caretIsOnEdgeLine(first: true) else { return false }
-            return moveFromBlock(id, direction: -1)
-        case #selector(NSResponder.moveDown(_:)):
-            guard tv.caretIsOnEdgeLine(first: false) else { return false }
-            return moveFromBlock(id, direction: 1)
+        case #selector(NSResponder.deleteForward(_:)):
+            guard range.length == 0, range.location == tv.string.utf16.count,
+                  let row = state.index(of: id).flatMap(row(ofBlock:)), let next = blockIndex(ofRow: row + 1) else { return false }
+            if state.blocks[next].type == .diagram { return selectDiagram(state.blocks[next].id) }
+            state.deleteForwardAtEnd(id)
+            return true
         default:
             return false
         }
