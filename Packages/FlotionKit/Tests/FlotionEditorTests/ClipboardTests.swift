@@ -6,14 +6,19 @@ import Testing
 @MainActor @Suite struct ClipboardTests {
     @Test func markdownSignals() {
         let markdown = [
+            "[local](./file)", "[section](#intro)", "[file](a.txt)", "[mail](mailto:t@example.org)", "[app](note:item)",
             "# Heading", "## Two", "### Three", "#### Four", "##### Five", "###### Six",
-            "intro\n# Heading", "- a\n- b", "* a\n* b", "+ a\n+ b", "1. a\n2. b",
+            "intro\n\n# Heading\n\ntext", "## Heading\ntext", "- a\n- b", "* a\n* b", "+ a\n+ b", "1. a\n2. b",
             "2. a\n3. b", "- [x] done", "- [ ] todo", "> quoted", "```swift\nx\n```",
             "~~~\nx\n~~~", "[map](https://example.org)", "a | b\n--- | ---\n1 | 2",
-            "**bold**", "__bold__", "*word*", "_two words_", "~~done~~", "a **東京** b",
+            "**bold**", "__two words__", "*word*", "_two words_", "~~done~~", "a **東京** b",
             "**first**\nsecond", "> first\n> second", "- **first**\n  second",
         ]
         let plain = [
+            "intro\n# Heading", "# install deps\nnpm install\n# run\nnpm start", "import os\n# read the file\nx = open(p)",
+            "__bold__", "def __init__(self):", "see __init__.py", "Use _private_ here", "handlers[name](event)",
+            "a[i](b) + c", "(see [1](2))", "[name](event)", "x[a](b.js)", "_[a](b.js)", ")[a](b.js)",
+            "][a](b.js)", "9[a](b.js)", "* \n* ", "Run `npm i` first.",
             "hello", "a\nb", "a\n\nb", "snake_case_name", "2 * 3 * 4", "2*3*4", "#hashtag", ">> file",
             "$ cmd -x", "echo $HOME | grep -E 'a*b'", "a,b,\"c,d\"", "a,b\n1,2", "https://x.test/a_b_c",
             "/tmp/a_b_c", "src/**/test.swift", "/tmp/*foo*/bar", "1. hello", "- option", "before\n- option\nafter",
@@ -23,6 +28,39 @@ import Testing
         ]
         for text in markdown { #expect(MarkdownCodec.pastedMarkdown(text) != nil, "Markdown \(text.debugDescription)") }
         for text in plain { #expect(MarkdownCodec.pastedMarkdown(text) == nil, "plain \(text.debugDescription)") }
+    }
+
+    @Test func codeStaysLiteral() {
+        let samples = [
+            "Python": "\"\"\"Example.\"\"\"\nimport os\n# Read the file\nx = open(p)",
+            "Shell": "#!/bin/bash\n# install deps\nnpm install\n# run\nnpm start",
+            "Makefile": "build:\n\t@echo building\n\tmake all",
+            "C header": "#ifndef FILE_H\n#define FILE_H\nint sum(int, int);\n#endif",
+            "Environment": "API_URL=https://example.org\n# token\nTOKEN=example",
+            "SQL": "-- query\nSELECT * FROM users WHERE id = 1;",
+            "LaTeX": "\\begin{equation}\nx_i = \\frac{a}{b}\n\\end{equation}",
+            "Diff": "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new",
+            "Stack trace": "Traceback (most recent call last):\n  File \"main.py\", line 2\nValueError: invalid",
+            "Crontab": "0 * * * * /bin/run\n*/5 * * * * /bin/check",
+            "Swift": "let values = [Int](repeating: 0, count: n)",
+            "Regex": #"^[a-z_]+(\d+)$"#,
+            "CSV": "name,note\n\"Smith, Ada\",\"quoted \"\"text\"\"\"",
+        ]
+        for (language, source) in samples { #expect(MarkdownCodec.pastedMarkdown(source) == nil, "\(language)") }
+        let mixed = MarkdownCodec.pastedMarkdown("# Title\ntext\n\n- first\n- second")
+        #expect(mixed?.first?.type == .heading1)
+    }
+
+    @Test func emptyStyledRowsKeepPlainFirstPiece() {
+        for type in [BlockType.bullet, .numbered, .todo, .quote] {
+            for paste in [false, true] {
+                let block = Block(type: type, props: type == .todo ? BlockProps(checked: true) : BlockProps())
+                let state = EditorState(pageID: "p", blocks: [block])
+                state.replaceText(in: block.id, range: 0..<0, with: [Block(.paragraph, "a"), Block(.paragraph, "b")], pasting: paste)
+                #expect(state.blocks.map(\.type) == [paste ? type : .paragraph, .paragraph])
+                #expect(state.blocks.first?.props.checked == (paste ? block.props.checked : nil))
+            }
+        }
     }
 
     @Test func structureAndBreaks() throws {

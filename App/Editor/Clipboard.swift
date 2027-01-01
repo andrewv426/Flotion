@@ -16,8 +16,7 @@ enum Clipboard {
 
     static func write(_ blocks: [Block], to board: NSPasteboard) -> Bool {
         guard let first = blocks.first, let data = try? JSONEncoder().encode(blocks) else { return false }
-        let plain = blocks.count == 1 && first.type == .paragraph && first.runs.isPlain
-        let text = plain ? first.plainText : MarkdownCodec.render(blocks)
+        let text = blocks.count == 1 ? first.plainText : MarkdownCodec.render(blocks)
         let rich = NSMutableAttributedString()
         for block in blocks {
             if rich.length > 0 { rich.append(NSAttributedString(string: "\n")) }
@@ -33,16 +32,18 @@ enum Clipboard {
             && board.setData(rtf, forType: .rtf)
     }
 
-    static func blocks(from board: NSPasteboard, startingAt number: Int, style: [NSAttributedString.Key: Any]) -> [Block]? {
-        if let data = board.data(forType: blocksType),
+    static func blocks(from board: NSPasteboard, startingAt number: Int, literal: Bool,
+                       marks: Marks, link: String?) -> [Block]? {
+        if !literal, let data = board.data(forType: blocksType),
            let blocks = try? JSONDecoder().decode([Block].self, from: data), !blocks.isEmpty {
             return blocks
         }
-        guard let text = board.string(forType: .string),
-              board.types?.contains(where: { $0.rawValue.localizedCaseInsensitiveContains("vscode") }) != true else { return nil }
-        let marks = Marks(rawValue: style[RichText.marksKey] as? Int ?? 0)
-        return MarkdownCodec.pastedMarkdown(text, startingAt: number)
-            ?? Block.pastedParagraphs(text, marks: marks, link: style[RichText.linkKey] as? String)
+        guard let text = board.string(forType: .string), !text.isEmpty else { return nil }
+        if !literal, board.types?.contains(where: { $0.rawValue.localizedCaseInsensitiveContains("vscode") }) != true {
+            if let blocks = MarkdownCodec.pastedMarkdown(text, startingAt: number), !blocks.isEmpty { return blocks }
+            if let blocks = Block.pastedParagraphs(text, marks: marks, link: link) { return blocks }
+        }
+        return [Block(runs: [TextRun(text, marks: marks, link: link)])]
     }
 }
 

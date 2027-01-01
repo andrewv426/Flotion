@@ -77,11 +77,32 @@ extension SelfTest {
         check(source.blocks.count == 1 && source.blocks[0].plainText == "- one\n- two", "VS Code metadata wins over Markdown")
 
         let link = TextRun("map", marks: .bold, link: "https://example.org/trail")
+        for type in [BlockType.heading2, .code] {
+            _ = show(Block(type, "copy"))
+            let view = place(1, 0, 4)
+            check(view.writeSelection(to: board, types: view.writablePasteboardTypes)
+                  && board.string(forType: .string) == "copy", "copy \(type) without Markdown syntax")
+        }
+        check(Clipboard.write([Block(.heading2, "Title"), Block(.bullet, "item")], to: board)
+              && board.string(forType: .string) == "## Title\n\n- item", "multi-block copy uses Markdown")
+        for offset in [0, 1, 3] {
+            for text in ["X", "X\n\nY"] {
+                for match in [false, true] {
+                    let linked = show(Block(runs: [link]))
+                    load(text)
+                    let view = place(1, offset)
+                    let ok = view.paste(from: board, matchingStyle: match)
+                    let pasted = linked.blocks.flatMap(\.runs).filter { $0.text.contains("X") || $0.text.contains("Y") }
+                    check(ok && !pasted.isEmpty && pasted.allSatisfy { $0.link == (offset == 1 ? link.link : nil) },
+                          "link boundary \(offset), match \(match), \(text.debugDescription)")
+                }
+            }
+        }
         let copied = show(Block(type: .bullet, runs: [TextRun("See "), link]))
         let original = place(1, 4, 3)
         board.clearContents()
         check(original.writeSelection(to: board, types: original.writablePasteboardTypes), "copy linked text")
-        check(board.string(forType: .string) == "[**map**](https://example.org/trail)", "partial copy exports Markdown")
+        check(board.string(forType: .string) == "map", "partial copy exports the exact label")
         let rich = board.data(forType: .rtf).flatMap { NSAttributedString(rtf: $0, documentAttributes: nil) }
         check(rich?.string == "map" && rich?.attribute(.link, at: 0, effectiveRange: nil) != nil, "RTF carries a live link")
         original.cut(to: board)
@@ -96,8 +117,8 @@ extension SelfTest {
         let whole = show(Block(type: .bullet, runs: [TextRun("See "), link]))
         let item = place(1, 0, 7)
         item.cut(to: board)
-        check(board.string(forType: .string) == "- See [**map**](https://example.org/trail)"
-              && whole.blocks[0].runs.isEmpty, "whole bullet cut exports its marker and link")
+        check(board.string(forType: .string) == "See map"
+              && whole.blocks[0].runs.isEmpty, "whole bullet cut exports just the text")
         let copiedItem = show()
         paste(place())
         check(copiedItem.blocks[0].type == .bullet && copiedItem.blocks[0].runs == [TextRun("See "), link],

@@ -522,7 +522,7 @@ public final class EditorState {
         let whole = head.isEmpty && tail.isEmpty && !toggle
         let reuse = first.type.hasText || whole
         blocks[i].runs = (head + (reuse ? first.runs : [])).normalized()
-        if whole, first.type != .paragraph || drafts.count > 1 {
+        if whole, first.type != .paragraph || (!pasting && drafts.count > 1) {
             blocks[i].type = first.type
             blocks[i].props = first.props
         }

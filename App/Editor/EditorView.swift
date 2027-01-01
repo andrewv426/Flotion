@@ -1287,21 +1287,28 @@ extension BlockTextView {
         controller.isPasting = true
         defer { controller.isPasting = false }
         let range = selectedRange()
-        // A freshly configured row can still have the block's default typing
-        // attributes. Match the selected text, or the run beside the caret.
-        var style = typingAttributes
-        if !isTitle, let storage = textStorage, storage.length > 0 {
-            let index = range.length > 0 ? range.location : max(0, range.location - 1)
-            style = storage.attributes(at: index, effectiveRange: nil)
-        }
-        if !matchingStyle, !isTitle, let i = state.index(of: blockID), state.blocks[i].type != .code,
-           let blocks = Clipboard.blocks(from: board, startingAt: state.listNumber(at: i), style: style), !blocks.isEmpty {
-            state.replaceText(in: blockID, range: range.location..<NSMaxRange(range), with: blocks, pasting: true)
+        if isTitle {
+            guard let text = board.string(forType: .string), !text.isEmpty else { return false }
+            insertText(text, replacementRange: range)
+            scrollRangeToVisible(selectedRange())
             return true
         }
-        guard let text = board.string(forType: .string), !text.isEmpty else { return false }
-        insertText(NSAttributedString(string: text, attributes: style), replacementRange: range)
-        scrollRangeToVisible(selectedRange())
+        guard let i = state.index(of: blockID), let storage = textStorage else { return false }
+        // A freshly configured row can still have the block's default typing
+        // attributes. Match the selected text, or the run beside the caret.
+        let index = range.length > 0 ? range.location : max(0, range.location - 1)
+        let style = storage.length == 0 ? typingAttributes : storage.attributes(at: index, effectiveRange: nil)
+        let marks = Marks(rawValue: style[RichText.marksKey] as? Int ?? 0)
+        func link(at offset: Int) -> String? {
+            guard offset >= 0, offset < storage.length else { return nil }
+            return storage.attribute(RichText.linkKey, at: offset, effectiveRange: nil) as? String
+        }
+        let before = link(at: range.location - 1)
+        let link = before == link(at: NSMaxRange(range)) ? before : nil
+        let literal = matchingStyle || state.blocks[i].type == .code
+        guard let blocks = Clipboard.blocks(from: board, startingAt: state.listNumber(at: i), literal: literal,
+                                            marks: marks, link: link) else { return false }
+        state.replaceText(in: blockID, range: range.location..<NSMaxRange(range), with: blocks, pasting: true)
         return true
     }
 }

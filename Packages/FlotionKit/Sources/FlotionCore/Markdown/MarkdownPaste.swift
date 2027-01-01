@@ -19,8 +19,11 @@ extension MarkdownCodec {
             let end = range.upperBound
             switch node {
             case is Table: return true
-            case is Heading:
-                return line(start.line).trimmingCharacters(in: .whitespaces).hasPrefix("#")
+            case let heading as Heading:
+                // A single hash beside ordinary lines is often a source comment.
+                if line(start.line).trimmingCharacters(in: .whitespaces).hasPrefix("#"),
+                   heading.level > 1 || (line(start.line - 1).allSatisfy(\.isWhitespace)
+                       && line(start.line + 1).allSatisfy(\.isWhitespace)) { return true }
             case is BlockQuote:
                 return line(start.line).prefixMatch(of: /[ ]*>[ \t]+\S/) != nil
             case is CodeBlock:
@@ -32,17 +35,25 @@ extension MarkdownCodec {
                 let last = line(end.line).trimmingCharacters(in: .whitespaces)
                 return fence.count >= 3 && last.count >= fence.count && last.allSatisfy { $0 == tick }
             case let list as OrderedList:
-                if node.childCount > 1 || (number > 1 && list.startIndex == number && start.line == 1) { return true }
+                if number > 1, list.startIndex == number, start.line == 1 { return true }
+                fallthrough
             case is UnorderedList:
-                if node.childCount > 1 { return true }
+                if node.childCount > 1, node.children.contains(where: { $0.childCount > 0 }) { return true }
             case let item as ListItem:
                 if item.checkbox != nil || item.childCount > 1 { return true }
             case let link as Markdown.Link:
-                return !link.plainText.isEmpty && link.destination?.isEmpty == false
-                    && line(start.line).utf8.dropFirst(start.column - 1).first == UInt8(ascii: "[")
+                // Reject indexing and call syntax such as handlers[name](event).
+                guard !link.plainText.isEmpty, let target = link.destination,
+                      target.contains(where: { "/#.".contains($0) }) || target.prefixMatch(of: /[a-zA-Z][a-zA-Z0-9+.\-]*:/) != nil else { return false }
+                let bytes = line(start.line).utf8
+                let previous = String(decoding: bytes.prefix(start.column - 1), as: UTF8.self).last
+                if let previous, previous.isLetter || previous.isNumber || "_)]".contains(previous) { return false }
+                return bytes.dropFirst(start.column - 1).first == UInt8(ascii: "[")
             case is Strong, is Emphasis, is Strikethrough:
                 guard let value = node as? any PlainTextConvertibleMarkup,
                       value.plainText.contains(where: { $0.isLetter || $0.isNumber }) else { return false }
+                if line(start.line).utf8.dropFirst(start.column - 1).first == UInt8(ascii: "_"),
+                   !value.plainText.contains(where: \.isWhitespace) { return false }
                 // Intraword asterisks and path components are more often code or globs.
                 let before = String(decoding: line(start.line).utf8.prefix(start.column - 1), as: UTF8.self)
                 let after = String(decoding: line(end.line).utf8.dropFirst(end.column - 1), as: UTF8.self)
