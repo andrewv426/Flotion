@@ -31,21 +31,25 @@ final class SelectionWindow: NSWindow {
         scroll.layoutSubtreeIfNeeded()
         return state
     }
+
     func text(_ row: Int) -> BlockTextView {
         table.scrollRowToVisible(row)
         table.layoutSubtreeIfNeeded()
         return (table.view(atColumn: 0, row: row, makeIfNecessary: true) as! TextBlockCell).blockTextView
     }
+
     @discardableResult func place(_ row: Int, _ offset: Int) -> BlockTextView {
         let view = text(row)
         makeFirstResponder(view)
         view.setSelectedRange(NSRange(location: offset, length: 0))
         return view
     }
+
     func point(_ row: Int, _ offset: Int) -> NSPoint {
         let rect = text(row).firstRect(forCharacterRange: NSRange(location: offset, length: 0), actualRange: nil)
         return convertPoint(fromScreen: NSPoint(x: rect.minX, y: rect.midY))
     }
+
     func drag(_ from: NSPoint, _ targets: [NSPoint], clicks: Int = 1, shift: Bool = false) {
         func event(_ kind: NSEvent.EventType, _ point: NSPoint, _ n: Int) -> NSEvent {
             NSEvent.mouseEvent(with: kind, location: point, modifierFlags: shift ? .shift : [],
@@ -129,6 +133,25 @@ final class SelectionWindow: NSWindow {
         key("\u{1b}", 53)
         check(escape.focus?.length == 0, "Escape leaves one caret")
 
+        let empty = show([Block(), Block(.paragraph, "Notes")])
+        place(1, 0)
+        key("a", 0, .command)
+        check(empty.selection?.spansBlocks != true, "first Select All stays in an empty block")
+        key("a", 0, .command)
+        check(empty.selection?.spansBlocks == true, "second Select All includes the whole page from an empty block")
+
+        let list = show(rows)
+        drag(point(2, 1), [point(3, 3)])
+        key("\t", 48)
+        check(list.blocks.map(\.depth) == [0, 1, 1, 0, 0, 0], "Tab moves the selected list")
+        key("\u{19}", 48, .shift)
+        check(list.blocks.allSatisfy { $0.depth == 0 }, "Shift Tab moves the selected list back")
+        key("\u{f728}", 117, .function)
+        check(list.blocks.count == 5 && list.blocks[1].plainText == "Nvel path", "forward Delete joins the unselected text")
+        list.undo()
+        key("\r", 36, .shift)
+        check(list.blocks.count == 5 && list.blocks[1].plainText == "N\nvel path", "Shift Return leaves a soft break")
+
         let typing = show(rows)
         place(1, 0)
         key("a", 0, .command)
@@ -142,7 +165,12 @@ final class SelectionWindow: NSWindow {
             target.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
             let composing = firstResponder as? BlockTextView
             check(composing?.hasMarkedText() == true && typing.blocks.count == 1, "marked text replaces the range before composition")
-            composing?.unmarkText()
+            composing?.insertText("花", replacementRange: NSRange(location: NSNotFound, length: 0))
+            check(typing.blocks.map(\.plainText) == ["花"], "input method commits the composed text at the join")
+            typing.undo()
+            check(typing.selection == original && typing.blocks.count == rows.count, "one Undo restores a range replaced by composition")
+            typing.redo()
+            check(typing.blocks.map(\.plainText) == ["花"], "Redo restores the committed text")
         } else { check(false, "page selection accepts composition") }
 
         let edit = show(rows)

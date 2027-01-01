@@ -3,6 +3,10 @@ import FlotionEditor
 
 extension BlockTextView {
     override func selectAll(_ sender: Any?) {
+        if string.isEmpty, !selectedEmptyBlock {
+            selectedEmptyBlock = true
+            return
+        }
         let range = selectedRange()
         if !isTitle, !hasMarkedText(), range.location == 0, range.length == string.utf16.count, let controller {
             controller.state?.selectAllBlocks()
@@ -15,7 +19,11 @@ extension BlockTextView {
 
 extension PageSelectionInput {
     override func keyDown(with event: NSEvent) {
-        if editor?.selectionKey(event) != true { super.keyDown(with: event) }
+        if event.charactersIgnoringModifiers == "\r", event.modifierFlags.intersection([.shift, .option, .control, .command]) == .shift {
+            doCommand(by: #selector(insertLineBreak(_:)))
+        } else if editor?.selectionKey(event) != true {
+            super.keyDown(with: event)
+        }
     }
 
     override func selectAll(_ sender: Any?) {
@@ -32,6 +40,7 @@ extension EditorController {
             (view as NSTextView? ?? pageInput).selectAll(nil)
             return true
         }
+        view?.selectedEmptyBlock = false
         let active = pageInput.rows != nil
         if active, event.keyCode == 53, let end = state.selection?.end {
             collapseRange(to: end)

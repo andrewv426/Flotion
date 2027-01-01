@@ -1107,7 +1107,10 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         let before = selectionBeforeEdit ?? after
         //formatting updates the text storage directly and calls didChangeText
         let edit: TextEdit
-        if insertingBreak { edit = .lineBreak }
+        if tv.composingPageSelection {
+            tv.composingPageSelection = false
+            edit = .commitPageComposition
+        } else if insertingBreak { edit = .lineBreak }
         else if isPasting { edit = .paste }
         else { edit = selectionBeforeEdit == nil ? .formatting : .typing }
         selectionBeforeEdit = nil

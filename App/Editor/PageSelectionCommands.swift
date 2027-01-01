@@ -17,8 +17,9 @@ extension PageSelectionInput {
         //Composition and its candidate window belong to the real text view at the join.
         let host = window
         editor?.state?.deleteSelection()
-        (host?.firstResponder as? BlockTextView)?.setMarkedText(string, selectedRange: selectedRange,
-                                                              replacementRange: NSRange(location: NSNotFound, length: 0))
+        guard let view = host?.firstResponder as? BlockTextView else { return }
+        view.setMarkedText(string, selectedRange: selectedRange, replacementRange: NSRange(location: NSNotFound, length: 0))
+        view.composingPageSelection = view.hasMarkedText()
     }
 
     override func doCommand(by selector: Selector) {

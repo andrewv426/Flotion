@@ -6,6 +6,8 @@ import FlotionCore
 final class BlockTextView: NSTextView {
     var blockID: String = ""
     var isTitle = false
+    var selectedEmptyBlock = false
+    var composingPageSelection = false
     var blockStyle = Theme.style(for: .paragraph)
     var placeholder: String = ""
     weak var controller: EditorController?
@@ -36,7 +38,11 @@ final class BlockTextView: NSTextView {
     override func resignFirstResponder() -> Bool {
         let ok = super.resignFirstResponder()
         needsDisplay = true
-        if ok { controller?.closeSlashMenu() }
+        if ok {
+            selectedEmptyBlock = false
+            composingPageSelection = false
+            controller?.closeSlashMenu()
+        }
         return ok
     }
 

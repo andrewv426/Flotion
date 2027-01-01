@@ -104,6 +104,7 @@ extension EditorController {
         closeSlashMenu()
         if pageInput.superview == nil {
             pageInput.editor = self
+            pageInput.setAccessibilityLabel("Selected text")
             pageInput.drawsBackground = false
             pageInput.allowsUndo = false
             table.addSubview(pageInput)
@@ -114,6 +115,7 @@ extension EditorController {
             previous?.setSelectedRange(NSRange(location: 0, length: 0))
         }
         paintSelection()
+        NSAccessibility.post(element: pageInput, notification: .selectedTextChanged)
     }
 
     func selectPageRange(from anchor: TextPoint, to end: TextPoint) {

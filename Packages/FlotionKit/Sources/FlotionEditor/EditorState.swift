@@ -18,7 +18,7 @@ public struct Focus: Equatable, Sendable {
 }
 
 public enum TextEdit: Sendable {
-    case typing, formatting, paste, lineBreak
+    case typing, formatting, paste, lineBreak, commitPageComposition
 }
 
 public enum EditorChange: Equatable, Sendable {
@@ -213,7 +213,16 @@ public final class EditorState {
         blocks[i].runs = runs
         touch(i)
         focus = Focus(blockID: id, offset: caret, length: selectionLength)
-        record(.blocks([old]), .blocks([blocks[i]]), from: PageSelection(before), edit: edit, delta: runs.utf16Count - old.runs.utf16Count)
+        //The input method needed a real insertion point before it could start marking text.
+        //Finish that same replacement, keeping any depth repairs in the other rows.
+        if edit == .commitPageComposition, let last = undoStack.indices.last,
+           undoStack[last].before.selection?.spansBlocks == true,
+           case .blocks(var after) = undoStack[last].after.content, let j = after.firstIndex(of: old) {
+            after[j] = blocks[i]
+            undoStack[last].after = Revision(content: .blocks(after), selection: self.selection)
+        } else {
+            record(.blocks([old]), .blocks([blocks[i]]), from: PageSelection(before), edit: edit, delta: runs.utf16Count - old.runs.utf16Count)
+        }
         return edit == .typing && applyMarkdownShortcut(at: i, previous: old)
     }
 

@@ -3,6 +3,7 @@ import FlotionEditor
 
 extension BlockTextView {
     override func mouseDown(with event: NSEvent) {
+        selectedEmptyBlock = false
         if isTitle, let editor = controller, editor.pageInput.rows != nil {
             editor.state?.focus = nil
             editor.syncPageSelection()
