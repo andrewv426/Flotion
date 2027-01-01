@@ -16,9 +16,12 @@ public extension Workspace {
 
     /// Applies one debounced editor save in a single transaction. Opening or closing a toggle is saved with
     /// `isEdit` false, so that reading a page does not change when it was last edited.
-    func saveEditorChanges(pageID: String, upserts: [Block], deletes: [String], isEdit: Bool = true) throws {
-        guard !upserts.isEmpty || !deletes.isEmpty else { return }
+    func saveEditorChanges(pageID: String, upserts: [Block], deletes: [String], isEdit: Bool = true, title: String? = nil) throws {
+        guard title != nil || !upserts.isEmpty || !deletes.isEmpty else { return }
         try pool.write { db in
+            // Blocks have no foreign key. Check inside the transaction so a late save cannot
+            // recreate orphaned blocks. A page in Trash still has a row and can be saved.
+            guard try Self.fetchPage(db, pageID) != nil else { throw FlotionError.notFound("page \(pageID)") }
             let upsert = try db.cachedStatement(sql: Block.upsertSQL)
             for var block in upserts {
                 block.pageID = pageID
@@ -28,7 +31,12 @@ public extension Workspace {
                 let remove = try db.cachedStatement(sql: "DELETE FROM blocks WHERE id = ? AND page_id = ?")
                 for id in deletes { try remove.execute(arguments: [id, pageID]) }
             }
-            if isEdit { try Self.touchPage(db, pageID) }
+            if let title {
+                try db.execute(sql: "UPDATE pages SET title = ?, updated_at = ? WHERE id = ?", arguments: [title, ts(Date()), pageID])
+                guard db.changesCount > 0 else { throw FlotionError.invalid("The title could not be saved.") }
+            } else if isEdit {
+                try Self.touchPage(db, pageID)
+            }
         }
     }
 

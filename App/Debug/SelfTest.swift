@@ -1861,6 +1861,7 @@ enum SelfTest {
             }
         }
 
+        await checkUnsavedEdits(model, findController: findController, output: output, check: check)
         if TestHost.focusTakenCount > 0 {
             log.append("note macOS made the background app active \(TestHost.focusTakenCount) time(s); it gave focus straight back")
         }
