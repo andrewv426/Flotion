@@ -21,7 +21,11 @@ enum RichText {
         if marks.contains(.code) {
             font = .monospacedSystemFont(ofSize: (style.font.pointSize * 0.85).rounded(), weight: .regular)
         }
-        if marks.contains(.bold) { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
+        if marks.contains(.bold) {
+            // AppKit already considers semibold headings bold.
+            let heading = marks.contains(.code) ? nil : style.boldFont
+            font = heading ?? NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+        }
         if marks.contains(.italic) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
         var attrs: [NSAttributedString.Key: Any] = [
             .font: font,

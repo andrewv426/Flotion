@@ -454,6 +454,7 @@ enum SelfTest {
 
         await waitFor { model.editor != nil && window() != nil }
         await pause(300)
+        SelfTest.checkEditorSpacing(check)
         snapshot("01-launch")
         check(model.title == "Getting started", "first launch opens the welcome page")
         check((model.editor?.blocks.count ?? 0) == 10, "welcome page has its 10 blocks")

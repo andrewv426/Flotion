@@ -60,13 +60,17 @@ enum Theme {
         var lineHeight: CGFloat
         var top: CGFloat
         var bottom: CGFloat
+        var boldFont: NSFont?
     }
 
     // Fonts are looked up for every row measured, so each style is made once.
     static let titleStyle = BlockStyle(font: serif(34, weight: .medium), lineHeight: 42, top: 28, bottom: 0)
-    private static let heading1 = BlockStyle(font: serif(26, weight: .semibold), lineHeight: 34, top: 28, bottom: 4)
-    private static let heading2 = BlockStyle(font: serif(21, weight: .semibold), lineHeight: 28, top: 22, bottom: 3)
-    private static let heading3 = BlockStyle(font: .systemFont(ofSize: 17, weight: .semibold), lineHeight: 24, top: 16, bottom: 3)
+    private static let heading1 = BlockStyle(font: serif(26, weight: .semibold), lineHeight: 34, top: 28, bottom: 4,
+                                             boldFont: serif(26, weight: .heavy))
+    private static let heading2 = BlockStyle(font: serif(21, weight: .semibold), lineHeight: 28, top: 22, bottom: 3,
+                                             boldFont: serif(21, weight: .heavy))
+    private static let heading3 = BlockStyle(font: .systemFont(ofSize: 17, weight: .semibold), lineHeight: 24, top: 16, bottom: 3,
+                                             boldFont: .systemFont(ofSize: 17, weight: .heavy))
     private static let code = BlockStyle(font: .monospacedSystemFont(ofSize: 13.5, weight: .regular), lineHeight: 21, top: 14, bottom: 14)
     private static let quote = BlockStyle(font: serif(17), lineHeight: 26, top: 6, bottom: 6)
     private static let body = BlockStyle(font: .systemFont(ofSize: 16), lineHeight: 25, top: 3, bottom: 3)
