@@ -216,6 +216,16 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     /// Where a "/" is about to be typed, recorded before the edit so the menu opens only for a typed slash.
     private var typedSlashAt: Int?
     private var selectionBeforeEdit: Focus?
+    private weak var activeTextView: BlockTextView?
+
+    func activate(_ view: BlockTextView) {
+        guard activeTextView !== view else { return }
+        if let previous = activeTextView, previous.selectedRange().length > 0 {
+            previous.setSelectedRange(NSRange(location: previous.selectedRange().location, length: 0))
+        }
+        activeTextView = view
+    }
+
     fileprivate var isPasting = false
     private var insertingBreak = false
     var verticalColumn: CGFloat?

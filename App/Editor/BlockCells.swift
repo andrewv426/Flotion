@@ -31,6 +31,7 @@ final class BlockTextView: NSTextView {
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
+        if ok { controller?.activate(self) }
         needsDisplay = true
         return ok
     }

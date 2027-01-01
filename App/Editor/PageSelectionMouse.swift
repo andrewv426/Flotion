@@ -19,8 +19,8 @@ extension BlockTextView {
                 state.focus = nil
                 editor.syncPageSelection()
             }
-            // AppKit handles dragging text that was already selected.
-            if event.clickCount == 1 && NSLocationInRange(index, selectedRange()) {
+            // Only a live, single-block selection can start AppKit's text drag.
+            if event.clickCount == 1, window.firstResponder === self, NSLocationInRange(index, selectedRange()) {
                 return super.mouseDown(with: event)
             }
         }

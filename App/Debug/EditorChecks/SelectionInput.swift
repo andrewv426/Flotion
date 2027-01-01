@@ -6,6 +6,7 @@ import FlotionEditor
 extension SelectionWindow {
     func checkSelectionInput(check: (Bool, String) -> Void, snapshot: (String, NSView?, URL?) -> Void) async {
         defer { orderOut(nil) }
+        checkOldSelection(check, snapshot: snapshot)
         checkFirstKey(check)
         checkCompositionUndo(check)
         checkLeaving(check, snapshot: snapshot)
@@ -126,6 +127,23 @@ extension SelectionWindow {
         check(state.blocks.first?.plainText == "alp日本語 gamma", "marked input finishes at the join")
         state.undo()
         check(state.blocks.count == 2 && state.selection == range && !state.canUndo, "one Undo restores the range after a dead key")
+    }
+
+    private func checkOldSelection(_ check: (Bool, String) -> Void, snapshot: (String, NSView?, URL?) -> Void) {
+        let state = show([Block(.paragraph, "The path runs east."), Block(.paragraph, "Cross the bridge."),
+                          Block(.paragraph, "Look for the mill.")])
+        drag(point(1, 1), [point(1, 12)])
+        check(text(1).selectedRange().length == 11, "ordinary drag selects one phrase")
+        drag(point(2, 3), [point(3, 7)])
+        snapshot("input-selection", editor.scrollView, nil)
+        check(text(1).selectedRange().length == 0 && state.selection?.spansBlocks == true, "a new range clears the old native selection")
+        drag(point(1, 5), [point(2, 8)])
+        check(state.selection?.anchor.offset == 5 && state.selection?.anchor.blockID == state.blocks[0].id &&
+              state.selection?.end.offset == 8, "press inside the old phrase starts a fresh drag")
+        key("\u{1b}", 53)
+        drag(point(3, 6), [point(1, 4)])
+        check(state.selection?.anchor.offset == 6 && state.selection?.end.offset == 4 && state.selection?.spansBlocks == true,
+              "first drag after Escape starts from the press")
     }
 }
 #endif
