@@ -157,9 +157,7 @@ struct SlashMenuView: View {
         .background(Self.shape.fill(Color(nsColor: Theme.raised)))
         .clipShape(Self.shape)
         .overlay(Self.shape.strokeBorder(Color(nsColor: Theme.rule), lineWidth: 1))
-        // A close, crisp shadow and a wide, soft one, so the menu floats just off the page.
-        .shadow(color: Color(nsColor: Theme.shadow).opacity(0.5), radius: 2, y: 1)
-        .shadow(color: Color(nsColor: Theme.shadow), radius: 14, y: 6)
+        .menuShadow()
         .padding(SlashMenuPresenter.shadowMargin)
         .foregroundStyle(Color(nsColor: Theme.ink))
     }

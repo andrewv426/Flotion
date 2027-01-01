@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import FlotionCore
 
 extension NSColor {
@@ -17,6 +18,12 @@ extension NSView {
     /// with this view's appearance current; call it again from `viewDidChangeEffectiveAppearance`.
     func withEffectiveAppearance(_ apply: () -> Void) {
         effectiveAppearance.performAsCurrentDrawingAppearance(apply)
+    }
+}
+
+extension View {
+    func menuShadow() -> some View {
+        shadow(color: Color(nsColor: Theme.shadow).opacity(0.5), radius: 2, y: 1)
     }
 }
 
