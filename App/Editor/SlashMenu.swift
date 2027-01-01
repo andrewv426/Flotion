@@ -217,6 +217,7 @@ struct SlashMenuView: View {
         .overlay {
             if model.session.matches.count + Self.sections(for: model.session).count > SlashMenuPresenter.visibleRows {
                 Image(systemName: atBottom ? "chevron.up" : "chevron.down")
+                    .foregroundStyle(Color(nsColor: Theme.secondary))
                     .accessibilityHidden(true)
             }
         }
