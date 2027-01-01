@@ -923,13 +923,6 @@ enum SelfTest {
             }
 
             // The chat composer: Shift-Return breaks the line, Return sends.
-            // SwiftUI keeps its accessibility identifier off the AppKit view, so find the field by its hint.
-            func findField(_ view: NSView?, placeholder: String) -> NSTextField? {
-                guard let view else { return nil }
-                if let field = view as? NSTextField, field.isEditable, field.placeholderText == placeholder { return field }
-                for sub in view.subviews { if let found = findField(sub, placeholder: placeholder) { return found } }
-                return nil
-            }
             func pressReturn(shift: Bool) {
                 guard let w = window(), let event = NSEvent.keyEvent(
                     with: .keyDown, location: .zero, modifierFlags: shift ? .shift : [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -941,7 +934,7 @@ enum SelfTest {
             // that does not have focus (the user is working in another app) cannot check this.
             if !NSApp.isActive {
                 log.append("skip Shift-Return in the chat composer: needs keyboard focus; run FLOTION_FOREGROUND=1 Scripts/selftest.sh")
-            } else if let field = findField(window()?.contentView, placeholder: AIPanelView.placeholder(
+            } else if let field = AIPanelView.composerField(in: window()?.contentView, placeholder: AIPanelView.placeholder(
                 pageTitle: model.title, hasSelection: model.selection != nil, workspaceTools: ai.provider.supportsWorkspaceTools)),
                       window()?.makeFirstResponder(field) == true,
                let editor = window()?.firstResponder as? NSTextView {

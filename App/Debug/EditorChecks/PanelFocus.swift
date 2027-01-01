@@ -80,6 +80,12 @@ extension SelfTest {
         if fieldEditor() != nil { window.key("s", 1) }
         await update()
         check(ai.draft == "Drafts", "the first letter appends to the draft")
+        window.makeFirstResponder(note)
+        ai.compose("Add a figure")
+        await update()
+        let end = NSRange(location: ai.draft.utf16.count, length: 0)
+        check(fieldEditor()?.string == "Drafts\nAdd a figure" && fieldEditor()?.selectedRange() == end,
+              "a new compose request refocuses the end of the prefilled draft")
         ai.isPanelOpen = false
         await update()
         check(window.firstResponder === note && note.selectedRange() == caret, "closing the assistant returns the note caret")
@@ -87,6 +93,7 @@ extension SelfTest {
         // AppKit can detach the field editor before or after the next main queue turn.
         let original = note.string
         var restored = 0
+        var draftsAtEnd = 0
         for turn in 0..<20 {
             window.makeFirstResponder(note)
             note.setSelectedRange(range)
@@ -96,6 +103,7 @@ extension SelfTest {
             guard let input = fieldEditor(), let field = input.delegate as? NSTextField else {
                 return check(false, "the panel owns the field editor before closing")
             }
+            if !search && input.selectedRange() == end { draftsAtEnd += 1 }
             if turn == 0 {
                 input.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0),
                                     replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -111,6 +119,7 @@ extension SelfTest {
             try? await Task.sleep(for: .milliseconds(90))
             if field.window == nil && window.firstResponder === note && note.selectedRange() == range { restored += 1 }
         }
+        check(draftsAtEnd == 10, "reopening chat keeps the caret after the draft (\(draftsAtEnd)/10)")
         check(restored == 20, "the selected word regains focus after the panel detaches (\(restored)/20)")
         check(note.string == original && !note.hasMarkedText(), "closing search keeps unfinished composition out of the note")
 

@@ -104,6 +104,9 @@ struct AIPanelView: View {
                 }
                 .onSubmit { send(ai.draft) }
                 .accessibilityIdentifier("ai-composer")
+                .background {
+                    ComposerFocus(focus: focusComposer).id(ai.composeRequest).allowsHitTesting(false)
+                }
             HStack(spacing: 8) {
                 Menu {
                     Picker("Assistant model", selection: Binding(get: { ai.selectedModel.id }, set: { ai.selectModel($0) })) {
@@ -143,10 +146,6 @@ struct AIPanelView: View {
         .overlay(RoundedRectangle(cornerRadius: 8)
             .strokeBorder(Color(nsColor: composerFocused ? Theme.accent : Theme.rule), lineWidth: 1))
         .padding(12)
-        .onAppear {
-            if ai.isReady || ai.status == nil || ai.composeRequest > 0 { focusComposer() }
-        }
-        .onChange(of: ai.composeRequest) { if ai.composeRequest > 0 { focusComposer() } }
         .onChange(of: ai.status) { old, status in
             guard old == nil, status != nil, !ai.isReady, ai.draft.isEmpty, composerFocused,
                   let editor = model.pageFind.editor else { return }
@@ -157,16 +156,43 @@ struct AIPanelView: View {
 
     /// Focuses the composer with the caret after the text, not the whole draft selected, so typing
     /// finishes a prefilled request instead of replacing it.
-    private func focusComposer() {
-        composerFocused = true
-        let hint = placeholder
-        DispatchQueue.main.async {
-            for window in NSApp.windows {
-                guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
-                      (editor.delegate as? NSTextField)?.placeholderText == hint else { continue }
-                editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+    private func focusComposer(in window: NSWindow) {
+        guard ai.isPanelOpen, ai.isReady || ai.status == nil || ai.composeRequest > 0,
+              let field = Self.composerField(in: window.contentView, placeholder: placeholder) else { return }
+        if field.currentEditor() == nil { window.makeFirstResponder(field) }
+        guard let editor = field.currentEditor() as? NSTextView else { return }
+        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+    }
+
+    // onAppear can run before the composer has a window. Wait for AppKit to attach the field.
+    private struct ComposerFocus: NSViewRepresentable {
+        let focus: (NSWindow) -> Void
+
+        func makeNSView(context: Context) -> Anchor { Anchor() }
+        func updateNSView(_ view: Anchor, context: Context) { view.focus = focus }
+
+        final class Anchor: NSView {
+            var focus: ((NSWindow) -> Void)?
+
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                guard window != nil else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, let window else { return }
+                    focus?(window)
+                }
             }
         }
+    }
+
+    // SwiftUI keeps the accessibility identifier on its own element, not the underlying text field.
+    static func composerField(in view: NSView?, placeholder: String) -> NSTextField? {
+        guard let view else { return nil }
+        if let field = view as? NSTextField, field.isEditable, field.placeholderText == placeholder { return field }
+        for child in view.subviews {
+            if let field = composerField(in: child, placeholder: placeholder) { return field }
+        }
+        return nil
     }
 
     private func send(_ text: String) {
