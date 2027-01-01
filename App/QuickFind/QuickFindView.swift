@@ -81,7 +81,7 @@ struct QuickFindView: View {
         .frame(width: 560)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: Theme.raised)))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: Theme.rule), lineWidth: 1))
-        .shadow(color: Color(nsColor: Theme.shadow), radius: 20, y: 8)
+        .menuShadow()
         .onAppear { focused = true }
         .onChange(of: query) { search() }
         .onKeyPress(.downArrow) { index = min(index + 1, max(0, rows.count - 1)); return .handled }

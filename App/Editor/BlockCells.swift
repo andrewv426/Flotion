@@ -56,6 +56,7 @@ final class BlockTextView: NSTextView {
 
     override func didChangeText() {
         super.didChangeText()
+        if textContainerInset.height > 0 || hasCombiningMarks { superview?.needsLayout = true }
         refreshPlaceholder()
     }
 
@@ -71,13 +72,40 @@ final class BlockTextView: NSTextView {
         refreshPlaceholder()
     }
 
+    private var hasCombiningMarks: Bool { string.rangeOfCharacter(from: .nonBaseCharacters) != nil }
+
+    /// The first line's ink can reach above its typographic box. Extend the view into
+    /// the row padding and inset the text by the same amount so the baseline stays put.
+    func placeText(in rect: NSRect) {
+        var extra: CGFloat = 0
+        if hasCombiningMarks, let layout = textLayoutManager {
+            if frame.width != rect.width { frame = rect }
+            layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: .ensuresLayout) { fragment in
+                extra = max(0, -fragment.renderingSurfaceBounds.minY)
+                return false
+            }
+        }
+        if textContainerInset.height != extra { textContainerInset = NSSize(width: 0, height: extra) }
+        frame = rect.insetBy(dx: 0, dy: -extra)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         drewPlaceholder = wantsPlaceholder
         guard drewPlaceholder else { return }
         var attrs = RichText.attributes(style: blockStyle)
-        attrs[.foregroundColor] = Theme.quiet
-        NSAttributedString(string: placeholder, attributes: attrs).draw(at: .zero)
+        attrs[.foregroundColor] = Theme.placeholder
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let content = NSTextContentStorage()
+        content.textStorage = NSTextStorage(string: placeholder, attributes: attrs)
+        let layout = NSTextLayoutManager()
+        content.addTextLayoutManager(layout)
+        layout.textContainer = NSTextContainer(size: bounds.size)
+        layout.textContainer?.lineFragmentPadding = 0
+        layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: .ensuresLayout) { fragment in
+            fragment.draw(at: self.textContainerOrigin, in: context)
+            return false
+        }
     }
 
     /// Pasted or dropped text arrives as plain text and takes on the block's style.
@@ -149,7 +177,6 @@ final class TextBlockCell: FlippedCell {
         for view in [backdrop, bar, bullet] { view.wantsLayer = true }
         backdrop.layer?.cornerRadius = 5
         bullet.layer?.cornerRadius = 2.5
-        number.font = .monospacedDigitSystemFont(ofSize: 16, weight: .regular)
         number.textColor = Theme.secondary
         number.alignment = .right
         addSubview(backdrop)
@@ -176,7 +203,7 @@ final class TextBlockCell: FlippedCell {
     private func applyLayerColors() {
         withEffectiveAppearance {
             backdrop.layer?.backgroundColor = Theme.wash.cgColor
-            bar.layer?.backgroundColor = Theme.accent.cgColor
+            bar.layer?.backgroundColor = Theme.secondary.cgColor
             bullet.layer?.backgroundColor = Theme.secondary.cgColor
         }
     }
@@ -214,15 +241,36 @@ final class TextBlockCell: FlippedCell {
         let inset = Theme.textInset(for: block)
         let textX = column.x + inset
         let textHeight = bounds.height - style.top - style.bottom
-        blockTextView.frame = NSRect(x: textX, y: style.top, width: column.width - inset - (block.type == .code ? 16 : 0), height: textHeight)
+        blockTextView.placeText(in: NSRect(x: textX, y: style.top, width: column.width - inset - (block.type == .code ? 16 : 0), height: textHeight))
         let markerX = column.x + CGFloat(block.depth) * Theme.indentStep
-        // Markers sit on the middle of the first line.
-        let lineMid = style.top + style.lineHeight / 2
-        bullet.frame = NSRect(x: markerX + 6, y: (lineMid - 2.5).rounded(), width: 5, height: 5)
-        number.frame = NSRect(x: markerX - 12, y: lineMid - 9, width: Theme.markerWidth + 4, height: 20)
-        checkbox.frame = NSRect(x: markerX - 1.5, y: (lineMid - 9).rounded(), width: 18, height: 18)
-        arrow.frame = NSRect(x: markerX - 3, y: (lineMid - 11).rounded(), width: 22, height: 22)
-        bar.frame = NSRect(x: markerX, y: style.top - 2, width: 2, height: textHeight + 4)
+        if !bullet.isHidden || !number.isHidden || !checkbox.isHidden || !arrow.isHidden {
+            let layout = blockTextView.textLayoutManager
+            var origin = (style.lineHeight - style.baselineOffset).rounded()
+            if let layout {
+                layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: .ensuresLayout) { fragment in
+                    if let first = fragment.textLineFragments.first { origin = first.glyphOrigin.y }
+                    return false
+                }
+            }
+            let baseline = style.top + origin - style.baselineOffset
+            let middle = baseline - style.font.xHeight / 2
+            bullet.frame = NSRect(x: markerX + 6, y: middle - 2.5, width: 5, height: 5)
+            checkbox.frame = NSRect(x: markerX - 1.5, y: middle - 9, width: 18, height: 18)
+            arrow.frame = NSRect(x: markerX - 3, y: middle - 11, width: 22, height: 22)
+            if !number.isHidden {
+                let right = textX - Theme.markerGap
+                number.font = Theme.numberFont
+                number.sizeToFit()
+                // At minimum margin a fourth digit can run past the window edge.
+                if number.frame.width > right {
+                    let size = (Theme.numberFont.pointSize * right / number.frame.width).rounded(.down)
+                    number.font = .monospacedDigitSystemFont(ofSize: size, weight: .regular)
+                    number.setFrameSize(number.intrinsicContentSize)
+                }
+                number.setFrameOrigin(NSPoint(x: right - number.frame.width, y: baseline - number.firstBaselineOffsetFromTop))
+            }
+        }
+        bar.frame = NSRect(x: markerX, y: 0, width: 2, height: bounds.height)
         backdrop.frame = NSRect(x: markerX, y: 4, width: column.width - CGFloat(block.depth) * Theme.indentStep, height: bounds.height - 8)
     }
 
@@ -416,9 +464,9 @@ final class TitleCell: FlippedCell {
         super.layout()
         let column = Theme.contentColumn(in: bounds.width)
         let textHeight = bounds.height - Theme.titleStyle.top - Theme.metaGap - Theme.metaLineHeight - Theme.titleRowBottom
-        textView.frame = NSRect(x: column.x, y: Theme.titleStyle.top, width: column.width, height: textHeight)
+        textView.placeText(in: NSRect(x: column.x, y: Theme.titleStyle.top, width: column.width, height: textHeight))
         // A label draws its text 2 pt in from its frame.
-        editedLabel.frame = NSRect(x: column.x - 2, y: textView.frame.maxY + Theme.metaGap, width: column.width + 4, height: Theme.metaLineHeight)
+        editedLabel.frame = NSRect(x: column.x - 2, y: Theme.titleStyle.top + textHeight + Theme.metaGap, width: column.width + 4, height: Theme.metaLineHeight)
     }
 }
 
@@ -479,7 +527,7 @@ final class StaticBlockCell: FlippedCell {
         super.layout()
         let column = Theme.contentColumn(in: bounds.width)
         let x = column.x + CGFloat(block.depth) * Theme.indentStep
-        line.frame = NSRect(x: x, y: (bounds.height / 2).rounded(), width: column.width - (x - column.x), height: 1)
+        line.frame = NSRect(x: x, y: Theme.dividerPadding, width: column.width - (x - column.x), height: 1)
         label.frame = NSRect(x: x, y: 3, width: min(label.intrinsicContentSize.width, column.width - (x - column.x)), height: bounds.height - 6)
     }
 

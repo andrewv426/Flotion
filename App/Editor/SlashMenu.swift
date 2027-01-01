@@ -17,10 +17,10 @@ final class SlashMenuPresenter {
 
     static let width: CGFloat = 300
     static let rowHeight: CGFloat = 28
-    static let headerHeight: CGFloat = 26
+    static let headerHeight = rowHeight
     static let footerHeight: CGFloat = 32
     static let listPadding: CGFloat = 4
-    static let maxListHeight: CGFloat = 320
+    static let visibleRows = 11
     /// Room around the menu inside the panel for its soft shadow, which the panel draws itself.
     static let shadowMargin: CGFloat = 40
     /// Gap between the line with the "/" and the menu.
@@ -82,8 +82,8 @@ final class SlashMenuPresenter {
 
     static func listHeight(for s: SlashMenuSession) -> CGFloat {
         if s.matches.isEmpty { return rowHeight + 2 * listPadding }
-        let headers = CGFloat(SlashMenuView.sections(for: s).count)
-        return min(CGFloat(s.matches.count) * rowHeight + headers * headerHeight + 2 * listPadding, maxListHeight)
+        let rows = s.matches.count + SlashMenuView.sections(for: s).count
+        return CGFloat(min(rows, visibleRows)) * rowHeight + 2 * listPadding
     }
 
     static func menuHeight(for s: SlashMenuSession) -> CGFloat { listHeight(for: s) + 1 + footerHeight }
@@ -133,6 +133,7 @@ private final class FirstClickHostingView<Content: View>: NSHostingView<Content>
 
 struct SlashMenuView: View {
     let model: SlashMenuModel
+    @State private var atBottom = false
 
     /// Section titles and the index of each section's first row. Only shown before filtering.
     static func sections(for session: SlashMenuSession) -> [(title: String, start: Int)] {
@@ -156,9 +157,7 @@ struct SlashMenuView: View {
         .background(Self.shape.fill(Color(nsColor: Theme.raised)))
         .clipShape(Self.shape)
         .overlay(Self.shape.strokeBorder(Color(nsColor: Theme.rule), lineWidth: 1))
-        // A close, crisp shadow and a wide, soft one, so the menu floats just off the page.
-        .shadow(color: Color(nsColor: Theme.shadow).opacity(0.5), radius: 2, y: 1)
-        .shadow(color: Color(nsColor: Theme.shadow), radius: 14, y: 6)
+        .menuShadow()
         .padding(SlashMenuPresenter.shadowMargin)
         .foregroundStyle(Color(nsColor: Theme.ink))
     }
@@ -192,9 +191,13 @@ struct SlashMenuView: View {
                             .onTapGesture { model.choose(index) }
                     }
                 }
-                .padding(.vertical, SlashMenuPresenter.listPadding)
             }
-            .scrollIndicators(.never)
+            .padding(.vertical, SlashMenuPresenter.listPadding)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.visibleRect.maxY >= geometry.contentSize.height - 1
+            } action: { _, bottom in
+                atBottom = bottom
+            }
             .onChange(of: session.selected) {
                 if let command = model.session.selectedCommand { proxy.scrollTo(command.id) }
             }
@@ -211,6 +214,12 @@ struct SlashMenuView: View {
         .foregroundStyle(Color(nsColor: Theme.secondary))
         .padding(.horizontal, 12)
         .frame(height: SlashMenuPresenter.footerHeight)
+        .overlay {
+            if model.session.matches.count + Self.sections(for: model.session).count > SlashMenuPresenter.visibleRows {
+                Image(systemName: atBottom ? "chevron.up" : "chevron.down")
+                    .accessibilityHidden(true)
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture { model.onDismiss?() }
     }

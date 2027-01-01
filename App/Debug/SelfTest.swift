@@ -454,6 +454,7 @@ enum SelfTest {
 
         await waitFor { model.editor != nil && window() != nil }
         await pause(300)
+        SelfTest.checkEditorSpacing(check)
         snapshot("01-launch")
         if let window = window() { checkHiddenText(in: window, check: check, snapshot: snapshot) }
         if let window = window() { checkEditorUndo(in: window, check: check, snapshot: snapshot) }

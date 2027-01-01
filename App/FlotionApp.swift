@@ -113,10 +113,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct FlotionApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
+    @State private var sidebarHidden = false
+    @State private var fitsBothPanels = true
+
+    private var sidebarFits: Bool { fitsBothPanels || model.ai?.isPanelOpen != true }
+    private var showsSidebar: Bool { sidebarFits && !sidebarHidden }
 
     var body: some Scene {
+        let minimum = Theme.minimumWidthForBothPanels
         Window("Flotion", id: "main") {
-            RootView(model: model)
+            RootView(model: model, showsSidebar: showsSidebar)
+                .onGeometryChange(for: Bool.self) { $0.size.width >= minimum } action: { fitsBothPanels = $0 }
                 .frame(minWidth: 820, minHeight: 520)
                 .modifier(MainWindowOpener(delegate: delegate))
                 .task {
@@ -157,7 +164,10 @@ struct FlotionApp: App {
                 Button("Redo") { model.editor?.redo() }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
             }
-            CommandGroup(after: .sidebar) {
+            CommandGroup(replacing: .sidebar) {
+                Button(showsSidebar ? "Hide Sidebar" : "Show Sidebar") { sidebarHidden.toggle() }
+                    .keyboardShortcut("s", modifiers: [.control, .command])
+                    .disabled(!sidebarFits)
                 AssistantMenuItem(ai: model.ai)
             }
             CommandMenu("Format") {
@@ -202,15 +212,18 @@ private struct MainWindowOpener: ViewModifier {
 
 struct RootView: View {
     let model: AppModel
+    let showsSidebar: Bool
 
     var body: some View {
         if let error = model.startupError {
             Text(error).padding(40)
         } else {
             HStack(spacing: 0) {
-                SidebarView(model: model)
-                    .frame(width: Theme.sidebarWidth)
-                Rectangle().fill(Color(nsColor: Theme.rule)).frame(width: 1)
+                if showsSidebar {
+                    SidebarView(model: model)
+                        .frame(width: Theme.sidebarWidth)
+                    Rectangle().fill(Color(nsColor: Theme.rule)).frame(width: 1)
+                }
                 VStack(spacing: 0) {
                     PageBar(model: model)
                     if model.selectedPageID != nil {
@@ -240,7 +253,8 @@ struct RootView: View {
             }
             .background(Color(nsColor: Theme.page))
             .tint(Color(nsColor: Theme.accent))
-            .ignoresSafeArea()
+            // Without a sidebar the breadcrumb needs the space below the window controls.
+            .ignoresSafeArea(edges: showsSidebar ? .all : [.horizontal, .bottom])
         }
     }
 }

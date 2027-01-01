@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import FlotionCore
 
 extension NSColor {
@@ -20,6 +21,12 @@ extension NSView {
     }
 }
 
+extension View {
+    func menuShadow() -> some View {
+        shadow(color: Color(nsColor: Theme.shadow).opacity(0.5), radius: 2, y: 1)
+    }
+}
+
 /// The "Textbook" design: colours, type scale and spacing.
 /// The accent marks only where you are and what is moving or selected, checked boxes, links and send.
 @MainActor
@@ -33,7 +40,8 @@ enum Theme {
     static let ink = NSColor.dynamic(light: NSColor(hex: 0x1C1B18), dark: NSColor(hex: 0xE9E6DF))
     /// Labels, idle rows, meta lines.
     static let secondary = NSColor.dynamic(light: NSColor(hex: 0x69655C), dark: NSColor(hex: 0xA09B90))
-    /// Placeholders, unchecked boxes, resting outlines. Never for real text.
+    static let placeholder = NSColor.dynamic(light: NSColor(hex: 0x746F64), dark: NSColor(hex: 0x918B7F))
+    /// Unchecked boxes and resting outlines. Never for real text.
     static let quiet = NSColor.dynamic(light: NSColor(hex: 0x8C877B), dark: NSColor(hex: 0x777268))
     /// Hairlines.
     static let rule = NSColor.dynamic(light: NSColor(hex: 0xE3DFD6), dark: NSColor(hex: 0x312F2A))
@@ -60,15 +68,23 @@ enum Theme {
         var lineHeight: CGFloat
         var top: CGFloat
         var bottom: CGFloat
+        var boldFont: NSFont?
+
+        /// Every run shares the block's baseline, even when inline code uses a smaller font.
+        var baselineOffset: CGFloat { (lineHeight - (font.ascender - font.descender + font.leading)) / 2 }
     }
 
     // Fonts are looked up for every row measured, so each style is made once.
     static let titleStyle = BlockStyle(font: serif(34, weight: .medium), lineHeight: 42, top: 28, bottom: 0)
-    private static let heading1 = BlockStyle(font: serif(26, weight: .semibold), lineHeight: 34, top: 28, bottom: 4)
-    private static let heading2 = BlockStyle(font: serif(21, weight: .semibold), lineHeight: 28, top: 22, bottom: 3)
-    private static let heading3 = BlockStyle(font: .systemFont(ofSize: 17, weight: .semibold), lineHeight: 24, top: 16, bottom: 3)
+    private static let heading1 = BlockStyle(font: serif(26, weight: .semibold), lineHeight: 34, top: 28, bottom: 4,
+                                             boldFont: serif(26, weight: .heavy))
+    private static let heading2 = BlockStyle(font: serif(21, weight: .semibold), lineHeight: 28, top: 22, bottom: 3,
+                                             boldFont: serif(21, weight: .heavy))
+    private static let heading3 = BlockStyle(font: .systemFont(ofSize: 17, weight: .semibold), lineHeight: 24, top: 16, bottom: 3,
+                                             boldFont: .systemFont(ofSize: 17, weight: .heavy))
     private static let code = BlockStyle(font: .monospacedSystemFont(ofSize: 13.5, weight: .regular), lineHeight: 21, top: 14, bottom: 14)
-    private static let quote = BlockStyle(font: serif(17), lineHeight: 26, top: 6, bottom: 6)
+    private static let quote = BlockStyle(font: serif(17), lineHeight: 26, top: 2, bottom: 2)
+    private static let list = BlockStyle(font: body.font, lineHeight: body.lineHeight, top: 1, bottom: 1)
     private static let body = BlockStyle(font: .systemFont(ofSize: 16), lineHeight: 25, top: 3, bottom: 3)
 
     static func style(for type: BlockType) -> BlockStyle {
@@ -78,7 +94,23 @@ enum Theme {
         case .heading3: heading3
         case .code: code
         case .quote: quote
+        case .bullet, .numbered, .todo: list
         default: body
+        }
+    }
+
+    static let figurePadding: CGFloat = 10
+    static let dividerPadding: CGFloat = 12
+
+    /// Padding above the content, given the previous visible row. Nil means the edited line.
+    static func topPadding(for type: BlockType, after previous: BlockType?) -> CGFloat {
+        guard let previous else { return 17 - titleRowBottom }
+        switch (previous, type) {
+        case (.heading1, .heading2), (.heading1, .heading3), (.heading2, .heading3):
+            return 10 - style(for: previous).bottom
+        case (_, .divider): return dividerPadding
+        case (_, .diagram): return figurePadding
+        default: return style(for: type).top
         }
     }
 
@@ -104,8 +136,13 @@ enum Theme {
     static let maximumSideMargin: CGFloat = 64
     static let indentStep: CGFloat = 24
     static let markerWidth: CGFloat = 24
+    static let markerGap: CGFloat = 8
+    static let numberFont = NSFont.monospacedDigitSystemFont(ofSize: body.font.pointSize, weight: .regular)
     /// The least empty space below a page's last block (it grows to half the window).
     static let minimumEndSpace: CGFloat = 160
+
+    /// Keep room for the writing column, its margins and both 1 pt panel dividers.
+    static let minimumWidthForBothPanels = sidebarWidth + assistantWidth + 2 + 2 * minimumSideMargin + 360
 
     /// The horizontal extent of the centred content column in a view of the given width.
     /// The side margins give way first when the editor is narrow (the assistant open in a small window).
