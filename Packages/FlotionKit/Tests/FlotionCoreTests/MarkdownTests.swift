@@ -71,14 +71,8 @@ private func roundTrip(_ blocks: [Block], sourceLocation: SourceLocation = #_sou
         ])
     }
 
-    @Test func whitespaceAtRunEdgesMovesOutsideEmphasis() {
-        // Markdown emphasis cannot end in a space, so the space leaves the bold run.
-        // The text itself must be unchanged.
-        let block = Block(type: .paragraph, runs: [TextRun("lead "), TextRun("bold with trailing space ", marks: .bold), TextRun("tail")])
-        let parsed = MarkdownCodec.parse(MarkdownCodec.render([block]))
-        #expect(parsed.count == 1)
-        #expect(parsed[0].plainText == block.plainText)
-        #expect(parsed[0].runs == [TextRun("lead "), TextRun("bold with trailing space", marks: .bold), TextRun(" tail")])
+    @Test func whitespaceAtRunEdgesKeepsItsEmphasis() {
+        roundTrip([Block(runs: [TextRun("lead "), TextRun("bold with trailing space ", marks: .bold), TextRun("tail")])])
     }
 
     @Test func emptyDocumentAndEmptyBlocks() {
@@ -123,7 +117,7 @@ private func roundTrip(_ blocks: [Block], sourceLocation: SourceLocation = #_sou
         #expect(blocks[7].props.checked == true)
         #expect(blocks[9].props.language == "python")
         #expect(blocks[9].plainText == "print(\"hi\")")
-        #expect(blocks[11].plainText.contains("|1|2|"), "tables degrade to plain text, not dropped")
+        #expect(blocks[11].plainText == "| a | b |\n|---|---|\n| 1 | 2 |")
     }
 
     // Text sent as Markdown is stored as sent: no smart dashes, ellipses or curly quotes.
