@@ -38,17 +38,17 @@ enum Clipboard {
     static func pasteAddress(from board: NSPasteboard, into state: EditorState, at focus: Focus? = nil,
                              marks: Marks = []) -> Bool {
         guard let text = board.string(forType: .string) ?? board.string(forType: .URL),
-              let url = LinkAddress.url(text) else { return false }
+              let address = LinkAddress.fromPaste(text) else { return false }
         if let focus {
             state.focus = focus
             if focus.length == 0 {
-                let label = TextRun(text, marks: marks, link: url.absoluteString)
+                let label = TextRun(text, marks: marks, link: address)
                 state.replaceText(in: focus.blockID, range: focus.offset..<focus.offset,
                                   with: [Block(runs: [label])], pasting: true)
                 return true
             }
         }
-        return state.setLink(url.absoluteString)
+        return state.setLink(address)
     }
 
     static func blocks(from board: NSPasteboard, startingAt number: Int, literal: Bool,

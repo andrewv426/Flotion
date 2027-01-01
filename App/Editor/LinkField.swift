@@ -94,15 +94,15 @@ final class LinkField: NSView, NSTextFieldDelegate {
         case #selector(cancelOperation(_:)): close()
         case #selector(insertNewline(_:)):
             let text = address.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let url = LinkAddress.url(text)
-            if !text.isEmpty && url == nil {
+            let destination = LinkAddress.fromField(text)
+            if !text.isEmpty && destination == nil {
                 address.textColor = .systemRed
                 address.setAccessibilityHelp("Enter a web or email address.")
                 return true
             }
             let state = editor?.state
             close()
-            state?.setLink(url?.absoluteString, in: local)
+            state?.setLink(destination, in: local)
         default: return false
         }
         return true

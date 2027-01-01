@@ -13,7 +13,6 @@ extension BlockTextView {
               !event.modifierFlags.contains(.control) else { return super.mouseDown(with: event) }
         let index = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
         let shift = event.modifierFlags.contains(.shift)
-        editor.pendingLink?.cancel()
         let pressed = !shift && event.clickCount == 1 ? linkUnderPointer(event) : nil
         let anchor = shift && state.focus?.isTitle != true ? state.selection?.anchor : nil
         if !shift {
@@ -60,7 +59,7 @@ extension BlockTextView {
             if let next, next.type == .leftMouseUp && !dragging {
                 if let pressed, !next.modifierFlags.contains(.shift), let released = linkUnderPointer(next),
                    pressed == released, let url = LinkAddress.url(pressed.address) {
-                    editor.openAfterSingleClick(url)
+                    editor.openLink(url)
                 }
                 return
             }

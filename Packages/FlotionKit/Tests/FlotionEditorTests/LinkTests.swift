@@ -6,12 +6,30 @@ import Testing
     @Test func addresses() {
         for address in ["https://example.org/a?b=c#here", "http://localhost:7070", "mailto:team@example.org"] {
             #expect(LinkAddress.url(address)?.absoluteString == address)
+            #expect(LinkAddress.fromField(address) == address)
+            #expect(LinkAddress.fromPaste(address) == address)
         }
-        #expect(LinkAddress.url("example.org:8080/map")?.absoluteString == "https://example.org:8080/map")
+        #expect(LinkAddress.fromField("example.org:8080/map") == "https://example.org:8080/map")
         for bad in ["", "bad", "bad address", "https://", "javascript:alert(1)", "file:///tmp", "ftp://example.com",
                     "mailto:@", "example.org\nexample.com", "https://example.org:99999", "https://a..b"] {
             #expect(LinkAddress.url(bad) == nil)
+            #expect(LinkAddress.fromField(bad) == nil)
+            #expect(LinkAddress.fromPaste(bad) == nil)
         }
+    }
+
+    @Test func plainEmailAndStoredAddresses() {
+        #expect(LinkAddress.fromField("bob@example.com") == "mailto:bob@example.com")
+        for word in ["README.md", "notes.txt", "main.swift", "3.14", "v1.2.3", "192.168.0.1", "e.g", "Mr.Smith"] {
+            #expect(LinkAddress.url(word) == nil)
+            #expect(LinkAddress.fromField(word) == "https://" + word)
+            #expect(LinkAddress.fromPaste(word) == nil)
+        }
+        #expect(LinkAddress.fromPaste("www.example.org/日本") == "https://www.example.org/日本")
+        #expect(LinkAddress.fromPaste("bob@example.com") == nil)
+        #expect(LinkAddress.url("www.example.org") == nil)
+        let source = "[trail](https://example.org/日本)"
+        #expect(MarkdownCodec.render(MarkdownCodec.parse(source)).contains(source))
     }
 
     @Test func partialLinkBelowAFold() {

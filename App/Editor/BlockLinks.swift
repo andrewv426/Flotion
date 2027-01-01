@@ -95,14 +95,6 @@ extension NSAttributedString {
 }
 
 extension EditorController {
-    /// A second press cancels the first before it can open the destination.
-    func openAfterSingleClick(_ url: URL) {
-        pendingLink = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval)) } catch { return }
-            self?.openLink(url)
-        }
-    }
-
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
         // The mouse handler already distinguishes a click from a drag or a double-click.
         true

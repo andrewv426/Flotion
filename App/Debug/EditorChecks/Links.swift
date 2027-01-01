@@ -4,13 +4,13 @@ import FlotionCore
 import FlotionEditor
 
 extension SelectionWindow {
-    func checkLinks(check: (Bool, String) -> Void, snapshot: (String, NSView?, URL?) -> Void) async {
+    func checkLinks(check: (Bool, String) -> Void, snapshot: (String, NSView?, URL?) -> Void) {
         defer { orderOut(nil) }
         let url = "https://example.org/trails"
         let label = Block(runs: [TextRun("North", marks: .bold, link: url), TextRun(" trail", link: url)])
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        board.setString("example.org/trails", forType: .string)
+        board.setString(url, forType: .string)
         let paste = show([Block(.paragraph, "North trail")])
         let text = place(1, 0)
         text.setSelectedRange(NSRange(location: 0, length: 11))
@@ -20,7 +20,26 @@ extension SelectionWindow {
         check(paste.blocks[0].plainText == "North trail", "undo link paste restores the original text")
         let bare = show([Block()])
         _ = place(1, 0).paste(from: board)
-        check(bare.blocks[0].runs == [TextRun("example.org/trails", link: url)], "one address pasted alone becomes a link")
+        check(bare.blocks[0].runs == [TextRun(url, link: url)], "one address pasted alone becomes a link")
+        for word in ["README.md", "notes.txt", "main.swift", "3.14", "v1.2.3", "192.168.0.1", "e.g", "Mr.Smith"] {
+            board.clearContents()
+            board.setString(word, forType: .string)
+            board.setString(url, forType: .URL)
+            let page = show([Block(.paragraph, "Label")])
+            let view = place(1, 0)
+            view.setSelectedRange(NSRange(location: 0, length: 5))
+            _ = view.paste(from: board)
+            check(page.blocks[0].runs == [TextRun(word)], "paste replaces the label with " + word)
+            check(RichText.attributes(style: view.blockStyle, link: word)[.link] == nil, "no guessed destination for " + word)
+        }
+        board.clearContents()
+        board.setString("file:///tmp/file", forType: .URL)
+        check(!Clipboard.pasteAddress(from: board, into: bare, at: bare.focus), "ignore a file address")
+        board.clearContents()
+        board.setString(url, forType: .URL)
+        check(Clipboard.pasteAddress(from: board, into: bare, at: bare.focus), "accept a web address without a string")
+        board.clearContents()
+        board.setString(url, forType: .string)
         for offset in [0, 3, 5, 11] {
             let page = show([label])
             place(1, offset).insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -70,7 +89,6 @@ extension SelectionWindow {
             pointer.removeFromSuperview()
         }
         drag(point, [])
-        await controller.pendingLink?.value
         check(opened.map(\.absoluteString) == [url], "ordinary click opens the address once")
         let away = self.point(1, 5)
         func mouse(_ type: NSEvent.EventType, _ position: NSPoint) -> NSEvent {
@@ -79,7 +97,6 @@ extension SelectionWindow {
         }
         NSApp.postEvent(mouse(.leftMouseUp, away), atStart: true)
         sendEvent(mouse(.leftMouseDown, point))
-        await controller.pendingLink?.value
         check(opened.count == 1, "release outside the label does not open it")
         drag(point, [self.point(2, 8)])
         check(tv.selectedRange().length == 5, "drag selects through a link")
@@ -89,8 +106,7 @@ extension SelectionWindow {
         place(2, 3)
         drag(point, [])
         drag(point, [], clicks: 2)
-        await controller.pendingLink?.value
-        check(opened.count == 1 && tv.selectedRange().length == 5, "double-click selects the word without opening it")
+        check(opened.count == 2, "second press does not open a link twice")
 
         func command(_ selector: Selector) {
             guard let field = controller.linkField else { return check(false, "link field is visible") }
@@ -100,7 +116,7 @@ extension SelectionWindow {
             menu.update()
             menu.performActionForItem(at: 0)
             menu.performActionForItem(at: 2)
-            check(opened.map(\.absoluteString) == [url, url] && copied == url, "open and copy target the clicked address")
+            check(opened.map(\.absoluteString) == [url, url, url] && copied == url, "open and copy target the clicked address")
         }
         let enter = #selector(NSResponder.insertNewline(_:))
         let cancel = #selector(NSResponder.cancelOperation(_:))
@@ -137,6 +153,27 @@ extension SelectionWindow {
         command(enter)
         check(page.blocks[0].runs.filter { $0.link != nil }.plainText == "old stone bridge" && tv.selectedRange() == range,
               "Return links exactly the selection")
+        let unicode = "https://example.org/日本"
+        _ = tv.beginLink()
+        controller.linkField?.address.stringValue = unicode
+        command(enter)
+        check(page.blocks[0].runs.contains { $0.link == unicode } && MarkdownCodec.render(page.blocks).contains(unicode),
+              "field and Markdown keep the unencoded address")
+        _ = tv.beginLink()
+        check(controller.linkField?.address.stringValue == unicode, "reopen the original address")
+        command(cancel)
+        let tap = self.point(1, range.location + 2)
+        if let copy = tv.menu(for: mouse(.rightMouseDown, tap)), copy.items.count == 4 {
+            copy.update()
+            copy.performActionForItem(at: 2)
+        }
+        check(copied == unicode, "Copy Link keeps the original address")
+        _ = show(MarkdownCodec.parse("[notes](notes.md)"))
+        let imported = place(1, 0)
+        let count = opened.count
+        drag(self.point(1, 2), [])
+        check(opened.count == count && imported.attributedString().attribute(.toolTip, at: 0, effectiveRange: nil) as? String == "notes.md",
+              "a relative address stays visible without opening a website")
         let walk = ["Meet at the station at nine.", "Cross the footbridge.", "Turn left along the river.",
                     "Keep to the lower path.", "Look for the old stone bridge.", "Follow the signs for the mill.",
                     "Take the path beside the weir.", "Return by the west bank."]

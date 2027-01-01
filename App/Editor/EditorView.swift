@@ -197,7 +197,6 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     var onTitleChange: ((String) -> Void)?
     var linkField: LinkField?
-    var pendingLink: Task<Void, Never>?
     var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
     var copyLink: (String) -> Void = { address in
         NSPasteboard.general.clearContents()
@@ -423,7 +422,6 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         closeSlashMenu()
         clearDiagramSelection()
         linkField?.close(restore: false)
-        pendingLink?.cancel()
         self.state?.onChange = nil
         self.state = state
         if table.window?.firstResponder === pageInput { table.window?.makeFirstResponder(table) }
