@@ -639,6 +639,17 @@ enum SelfTest {
                 let sequence = try? await web.evaluateJavaScript("""
                     (() => {
                       \(flowClock)
+                      // WebKit also suspends Web Animations and their finish events while hidden.
+                      // Run the player's own cleanup handlers before inspecting the next step.
+                      window.flowClock.finishAnimations = () => {
+                        for (const animation of document.getAnimations()) {
+                          animation.finish();
+                          if (animation.onfinish) {
+                            animation.dispatchEvent(new Event('finish'));
+                            animation.onfinish = null;
+                          }
+                        }
+                      };
                       const next = document.getElementById('next');
                       const prev = document.getElementById('prev');
                       const title = document.getElementById('cap-title');
@@ -651,6 +662,7 @@ enum SelfTest {
                       const outgoing = document.querySelectorAll('.cap-copy[aria-hidden="true"]');
                       const animated = caption.getAnimations().length > 0;
                       for (let i = 0; i < 60; i++) window.flowClock.step();
+                      window.flowClock.finishAnimations();
                       return { sequence: seen.join('|'), motion:
                         animated && outgoing.length > 0 && [...outgoing].every(copy => !copy.querySelector('[id]')) };
                     })()
@@ -659,15 +671,10 @@ enum SelfTest {
                 check(captions == "1:SYN-ACK|2:ACK|1:SYN-ACK|0:SYN|1:SYN-ACK|2:ACK",
                       "rapid diagram clicks update the step and caption together, got \(String(describing: captions))")
                 check(sequence?["motion"] as? Bool == true, "caption motion stays animated and keeps outgoing text out of accessibility")
-                var settled = false
-                for _ in 0..<40 {
-                    await pause(50)
-                    if (try? await web.evaluateJavaScript("document.querySelectorAll('.cap-copy').length === 1 && !document.querySelector('.token')") as? Bool) == true {
-                        settled = true
-                        break
-                    }
-                }
-                check(settled, "interrupted caption animations clean up after settling")
+                let settled = try? await web.evaluateJavaScript("""
+                    document.querySelectorAll('.cap-copy').length === 1 && !document.querySelector('.token')
+                    """) as? Bool
+                check(settled == true, "interrupted caption animations clean up after settling")
                 let last = try? await web.evaluateJavaScript("[...document.querySelectorAll('.node')].map(n => n.dataset.tone + ':' + n.querySelector('.tag').textContent).join(' ')") as? String
                 check(last == "good:established good:established", "step 3 shows both ends established, got \(String(describing: last))")
                 let head = try? await web.evaluateJavaScript("document.querySelector('.edge').classList.contains('at-hi')") as? Bool
@@ -676,8 +683,8 @@ enum SelfTest {
                 _ = try? await web.evaluateJavaScript("""
                     document.getElementById('prev').click();
                     for (let i = 0; i < 18; i++) window.flowClock.step();
+                    window.flowClock.finishAnimations();
                     """)
-                await pause(360) // The caption uses native Web Animations.
                 await webSnapshot("06a-diagram-reply-travel")
                 let journey = try? await web.callAsyncJavaScript("""
                     const receiver = document.querySelectorAll('.node')[0];
@@ -714,8 +721,8 @@ enum SelfTest {
                     document.querySelectorAll('.dot')[0].click();
                     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
                     for (let i = 0; i < 50; i++) window.flowClock.step();
+                    window.flowClock.finishAnimations();
                     """)
-                await pause(300) // A native fade removes the interrupted message.
                 let interrupted = try? await web.evaluateJavaScript("""
                     window.flotion.index() === 1 && document.getElementById('cap-title').textContent === 'SYN-ACK' &&
                     [...document.querySelectorAll('.node .tag')].map(n => n.textContent).join('|') === 'SYN sent|SYN received' &&
