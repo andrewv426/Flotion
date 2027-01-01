@@ -1,18 +1,24 @@
 extension DiagramTemplate {
-    /// Shared pointing, keeping and answer-line layer.
+    /// Shared pointing, keeping, tool and answer-line layer.
     /// Lighting uses `data-lens` and `gLens` only, never touching `dim`, `active`, `off` or `data-tone`.
     static let flowPlayerLens = #"""
           const L = S.lens || null;
           let lensState = { kind: 'rest' };
-          let lensInside = false, lensLeaving = 0, lensTouched = [], lensFocusIdx = 0;
+          let lensInside = false, lensLeaving = 0, lensTouched = [], lensPressed = [], lensFocusIdx = 0, lensDropped = -999;
           const lensHits = [];
           const partByKey = new Map();
+          // A tool may use the player's `M`, `el`, `gLens`, `S` and `viewBox` names only inside its own `show`/`release`/`probe`/`pick`/`grab`/`drag`/`drop`/`key` hooks.
           const toolObj = typeof flowTool !== 'undefined' ? flowTool : null;
 
           if (L) {
-            fig.classList.add('has-lens');
             if (!S.stepped) foot.hidden = false;
             L.parts.forEach((p, idx) => partByKey.set(p.key, idx));
+          }
+
+          function svgPoint(e) {
+            const r = stage.getBoundingClientRect();
+            const rw = r.width || 1, rh = r.height || 1;
+            return [(e.clientX - r.left) * S.w / rw + S.x, (e.clientY - r.top) * S.h / rh + S.y];
           }
 
           function isRefOn(ref) {
@@ -29,13 +35,13 @@ extension DiagramTemplate {
 
           function isPartOn(part) {
             if (!part) return false;
-            if (!part.own.some(isRefOn)) return false;
-            // A labeled edge target is only active when its label is currently shown.
-            if (part.own.length === 1 && part.own[0][0] === 'e') {
-              const eState = S.steps[index]?.edges[part.own[0][1]];
-              if (!eState || !eState.label || !eState.label.trim()) return false;
+            const primary = part.own[0];
+            if (primary && primary[0] === 'e') {
+              if (!isRefOn(primary)) return false;
+              const eState = S.steps[index]?.edges[primary[1]];
+              return !!(eState && eState.label && eState.label.trim());
             }
-            return true;
+            return part.own.some(isRefOn);
           }
 
           function sayFor(partIdx) {
@@ -53,7 +59,7 @@ extension DiagramTemplate {
             if (!S.stepped) {
               ans.classList.toggle('hint', !!isHint);
               ansLead.textContent = isHint ? '' : (lead || '');
-              ansBody.textContent = isHint ? (body || '') : (body || '');
+              ansBody.textContent = body || '';
             } else if (isHint || (!lead && !body)) {
               fig.classList.remove('lens-showing');
               stepAns.hidden = true;
@@ -72,6 +78,8 @@ extension DiagramTemplate {
           function clearLensDOM() {
             for (const item of lensTouched) item.removeAttribute('data-lens');
             lensTouched = [];
+            for (const hit of lensPressed) hit.setAttribute('aria-pressed', 'false');
+            lensPressed = [];
             stage.removeAttribute('data-lens-on');
             gLens.replaceChildren();
           }
@@ -95,9 +103,15 @@ extension DiagramTemplate {
             if (!L) return;
             clearLensDOM();
             if (toolObj) toolObj.release?.();
+            if (lensState.kind === 'kept') {
+              for (const pIdx of lensState.parts) {
+                const hit = lensHits[pIdx];
+                if (hit) { hit.setAttribute('aria-pressed', 'true'); lensPressed.push(hit); }
+              }
+            }
             const shown = shownPart();
             if (shown === null || !L.parts[shown] || !isPartOn(L.parts[shown])) {
-              const showHint = !S.stepped && (lensInside || (typeof matchMedia === 'function' && matchMedia('(hover: none)').matches));
+              const showHint = !S.stepped && lensState.kind === 'rest' && (lensInside || (typeof matchMedia === 'function' && matchMedia('(hover: none)').matches));
               setAnswer('', showHint ? L.hint : '', true);
               return;
             }
@@ -194,14 +208,16 @@ extension DiagramTemplate {
                 hit = el('rect', {
                   class: 'lens-hit',
                   x: part.hit.x, y: part.hit.y, width: part.hit.w, height: part.hit.h, rx: 4,
-                  'data-k': part.key, 'data-part': String(idx), role: 'button', tabindex: '-1', 'aria-label': part.name,
+                  'data-k': part.key, 'data-part': String(idx), role: 'button', tabindex: '-1',
+                  'aria-label': part.name, 'aria-pressed': 'false',
                 });
               } else if (primary && primary[0] === 'n' && nodes[primary[1]]) {
-                const n = nodes[primary[1]], d = S.nodes[primary[1]];
+                const d = S.nodes[primary[1]];
                 hit = el('path', {
                   class: 'lens-hit',
                   d: d.d, transform: 'translate(' + d.x + ',' + d.y + ')',
-                  'data-k': part.key, 'data-part': String(idx), role: 'button', tabindex: '-1', 'aria-label': part.name,
+                  'data-k': part.key, 'data-part': String(idx), role: 'button', tabindex: '-1',
+                  'aria-label': part.name, 'aria-pressed': 'false',
                 });
               } else {
                 continue;
@@ -219,6 +235,8 @@ extension DiagramTemplate {
               if (!hit) return;
               const on = isPartOn(part);
               hit.classList.toggle('off', !on);
+              hit.setAttribute('aria-label', sayFor(idx).lead);
+              if (lensState.kind !== 'kept' || !lensState.parts.includes(idx)) hit.setAttribute('aria-pressed', 'false');
               if (on) active.push(idx);
               hit.setAttribute('tabindex', '-1');
             });
@@ -233,6 +251,19 @@ extension DiagramTemplate {
             const out = [];
             for (let i = 0; i < L.parts.length; i++) if (lensHits[i] && isPartOn(L.parts[i])) out.push(i);
             return out;
+          }
+
+          function enterPlaying() {
+            if (!L) return;
+            clearTimeout(lensLeaving); lensLeaving = 0;
+            lensState = { kind: 'playing', run: 'steps' };
+            applyLens();
+          }
+
+          function leavePlaying() {
+            if (!L || lensState.kind !== 'playing') return;
+            lensState = { kind: 'rest' };
+            applyLens();
           }
 
           function pointPart(idx) {
@@ -266,7 +297,7 @@ extension DiagramTemplate {
           function pickPart(idx) {
             if (!L || idx == null || !L.parts[idx] || !isPartOn(L.parts[idx])) return false;
             clearTimeout(lensLeaving); lensLeaving = 0;
-            if (lensState.kind === 'playing') return false;
+            if (lensState.kind === 'playing') stop();
             if (toolObj && toolObj.pick?.(idx)) { applyLens(); return true; }
             if (lensState.kind === 'kept' && lensState.parts.length === 1 && lensState.parts[0] === idx) {
               lensState = { kind: 'rest' };
@@ -280,6 +311,7 @@ extension DiagramTemplate {
           function releaseLens() {
             if (!L) return;
             clearTimeout(lensLeaving); lensLeaving = 0;
+            if (lensState.kind === 'playing') { stop(); return; }
             if (lensState.kind === 'rest') {
               applyLens();
               return;
@@ -307,6 +339,15 @@ extension DiagramTemplate {
             const hit = e.target?.closest?.('[data-part]');
             if (!hit || !stage.contains(hit) || hit.classList.contains('off')) return null;
             return Number(hit.dataset.part);
+          }
+
+          function probeEvent(e) {
+            const raw = partIndexFromEvent(e);
+            if (!toolObj?.probe) return raw;
+            const probed = toolObj.probe(svgPoint(e), raw === null ? null : L?.parts[raw]?.key ?? null);
+            if (probed == null) return null;
+            if (typeof probed === 'number') return probed;
+            return partByKey.get(probed) ?? null;
           }
 
           function lensStateObj() {
@@ -339,15 +380,44 @@ extension DiagramTemplate {
               unpointLens();
               if (lensState.kind === 'rest') applyLens();
             });
+            fig.addEventListener('pointermove', () => {
+              if (!lensInside) {
+                lensInside = true;
+                if (lensState.kind === 'rest') applyLens();
+              }
+            });
+            stage.addEventListener('pointerdown', e => {
+              if (!toolObj?.grab) return;
+              if (toolObj.grab(svgPoint(e), e)) {
+                if (lensState.kind === 'playing') stop();
+                clearTimeout(lensLeaving); lensLeaving = 0;
+                lensState = { kind: 'dragging', ring: true };
+                stage.setPointerCapture?.(e.pointerId);
+                e.preventDefault();
+                applyLens();
+              }
+            });
             stage.addEventListener('pointermove', e => {
+              if (lensState.kind === 'dragging') {
+                toolObj?.drag?.(svgPoint(e), e);
+                return;
+              }
               if (e.pointerType === 'touch') return;
-              const idx = partIndexFromEvent(e);
+              const idx = probeEvent(e);
               if (idx === null) unpointLens();
               else pointPart(idx);
             });
+            for (const type of ['pointerup', 'pointercancel']) {
+              stage.addEventListener(type, () => {
+                if (lensState.kind !== 'dragging') return;
+                if (toolObj?.drop?.()) lensDropped = performance.now();
+                lensState = { kind: 'rest' };
+                applyLens();
+              });
+            }
             fig.addEventListener('click', e => {
-              if (e.target?.closest?.('button')) return;
-              const idx = partIndexFromEvent(e);
+              if (e.target?.closest?.('button') || performance.now() - lensDropped < 60) return;
+              const idx = stage.contains(e.target) ? probeEvent(e) : null;
               if (idx === null) releaseLens();
               else pickPart(idx);
             });
@@ -368,8 +438,9 @@ extension DiagramTemplate {
                 if (lensState.kind !== 'rest') { releaseLens(); e.preventDefault(); e.stopPropagation(); }
                 return;
               }
+              if (toolObj?.key?.(e)) { e.preventDefault(); e.stopPropagation(); return; }
               const idx = partIndexFromEvent(e);
-              if (idx === null) return;
+              if (idx === null || !e.target.matches?.(':focus-visible')) return;
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault(); e.stopPropagation();
                 pickPart(idx);

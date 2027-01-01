@@ -869,15 +869,32 @@ enum SelfTest {
                         if (try? await web.evaluateJavaScript("window.__selftestScrollStep === 1 && !!window.flotion && !!window.flotion.point") as? Bool) == true { break }
                         await pause(30)
                     }
-                    // Scroll clears hover-only lighting on a stepped figure, while keeping a kept part.
-                    if let scroll = web.enclosingScrollView, let firstKey = scene.lens?.parts.first?.key {
+                    // Scroll clears hover-only lighting on a stepped figure via real cell tracking events, while keeping a kept part.
+                    if let scroll = web.enclosingScrollView, let firstKey = scene.lens?.parts.first?.key,
+                       let stepCell = web.superview?.superview as? DiagramBlockCell,
+                       let w = scroll.window,
+                       let enterEvent = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
+                                                               timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                                               eventNumber: 0, trackingNumber: 0, userData: nil),
+                       let exitEvent = NSEvent.enterExitEvent(with: .mouseExited, location: .zero, modifierFlags: [],
+                                                              timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                                              eventNumber: 0, trackingNumber: 0, userData: nil) {
                         let clip = scroll.contentView
                         let saved = clip.bounds.origin
+                        let scrolled = NSPoint(x: saved.x, y: saved.y >= 60 ? saved.y - 60 : saved.y + 60)
+                        let untouchedBefore = stepCell.scrollNoticeCount
+                        clip.scroll(to: scrolled)
+                        scroll.reflectScrolledClipView(clip)
+                        check(stepCell.scrollNoticeCount == untouchedBefore, "scrolling past an untouched stepped figure sends no scroll notice")
+                        clip.scroll(to: saved)
+                        scroll.reflectScrolledClipView(clip)
+
+                        stepCell.mouseEntered(with: enterEvent)
                         let pointed = try? await web.evaluateJavaScript("""
                             (() => { window.flotion.point('\(firstKey)'); return window.flotion.state().kind; })()
                             """) as? String
                         check(pointed == "pointing", "stepped figure enters pointing state before scroll, got \(String(describing: pointed))")
-                        clip.scroll(to: NSPoint(x: saved.x, y: max(0, saved.y - 60 == saved.y ? saved.y + 60 : saved.y - 60)))
+                        clip.scroll(to: scrolled)
                         scroll.reflectScrolledClipView(clip)
                         await pause(120)
                         let afterScroll = try? await web.evaluateJavaScript("window.flotion.state().kind + ':' + document.getElementById('stage').hasAttribute('data-lens-on')") as? String
@@ -890,6 +907,16 @@ enum SelfTest {
                         let keptAfterScroll = try? await web.evaluateJavaScript("window.flotion.state().kind + ':' + document.getElementById('stage').hasAttribute('data-lens-on')") as? String
                         check(keptAfterScroll == "kept:true", "scrolling the note keeps a kept part on a stepped figure, got \(String(describing: keptAfterScroll))")
                         _ = try? await web.evaluateJavaScript("window.flotion.release()")
+                        // Exit right before a scroll still clears once, then stays quiet.
+                        stepCell.mouseExited(with: exitEvent)
+                        let beforeExitScroll = stepCell.scrollNoticeCount
+                        clip.scroll(to: scrolled)
+                        scroll.reflectScrolledClipView(clip)
+                        let afterFirstExitScroll = stepCell.scrollNoticeCount
+                        clip.scroll(to: saved)
+                        scroll.reflectScrolledClipView(clip)
+                        check(afterFirstExitScroll == beforeExitScroll + 1 && stepCell.scrollNoticeCount == afterFirstExitScroll,
+                              "a scroll right after mouseExited notifies once then stays quiet")
                     }
                 }
             } else {
@@ -932,10 +959,17 @@ enum SelfTest {
                         let drawingHit = table.hitTest(table.convert(drawingPoint, to: table.superview))
                         check(drawingHit === staticWeb || drawingHit?.isDescendant(of: staticWeb) == true,
                               "a click on a still figure's drawing reaches the player, got \(String(describing: drawingHit))")
-                        // Scroll clears hover-only lighting on a still figure, while keeping a kept part.
-                        if let scroll = staticWeb.enclosingScrollView {
+                        // Scroll clears hover-only lighting on a still figure via real cell tracking events, while keeping a kept part.
+                        if let scroll = staticWeb.enclosingScrollView, let stillCell = cell,
+                           let enterEvent = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
+                                                                   timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                                                   eventNumber: 0, trackingNumber: 0, userData: nil),
+                           let exitEvent = NSEvent.enterExitEvent(with: .mouseExited, location: .zero, modifierFlags: [],
+                                                                  timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                                                  eventNumber: 0, trackingNumber: 0, userData: nil) {
                             let clip = scroll.contentView
                             let saved = clip.bounds.origin
+                            stillCell.mouseEntered(with: enterEvent)
                             _ = try? await staticWeb.evaluateJavaScript("window.flotion.point('n:first')")
                             clip.scroll(to: NSPoint(x: saved.x, y: max(0, saved.y > 60 ? saved.y - 60 : saved.y + 60)))
                             scroll.reflectScrolledClipView(clip)
@@ -949,6 +983,7 @@ enum SelfTest {
                             let keptAfterScroll = try? await staticWeb.evaluateJavaScript("window.flotion.state().kind + ':' + document.getElementById('stage').hasAttribute('data-lens-on')") as? String
                             check(keptAfterScroll == "kept:true", "scrolling the note keeps a kept part on a still figure, got \(String(describing: keptAfterScroll))")
                             _ = try? await staticWeb.evaluateJavaScript("window.flotion.release()")
+                            stillCell.mouseExited(with: exitEvent)
                         }
                     } else {
                         check(false, "the still figure has a web view for pointing and scroll checks")

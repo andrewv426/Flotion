@@ -321,12 +321,12 @@ public struct FlowScene: Codable, Sendable, Equatable {
         // An unbounded column, as when a diagram's stored height is worked out, sets captions as wide as the drawing.
         let column = width.isFinite ? width : max(w, 420)
         if stepped {
-            let captionH = heights.value(for: column) { captionHeight(forWidth: column) }
-            let answerH = lens != nil ? heights.value(for: -column) { answerHeight(forWidth: column, hasControls: true) } : 0
+            let captionH = heights.value(for: .caption, width: column) { captionHeight(forWidth: column) }
+            let answerH = lens != nil ? heights.value(for: .answer, width: column) { answerHeight(forWidth: column, hasControls: true) } : 0
             return drawing + Self.stripHeight + max(captionH, answerH)
         }
         if lens != nil {
-            let answerH = heights.value(for: -column) { answerHeight(forWidth: column, hasControls: false) }
+            let answerH = heights.value(for: .answer, width: column) { answerHeight(forWidth: column, hasControls: false) }
             return drawing + Self.answerGap + answerH
         }
         return drawing
@@ -349,7 +349,7 @@ public struct FlowScene: Codable, Sendable, Equatable {
 
     private func answerHeight(forWidth width: Double, hasControls: Bool) -> Double {
         guard let lens else { return 0 }
-        let measure = max(80, hasControls ? width - Self.controlsWidth : width) * 0.97 - 4
+        let measure = max(1, hasControls ? width - Self.controlsWidth : width) * 0.97 - 4
         var maxLines = FlowText.lines(lens.hint, size: 14, width: measure)
         for step in steps {
             for case let say? in step.says {
@@ -525,14 +525,20 @@ public struct FlowScene: Codable, Sendable, Equatable {
 
 /// Caption heights by column width. Not part of the scene's value: two scenes are equal whatever they have measured.
 private final class HeightCache: Sendable, Equatable {
-    private let byWidth = Mutex<[Double: Double]>([:])
+    enum Kind: Hashable, Sendable { case caption, answer }
+    struct Key: Hashable, Sendable {
+        let kind: Kind
+        let width: Double
+    }
+    private let byKey = Mutex<[Key: Double]>([:])
 
-    func value(for width: Double, _ compute: () -> Double) -> Double {
-        if let hit = byWidth.withLock({ $0[width] }) { return hit }
+    func value(for kind: Kind, width: Double, _ compute: () -> Double) -> Double {
+        let key = Key(kind: kind, width: width)
+        if let hit = byKey.withLock({ $0[key] }) { return hit }
         let value = compute()
-        byWidth.withLock { cache in
+        byKey.withLock { cache in
             if cache.count > 64 { cache.removeAll() }
-            cache[width] = value
+            cache[key] = value
         }
         return value
     }

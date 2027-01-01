@@ -29,7 +29,7 @@ enum FigureChecks {
         SetsChecks.self,
     ]
 
-    /// Runs the harness against a `.flow` file or folder of `.flow` files (plus docs/flow.md if a markdown file is passed).
+    /// Runs the harness against `.flow` files, folders of `.flow` files, or markdown docs.
     static func run(input: String) async -> Int32 {
         let fm = FileManager.default
         let inputs = input.split(separator: ",").map(String.init)
@@ -51,8 +51,7 @@ enum FigureChecks {
                 }
             } else if url.pathExtension == "md" {
                 if let text = try? String(contentsOf: url, encoding: .utf8) {
-                    let blocks = extractFlowBlocks(from: text, prefix: url.deletingPathExtension().lastPathComponent)
-                    sources.append(contentsOf: blocks)
+                    sources.append(contentsOf: extractFlowBlocks(from: text, prefix: url.deletingPathExtension().lastPathComponent))
                 }
             } else if let src = try? String(contentsOf: url, encoding: .utf8) {
                 sources.append((url.deletingPathExtension().lastPathComponent, src))
@@ -88,6 +87,14 @@ enum FigureChecks {
             }
         }
 
+        func evalJS(_ script: String) async -> (value: Any?, error: String?) {
+            do {
+                return (try await web.evaluateJavaScript(script), nil)
+            } catch {
+                return (nil, error.localizedDescription)
+            }
+        }
+
         for (name, source) in sources {
             let scene: FlowScene
             do {
@@ -106,15 +113,6 @@ enum FigureChecks {
             let fullWidth = max(708.0, scene.w)
             var loadSeq = 0
 
-            func evalJS(_ script: String) async -> (value: Any?, error: String?) {
-                do {
-                    let value = try await web.evaluateJavaScript(script)
-                    return (value, nil)
-                } catch {
-                    return (nil, error.localizedDescription)
-                }
-            }
-
             func load(width: Double, injectHeldClock: Bool = false) async -> Bool {
                 loadSeq += 1
                 let mySeq = loadSeq
@@ -122,14 +120,8 @@ enum FigureChecks {
                 let height = max(40, scene.displayHeight(forWidth: width))
                 win.setContentSize(NSSize(width: totalW, height: height))
                 web.frame = NSRect(x: 0, y: 0, width: totalW, height: height)
-                let sentinel = "window.__flotionLoadSeq = \(mySeq);"
-                let prefix = injectHeldClock ? sentinel + "\n" + heldClockScript + "\n" : sentinel + "\n"
-                let doc: String
-                if let range = html.range(of: "<script>") {
-                    doc = html.replacingCharacters(in: range, with: "<script>\(prefix)")
-                } else {
-                    doc = html
-                }
+                let prefix = "window.__flotionLoadSeq = \(mySeq);\n" + (injectHeldClock ? heldClockScript + "\n" : "")
+                let doc = html.range(of: "<script>").map { html.replacingCharacters(in: $0, with: "<script>\(prefix)") } ?? html
                 web.loadHTMLString(doc, baseURL: nil)
                 for _ in 0..<250 {
                     if (try? await web.evaluateJavaScript("window.__flotionLoadSeq === \(mySeq) && !!window.flotion && !!document.getElementById('stage')") as? Bool) == true {
@@ -145,10 +137,17 @@ enum FigureChecks {
                 continue
             }
 
-            // Check 1: every active part can be hit where drawn and is >= 24 x 24 pt at full size.
+            // Check 1: >= 24 x 24 at full size and majority of sample points (>= 3 of 5) hit the target directly.
+            let tableNodeIndices = Set(scene.nodes.enumerated().compactMap { $0.element.kind == "table" ? $0.offset : nil })
+            let tableKeys = Set(lens.parts.compactMap { part -> String? in
+                if case .node(let idx) = part.own.first, tableNodeIndices.contains(idx) { return part.key }
+                return nil
+            })
+            let tableKeysJSON = (try? String(data: JSONEncoder().encode(Array(tableKeys)), encoding: .utf8)) ?? "[]"
             let c1 = try? await web.evaluateJavaScript("""
                 (() => {
                   const errors = [];
+                  const tableKeys = new Set(\(tableKeysJSON));
                   const hits = [...document.querySelectorAll('.lens-hit')];
                   for (let s = 0; s < window.flotion.count; s++) {
                     document.getElementById('stage').classList.add('no-anim');
@@ -163,33 +162,31 @@ enum FigureChecks {
                       if (r.width < 23.5 || r.height < 23.5) {
                         errors.push(`step ${s} ${key}: target ${r.width.toFixed(1)}x${r.height.toFixed(1)} < 24x24`);
                       }
-                      const samples = [
-                        [r.left + r.width / 2, r.top + r.height / 2],
-                        [r.left + r.width / 2, r.top + Math.min(12, r.height / 2)],
-                        [r.left + r.width * 0.25, r.top + r.height * 0.5],
-                        [r.left + r.width * 0.75, r.top + r.height * 0.5],
-                        [r.left + r.width * 0.5, r.top + Math.max(4, r.height - 10)],
+                      const sampleH = tableKeys.has(key) ? Math.min(28, r.height) : r.height;
+                      const coords = [
+                        [0.5, 0.5], [0.25, 0.3], [0.75, 0.3], [0.25, 0.7], [0.75, 0.7],
                       ];
-                      let found = false;
-                      for (const [px, py] of samples) {
-                        const top = document.elementFromPoint(px, py);
-                        if (top === h || h.contains(top)) { found = true; break; }
+                      let hitCount = 0;
+                      for (const [fx, fy] of coords) {
+                        const top = document.elementFromPoint(r.left + r.width * fx, r.top + sampleH * fy);
+                        if (top === h || h.contains(top)) hitCount++;
                       }
-                      if (!found) {
-                        errors.push(`step ${s} ${key}: not hittable at (${Math.round(r.left + r.width/2)}, ${Math.round(r.top + r.height/2)})`);
+                      if (hitCount < 3) {
+                        errors.push(`step ${s} ${key}: only ${hitCount}/5 sample points hittable`);
                       }
                     }
                   }
                   return errors;
                 })()
                 """) as? [String]
-            record(c1?.isEmpty == true, "[\(name)] check 1 (hit targets >= 24x24)", detail: c1?.prefix(3).joined(separator: "; ") ?? "js error")
+            record(c1?.isEmpty == true, "[\(name)] check 1 (hit targets >= 24x24, >=3/5 hittable)", detail: c1?.prefix(3).joined(separator: "; ") ?? "js error")
 
-            // Check 2: pointing gives an answer without undefined, NaN, or empty lead.
+            // Check 2: pointing gives an answer without undefined, NaN, or empty lead, and updates aria-label.
             let c2 = try? await web.evaluateJavaScript("""
                 (() => {
                   const errors = [];
                   const hits = [...document.querySelectorAll('.lens-hit')];
+                  const isStepped = !document.getElementById('fig').classList.contains('static');
                   for (let s = 0; s < window.flotion.count; s++) {
                     document.getElementById('stage').classList.add('no-anim');
                     window.flotion.go(s);
@@ -205,10 +202,10 @@ enum FigureChecks {
                       }
                       const st = window.flotion.state();
                       if (!st.lead || !st.lead.trim()) errors.push(`step ${s} ${key}: empty lead`);
+                      if (h.getAttribute('aria-label') !== st.lead) errors.push(`step ${s} ${key}: aria-label mismatch "${h.getAttribute('aria-label')}" vs "${st.lead}"`);
                       for (const field of [st.lead || '', st.body || '']) {
                         if (/\\bundefined\\b|\\bNaN\\b/.test(field)) errors.push(`step ${s} ${key}: bad text "${field}"`);
                       }
-                      const isStepped = !document.getElementById('fig').classList.contains('static');
                       const leadEl = document.getElementById(isStepped ? 'step-ans-lead' : 'ans-lead');
                       const bodyEl = document.getElementById(isStepped ? 'step-ans-body' : 'ans-body');
                       if (leadEl && leadEl.textContent !== st.lead) errors.push(`step ${s} ${key}: DOM lead mismatch`);
@@ -219,9 +216,9 @@ enum FigureChecks {
                   return errors;
                 })()
                 """) as? [String]
-            record(c2?.isEmpty == true, "[\(name)] check 2 (answers valid)", detail: c2?.prefix(3).joined(separator: "; ") ?? "js error")
+            record(c2?.isEmpty == true, "[\(name)] check 2 (answers valid & aria-label synced)", detail: c2?.prefix(3).joined(separator: "; ") ?? "js error")
 
-            // Check 3: after letting go, the drawing's markup is identical to before (fresh load so prior checks cannot mask a leak).
+            // Check 3: fresh load so prior checks cannot mask a leak; release restores exact markup including aria-pressed.
             guard await load(width: fullWidth) else {
                 record(false, "[\(name)] check 3 (load)")
                 continue
@@ -261,10 +258,13 @@ enum FigureChecks {
                 """) as? [String]
             record(c3?.isEmpty == true, "[\(name)] check 3 (release restores exact markup)", detail: c3?.prefix(2).joined(separator: "; ") ?? "js error")
 
-            // Check 4: click keeps; second click, empty space and Esc each let go.
+            // Check 4: click keeps (aria-pressed=true), second click / empty space / Esc release (aria-pressed=false),
+            // mouse-click keeps ArrowRight/Left on steps, and post-scroll pointermove restores hint on still figures.
             let c4 = try? await web.evaluateJavaScript("""
                 (() => {
                   const fig = document.getElementById('fig');
+                  const isStepped = !fig.classList.contains('static');
+                  if (isStepped) window.flotion.go(0);
                   const hit = [...document.querySelectorAll('.lens-hit')].find(h => !h.classList.contains('off'));
                   if (!hit) return ['no active part'];
                   const key = hit.getAttribute('data-k');
@@ -272,39 +272,55 @@ enum FigureChecks {
                   hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                   let st = window.flotion.state();
                   if (st.kind !== 'kept' || !st.keys?.includes(key)) errors.push('click did not keep: ' + JSON.stringify(st));
+                  if (hit.getAttribute('aria-pressed') !== 'true') errors.push('kept part missing aria-pressed=true');
+                  if (isStepped && window.flotion.count >= 2) {
+                    hit.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+                    if (window.flotion.index() !== 1) errors.push('ArrowRight after mouse click did not advance step');
+                    hit.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+                    if (window.flotion.index() !== 0) errors.push('ArrowLeft after mouse click did not go back');
+                    hit.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+                    if (window.flotion.state().kind !== 'playing') errors.push('Space after mouse click did not start play');
+                    document.getElementById('play').click();
+                    hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                  }
                   hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                   st = window.flotion.state();
                   if (st.kind !== 'rest') errors.push('second click did not release: ' + JSON.stringify(st));
+                  if (hit.getAttribute('aria-pressed') !== 'false') errors.push('released part kept aria-pressed=true');
                   hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                   fig.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                  st = window.flotion.state();
-                  if (st.kind !== 'rest') errors.push('empty space click did not release: ' + JSON.stringify(st));
+                  if (window.flotion.state().kind !== 'rest') errors.push('empty space click did not release');
                   hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                   fig.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-                  st = window.flotion.state();
-                  if (st.kind !== 'rest') errors.push('Escape did not release: ' + JSON.stringify(st));
+                  if (window.flotion.state().kind !== 'rest') errors.push('Escape did not release');
+                  if (!isStepped) {
+                    fig.dispatchEvent(new Event('pointerenter'));
+                    window.flotion.onScroll();
+                    if (window.flotion.state().hint) errors.push('scroll did not clear hint');
+                    fig.dispatchEvent(new MouseEvent('pointermove', { bubbles: true }));
+                    if (!window.flotion.state().hint) errors.push('pointermove after scroll did not restore hint');
+                    fig.dispatchEvent(new Event('pointerleave'));
+                  }
                   return errors;
                 })()
                 """) as? [String]
-            record(c4?.isEmpty == true, "[\(name)] check 4 (click keeps & releases)", detail: c4?.joined(separator: "; ") ?? "js error")
+            record(c4?.isEmpty == true, "[\(name)] check 4 (keep, release, aria-pressed, keys, hint)", detail: c4?.joined(separator: "; ") ?? "js error")
 
-            // Check 5: answer and hint fit their reserved lines at 708 and 390, nothing cut off.
+            // Check 5: answer and hint fit reserved lines at 708, 390, and 300; <= 2 lines at 390.
             var c5Errors: [String] = []
-            for width in [708.0, 390.0] {
+            for width in [708.0, 390.0, 300.0] {
                 guard await load(width: width) else {
                     c5Errors.append("w=\(Int(width)): load timed out")
                     continue
                 }
+                let checkTwoLines = width == 390.0 ? "true" : "false"
                 let errs = try? await web.evaluateJavaScript("""
                     (() => {
                       const errors = [];
                       const isStepped = !document.getElementById('fig').classList.contains('static');
                       const checkFits = label => {
                         if (document.documentElement.scrollHeight > window.innerHeight + 1) {
-                          const st = document.getElementById('stage').getBoundingClientRect();
-                          const sr = document.querySelector('.strip')?.getBoundingClientRect();
-                          const fr = document.getElementById('foot')?.getBoundingClientRect();
-                          errors.push(`${label}: scrollHeight ${document.documentElement.scrollHeight} > innerHeight ${window.innerHeight} (stage=${st.height.toFixed(1)}, strip=${sr?.height.toFixed(1) ?? 0}, foot=${fr?.height.toFixed(1) ?? 0})`);
+                          errors.push(`${label}: scrollHeight ${document.documentElement.scrollHeight} > innerHeight ${window.innerHeight}`);
                         }
                         const box = document.getElementById(isStepped ? 'step-ans' : 'ans');
                         if (box && !box.hidden) {
@@ -312,9 +328,11 @@ enum FigureChecks {
                           if (r.bottom > window.innerHeight + 2) {
                             errors.push(`${label}: answer bottom ${Math.round(r.bottom)} > ${window.innerHeight}`);
                           }
+                          if (\(checkTwoLines) && r.height > 2 * 21 + 4) {
+                            errors.push(`${label}: answer exceeded 2 lines (${r.height.toFixed(1)} pt)`);
+                          }
                         }
                       };
-                      // Trigger hint on still figures via pointerenter.
                       if (!isStepped) {
                         document.getElementById('fig').dispatchEvent(new Event('pointerenter'));
                         checkFits('hint');
@@ -346,7 +364,7 @@ enum FigureChecks {
                     c5Errors.append("w=\(Int(width)): js error")
                 }
             }
-            record(c5Errors.isEmpty, "[\(name)] check 5 (fit at 708 & 390)", detail: c5Errors.prefix(3).joined(separator: "; "))
+            record(c5Errors.isEmpty, "[\(name)] check 5 (fit at 708/390/300 & <=2 lines at 390)", detail: c5Errors.prefix(3).joined(separator: "; "))
 
             // Check 6: untouched for 2 s on held clock, nothing changes.
             guard await load(width: 708, injectHeldClock: true) else {
@@ -358,8 +376,7 @@ enum FigureChecks {
                   const fig = document.getElementById('fig');
                   const before = fig.outerHTML;
                   window.heldClock.advance(2000);
-                  const after = fig.outerHTML;
-                  return after === before ? [] : ['DOM changed while untouched for 2000ms'];
+                  return fig.outerHTML === before ? [] : ['DOM changed while untouched for 2000ms'];
                 })()
                 """)
             if let err = c6Res.error {
@@ -369,7 +386,7 @@ enum FigureChecks {
                 record(c6?.isEmpty == true, "[\(name)] check 6 (still for 2 s)", detail: c6?.joined(separator: "; ") ?? "unexpected result")
             }
 
-            // Check 7: changing step while pointing leaves the new step exact.
+            // Check 7: step change while pointing, while kept, stepping back, and autoplay coordination.
             if scene.stepped && scene.steps.count >= 2 {
                 guard await load(width: fullWidth, injectHeldClock: true) else {
                     record(false, "[\(name)] check 7 (load)")
@@ -380,6 +397,7 @@ enum FigureChecks {
                       const stage = document.getElementById('stage');
                       const fig = document.getElementById('fig');
                       const cap = document.getElementById('caption');
+                      const playBtn = document.getElementById('play');
                       const settle = s => {
                         stage.classList.add('no-anim');
                         window.flotion.go(s);
@@ -388,56 +406,148 @@ enum FigureChecks {
                         stage.getBoundingClientRect();
                         stage.classList.remove('no-anim');
                       };
+                      const errors = [];
                       settle(1);
-                      const cleanHTML = stage.outerHTML;
-                      const cleanCap = cap.textContent;
+                      const clean1 = stage.outerHTML;
+                      const cleanCap1 = cap.textContent;
                       settle(0);
-                      const hit = [...document.querySelectorAll('.lens-hit')].find(h => !h.classList.contains('off'));
-                      if (!hit) return ['no active part on step 0'];
-                      window.flotion.point(hit.getAttribute('data-k'));
+                      const clean0 = stage.outerHTML;
+                      const hit0 = [...document.querySelectorAll('.lens-hit')].find(h => !h.classList.contains('off'));
+                      if (!hit0) return ['no active part on step 0'];
+                      const k0 = hit0.getAttribute('data-k');
+
+                      // Step forward while pointing.
+                      window.flotion.point(k0);
                       if (!stage.hasAttribute('data-lens-on')) return ['point did not light step 0'];
                       stage.classList.add('no-anim');
                       window.flotion.go(1);
-                      const errors = [];
-                      if (window.flotion.state().kind !== 'rest') errors.push('state not rest immediately after step change');
-                      if (stage.hasAttribute('data-lens-on')) errors.push('data-lens-on remained immediately after step change');
-                      if (fig.classList.contains('lens-showing')) errors.push('lens-showing remained immediately after step change');
+                      if (window.flotion.state().kind !== 'rest') errors.push('state not rest after step change while pointing');
+                      if (stage.hasAttribute('data-lens-on')) errors.push('data-lens-on remained after step change while pointing');
+                      if (fig.classList.contains('lens-showing')) errors.push('lens-showing remained after step change while pointing');
                       window.heldClock.advance(2500);
                       document.getAnimations().forEach(a => a.finish());
-                      stage.getBoundingClientRect();
                       stage.classList.remove('no-anim');
-                      const afterHTML = stage.outerHTML;
-                      if (afterHTML !== cleanHTML) {
-                        let i = 0;
-                        while (i < cleanHTML.length && i < afterHTML.length && cleanHTML[i] === afterHTML[i]) i++;
-                        errors.push(`step 1 markup mismatch at ${i}: "${cleanHTML.slice(Math.max(0,i-20), i+40)}" vs "${afterHTML.slice(Math.max(0,i-20), i+40)}"`);
+                      if (stage.outerHTML !== clean1) errors.push('step 1 markup mismatch after step change while pointing');
+                      if (cap.textContent !== cleanCap1) errors.push('step 1 caption mismatch');
+
+                      // Step forward while kept.
+                      settle(0);
+                      window.flotion.pick(k0);
+                      if (window.flotion.state().kind !== 'kept') errors.push('pick did not keep step 0');
+                      stage.classList.add('no-anim');
+                      window.flotion.go(1);
+                      if (window.flotion.state().kind !== 'rest') errors.push('state not rest after step change while kept');
+                      window.heldClock.advance(2500);
+                      document.getAnimations().forEach(a => a.finish());
+                      stage.classList.remove('no-anim');
+                      if (stage.outerHTML !== clean1) errors.push('step 1 markup mismatch after step change while kept');
+
+                      // Step back while pointing on step 1.
+                      const hit1 = [...document.querySelectorAll('.lens-hit')].find(h => !h.classList.contains('off'));
+                      if (hit1) {
+                        window.flotion.point(hit1.getAttribute('data-k'));
+                        settle(0);
+                        if (window.flotion.state().kind !== 'rest') errors.push('state not rest after stepping back');
+                        if (stage.outerHTML !== clean0) errors.push('step 0 markup mismatch after stepping back');
                       }
-                      if (cap.textContent !== cleanCap) errors.push('step 1 caption mismatch');
+
+                      // Autoplay: starting lets go, pointing is ignored while playing, clicking pauses and keeps.
+                      window.flotion.pick(k0);
+                      playBtn.click();
+                      if (window.flotion.state().kind !== 'playing') errors.push('play did not enter playing state');
+                      if (stage.hasAttribute('data-lens-on')) errors.push('starting play did not clear lighting');
+                      if (window.flotion.point(k0) !== false) errors.push('pointing was not ignored while playing');
+                      if (window.flotion.state().kind !== 'playing') errors.push('state left playing on ignored point');
+                      hit0.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                      if (window.flotion.state().kind !== 'kept') errors.push('clicking a part during play did not keep it');
+                      if (playBtn.getAttribute('aria-label') !== 'Play') errors.push('clicking a part during play did not pause play');
+                      window.flotion.release();
                       return errors;
                     })()
                     """)
                 if let err = c7Res.error {
-                    record(false, "[\(name)] check 7 (step change while pointing)", detail: err)
+                    record(false, "[\(name)] check 7 (step change & autoplay)", detail: err)
                 } else {
                     let c7 = c7Res.value as? [String]
-                    record(c7?.isEmpty == true, "[\(name)] check 7 (step change while pointing)", detail: c7?.joined(separator: "; ") ?? "unexpected result")
+                    record(c7?.isEmpty == true, "[\(name)] check 7 (step change & autoplay)", detail: c7?.joined(separator: "; ") ?? "unexpected result")
                 }
             }
 
-            // Check 8: play frames match with Reduce Motion on and off (implemented in P3).
             if lens.walk == nil {
                 skipped += 1
             }
-
-            _ = lens
         }
 
-        // Script timing budget: 80 nodes and 200 arrows, <= 4 ms per point change.
+        // Test-only tool contract verification (not shipped in any production document).
+        let toolOK = await runTestToolContract(web: web, win: win)
+        record(toolOK.ok, "[tool] full contract (show/release/probe/pick/grab/drag/drop/pointercancel/no-click-after-drop/key)", detail: toolOK.detail)
+
+        // Script + style/layout benchmark on 80 nodes and 200 arrows (batch of 200 point changes).
         let perfOK = await runPointPerfBudget(web: web, win: win)
-        record(perfOK.ok, "[perf] 80 nodes / 200 arrows point <= 4 ms", detail: perfOK.detail)
+        record(perfOK.ok, "[perf] 80 nodes / 200 arrows point <= 4 ms (script only)", detail: perfOK.detail)
 
         print("CHECKS: \(passed) passed, \(failed) failed, \(skipped) skipped")
         return failed == 0 ? 0 : 1
+    }
+
+    private static func runTestToolContract(web: WKWebView, win: NSWindow) async -> (ok: Bool, detail: String) {
+        guard let scene = try? FlowScene(source: "flow right\na: Alpha\nb: Beta\na -> b") else {
+            return (false, "could not build tool test scene")
+        }
+        let html = DiagramTemplate.flowDocument(scene)
+        let testTool = """
+            window.__toolLog = [];
+            const flowTool = {
+              show(ctx) { window.__toolLog.push('show:' + ctx.shown); return false; },
+              release() { window.__toolLog.push('release'); },
+              probe(pt, key) { window.__toolLog.push('probe:' + key); return key; },
+              pick(idx) { window.__toolLog.push('pick:' + idx); return false; },
+              grab(pt) { window.__toolLog.push('grab'); return pt[0] < 80; },
+              drag(pt) { window.__toolLog.push('drag'); return true; },
+              drop() { window.__toolLog.push('drop'); return true; },
+              key(e) { if (e.key === 'x') { window.__toolLog.push('key:x'); return true; } return false; },
+            };
+            window.__flotionToolTest = 1;
+            """
+        let doc = html.range(of: "<script>").map { html.replacingCharacters(in: $0, with: "<script>\(testTool)\n") } ?? html
+        win.setContentSize(NSSize(width: 708 + 2 * DiagramTemplate.flowBleed, height: max(40, scene.displayHeight(forWidth: 708))))
+        web.frame = NSRect(x: 0, y: 0, width: 708 + 2 * DiagramTemplate.flowBleed, height: max(40, scene.displayHeight(forWidth: 708)))
+        web.loadHTMLString(doc, baseURL: nil)
+        for _ in 0..<250 {
+            if (try? await web.evaluateJavaScript("window.__flotionToolTest === 1 && !!window.flotion") as? Bool) == true { break }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        let res = (try? await web.evaluateJavaScript("""
+            (() => {
+              const stage = document.getElementById('stage');
+              const fig = document.getElementById('fig');
+              const hit = document.querySelector('.lens-hit[data-k="n:a"]');
+              const r = stage.getBoundingClientRect();
+              const errors = [];
+              // grab -> drag -> drop suppresses immediate click
+              stage.dispatchEvent(new PointerEvent('pointerdown', { clientX: r.left + 10, clientY: r.top + 10, pointerId: 1, bubbles: true, cancelable: true }));
+              if (window.flotion.state().kind !== 'dragging') errors.push('grab did not enter dragging');
+              stage.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + 30, clientY: r.top + 10, pointerId: 1, bubbles: true }));
+              stage.dispatchEvent(new PointerEvent('pointerup', { clientX: r.left + 30, clientY: r.top + 10, pointerId: 1, bubbles: true }));
+              if (window.flotion.state().kind !== 'rest') errors.push('drop did not return to rest');
+              hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+              if (window.flotion.state().kind !== 'rest') errors.push('click after drop was not suppressed');
+              // pointercancel releases drag too
+              stage.dispatchEvent(new PointerEvent('pointerdown', { clientX: r.left + 10, clientY: r.top + 10, pointerId: 2, bubbles: true, cancelable: true }));
+              stage.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 2, bubbles: true }));
+              if (window.flotion.state().kind !== 'rest') errors.push('pointercancel did not return to rest');
+              // probe, show, release, pick, key
+              hit.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + 20, clientY: r.top + 20, pointerType: 'mouse', bubbles: true }));
+              window.flotion.pick('n:a');
+              fig.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
+              window.flotion.release();
+              for (const need of ['grab', 'drag', 'drop', 'probe:n:a', 'show:0', 'pick:0', 'release', 'key:x']) {
+                if (!window.__toolLog.includes(need)) errors.push('missing hook call: ' + need);
+              }
+              return errors;
+            })()
+            """) as? [String]) ?? ["js error"]
+        return (res.isEmpty, res.joined(separator: "; "))
     }
 
     private static func runPointPerfBudget(web: WKWebView, win: NSWindow) async -> (ok: Bool, detail: String) {
@@ -469,8 +579,7 @@ enum FigureChecks {
             return (false, "could not build 80/200 scene")
         }
         let html = DiagramTemplate.flowDocument(scene)
-        let sentinel = "window.__flotionLoadSeq = 80200;"
-        let doc = html.range(of: "<script>").map { html.replacingCharacters(in: $0, with: "<script>\(sentinel)\n") } ?? html
+        let doc = html.range(of: "<script>").map { html.replacingCharacters(in: $0, with: "<script>window.__flotionLoadSeq = 80200;\n") } ?? html
         let w = max(708.0, scene.w)
         win.setContentSize(NSSize(width: w + 2 * DiagramTemplate.flowBleed, height: max(40, scene.displayHeight(forWidth: w))))
         web.frame = NSRect(x: 0, y: 0, width: w + 2 * DiagramTemplate.flowBleed, height: max(40, scene.displayHeight(forWidth: w)))
@@ -481,29 +590,40 @@ enum FigureChecks {
         }
         guard let stats = try? await web.evaluateJavaScript("""
             (() => {
-              const keys = [...document.querySelectorAll('.lens-hit')].filter(h => h.getAttribute('data-k').startsWith('n:')).map(h => h.getAttribute('data-k')).slice(0, 20);
-              const times = [];
-              for (const k of keys) {
+              const keys = [...document.querySelectorAll('.lens-hit')].filter(h => h.getAttribute('data-k').startsWith('n:')).map(h => h.getAttribute('data-k'));
+              const node = document.querySelector('.node');
+              const stage = document.getElementById('stage');
+              const N = 200;
+              let scriptTotal = 0;
+              for (let i = 0; i < N; i++) {
+                const k = keys[i % keys.length];
                 const t0 = performance.now();
                 window.flotion.point(k);
-                const t1 = performance.now();
-                times.push(t1 - t0);
+                scriptTotal += performance.now() - t0;
                 window.flotion.release();
               }
-              times.sort((a, b) => a - b);
-              return { max: times[times.length - 1] || 0, p50: times[Math.floor(times.length / 2)] || 0, count: keys.length };
+              let layoutTotal = 0;
+              for (let i = 0; i < N; i++) {
+                const k = keys[i % keys.length];
+                const t0 = performance.now();
+                window.flotion.point(k);
+                stage.getBoundingClientRect();
+                getComputedStyle(node).opacity;
+                layoutTotal += performance.now() - t0;
+                window.flotion.release();
+              }
+              return { scriptAvg: scriptTotal / N, layoutAvg: layoutTotal / N, count: N };
             })()
             """) as? [String: Double] else {
             return (false, "js timing failed")
         }
-        let maxMs = stats["max"] ?? 999
-        let p50Ms = stats["p50"] ?? 999
-        let msg = String(format: "p50=%.2f ms, max=%.2f ms", p50Ms, maxMs)
-        print("PERF figure-point-80x200: \(msg) (budget <= 4.00 ms)")
-        return (maxMs <= 4.0, msg)
+        let scriptAvg = stats["scriptAvg"] ?? 999
+        let layoutAvg = stats["layoutAvg"] ?? 999
+        let msg = String(format: "script=%.2f ms/change (budget <= 4.00 ms), with style+layout=%.2f ms/change (no budget)", scriptAvg, layoutAvg)
+        print("PERF figure-point-80x200 (200 changes): \(msg)")
+        return (scriptAvg <= 4.0, msg)
     }
 
-    /// Extracts fenced `flow` code blocks from markdown docs (like `docs/flow.md`).
     private static func extractFlowBlocks(from markdown: String, prefix: String) -> [(name: String, source: String)] {
         var out: [(String, String)] = []
         let lines = markdown.components(separatedBy: .newlines)

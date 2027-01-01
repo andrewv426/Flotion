@@ -273,7 +273,7 @@ extension DiagramTemplate {
           }
 
           function go(i, animate) {
-            if (typeof releaseLens === 'function') releaseLens();
+            if (typeof releaseLens === 'function' && lensState.kind !== 'playing') releaseLens();
             const direction = i < index ? -1 : 1;
             index = i;
             const step = S.steps[index];
@@ -421,6 +421,7 @@ extension DiagramTemplate {
             clearTimeout(timer);
             timer = null;
             icon(false);
+            if (typeof leavePlaying === 'function') leavePlaying();
           }
           function seek(i) {
             stop();
@@ -428,6 +429,7 @@ extension DiagramTemplate {
             if (target !== index) go(target, true);
           }
           function start() {
+            if (typeof enterPlaying === 'function') enterPlaying();
             if (index === S.steps.length - 1) go(0, true);
             icon(true);
             const wait = () => Math.max(M.autoplay, transitionDuration + M.afterJourney);
@@ -443,10 +445,9 @@ extension DiagramTemplate {
           $('play').onclick = () => { timer ? stop() : start(); };
           document.addEventListener('keydown', e => {
             if (!S.stepped) return;
-            if (e.target.closest?.('[data-k]')) return;
+            if (e.target.closest?.('[data-k]')?.matches?.(':focus-visible')) return;
             if (e.key === 'ArrowRight') { seek(index + 1); e.preventDefault(); }
             if (e.key === 'ArrowLeft') { seek(index - 1); e.preventDefault(); }
-            // A focused button takes Space as a press, as it should.
             if (e.key === ' ' && !e.target.closest?.('button')) { timer ? stop() : start(); e.preventDefault(); }
           });
         """#

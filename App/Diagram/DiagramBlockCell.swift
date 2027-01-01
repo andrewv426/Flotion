@@ -70,6 +70,10 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
     private weak var controller: EditorController?
     private var hasInteractiveContent = false
     private var hasLens = false
+    private var pointerInFigure = false
+    private var needsScrollNotice = false
+    /// How many scroll notices reached this cell's player; the self-test reads it.
+    private(set) var scrollNoticeCount = 0
     private var hoverArea: NSTrackingArea?
     private var isHovered = false
     var isBlockSelected = false {
@@ -209,9 +213,11 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         return webView.hitTest(frameView.convert(point, from: self))
     }
 
-    /// Tells the player the note scrolled under a still pointer so hover-only lighting clears.
+    /// Tells the player the note scrolled while the pointer is (or just was) over the figure.
     func noteDidScroll() {
-        guard hasLens, let webView else { return }
+        guard hasLens, let webView, pointerInFigure || needsScrollNotice else { return }
+        needsScrollNotice = pointerInFigure
+        scrollNoticeCount += 1
         webView.evaluateJavaScript("window.flotion?.onScroll?.()", completionHandler: nil)
     }
 
@@ -231,16 +237,22 @@ final class DiagramBlockCell: FlippedCell, WKNavigationDelegate {
         addTrackingArea(area)
         hoverArea = area
         isHovered = window.map { visibleRect.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? false
+        if isHovered { pointerInFigure = true; needsScrollNotice = true }
+        else if pointerInFigure { pointerInFigure = false; needsScrollNotice = true }
         updateBlockAppearance()
     }
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
+        pointerInFigure = true
+        needsScrollNotice = true
         updateBlockAppearance()
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
+        pointerInFigure = false
+        needsScrollNotice = true
         updateBlockAppearance()
     }
 
