@@ -26,6 +26,7 @@ struct EditorView: NSViewRepresentable {
         controller.iconOfPage = { [model] id in model.pages.first { $0.id == id }?.icon }
         controller.diagram = { [model] id in model.diagrams[id] }
         controller.ai = model.ai
+        controller.isSaveFailing = model.isSaveFailing
         controller.onSelectionChange = { [model] in model.selection = $0 }
         controller.onAskChat = { [model] in model.askChat($0) }
         let editedAt = model.pages.first { $0.id == model.selectedPageID }?.updatedAt
@@ -461,7 +462,20 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         (table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? TitleCell)?.editedLabel.stringValue = editedText
     }
 
-    var editedText: String { Self.editedText(editedAt, justNow: editedHere) }
+    var isSaveFailing = false {
+        didSet {
+            guard isSaveFailing != oldValue else { return }
+            refreshEditedLine()
+            if isSaveFailing, let window = table.window {
+                NSAccessibility.post(element: window, notification: .announcementRequested,
+                                     userInfo: [.announcement: editedText, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+            }
+        }
+    }
+
+    var editedText: String {
+        isSaveFailing ? "Not saved. Retrying…" : Self.editedText(editedAt, justNow: editedHere)
+    }
 
     /// "Edited today at 14:02", "Edited yesterday at 18:40" or "Edited 3 Dec 2026", in the user's
     /// own date order and clock.

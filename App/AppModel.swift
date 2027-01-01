@@ -308,15 +308,9 @@ final class AppModel {
             return
         }
         guard batch.keys.contains(where: { pending[$0] != nil && !resolved.contains($0) }) else { return }
-        let wasFailing = isSaveFailing
-        if !wasFailing { saveFailures += 1 }
+        if !isSaveFailing { saveFailures += 1 }
         guard !quitting else { return }
         scheduleSave(after: .seconds(1))
-        if !wasFailing && isSaveFailing, let window = AppDelegate.mainWindow(in: NSApp.windows, currentMain: NSApp.mainWindow) {
-            let alert = NSAlert()
-            alert.messageText = "Save failed. Retrying…"
-            alert.beginSheetModal(for: window)
-        }
     }
 
     /// Submit in main-actor order, including when quit overtakes an asynchronous save.

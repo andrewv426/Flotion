@@ -162,16 +162,21 @@ extension SelfTest {
             check(model.isSaveFailing, "a second failure exposes the save error across page switches")
             try? await Task.sleep(for: .milliseconds(200))
             let table = controller.table
-            check(table.window?.attachedSheet != nil, "repeated write failures show a warning")
-            if let sheet = table.window?.attachedSheet {
-                snapshot("save-failure", sheet.contentView)
-                table.window?.endSheet(sheet)
-            }
+            table.scrollRowToVisible(0)
+            let label = (table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? TitleCell)?.editedLabel
+            let firstRow = table.rect(ofRow: 1)
+            check(table.window?.attachedSheet == nil && label?.stringValue == "Not saved. Retrying…",
+                  "the save error replaces the edited line without a sheet")
+            check(label?.accessibilityValue() as? String == "Not saved. Retrying…", "the save error is accessible")
+            snapshot("save-failure", table.window?.contentView)
             try await allowWrites()
             model.setTitle("Pending B")
             check(model.isSaveFailing, "new edits keep the save error visible until the retry commits")
             model.flushNow()
             check(!model.isSaveFailing, "a successful retry clears the save error")
+            try? await Task.sleep(for: .milliseconds(100))
+            check(label?.stringValue.hasPrefix("Edited ") == true && firstRow == table.rect(ofRow: 1),
+                  "the edited line returns without moving the page")
             check(try reopened.requirePage(id: a.id).title == "Pending A" && reopened.requirePage(id: b.id).title == "Pending B",
                   "quit writes pending titles from both pages")
             check(try reopened.blocks(pageID: a.id).map(\.plainText) == ["newest"] &&
