@@ -37,7 +37,12 @@ public enum EditorChange: Equatable, Sendable {
 public final class EditorState {
     public let pageID: String
     public private(set) var blocks: [Block]
-    public var focus: Focus?
+    public private(set) var selection: PageSelection?
+    /// The local selection, or nil while the selection spans multiple blocks.
+    public var focus: Focus? {
+        get { selection?.focus }
+        set { selection = newValue.map(PageSelection.init) }
+    }
     public var onChange: ((EditorChange) -> Void)?
     /// Called whenever there is something new to save.
     public var onDirty: (() -> Void)?
@@ -58,7 +63,7 @@ public final class EditorState {
 
     private struct Revision {
         var content: Content
-        var selection: Focus?
+        var selection: PageSelection?
     }
 
     private enum Typing { case insert, backspace, delete }
@@ -70,7 +75,7 @@ public final class EditorState {
     }
 
     //structural commands can move several rows, but history only needs the rows they touch
-    private var command: (blocks: [Block], selection: Focus?, ids: Set<String>)?
+    private var command: (blocks: [Block], selection: PageSelection?, ids: Set<String>)?
 
     public init(pageID: String, blocks: [Block]) {
         self.pageID = pageID
@@ -161,6 +166,7 @@ public final class EditorState {
         var change = change
         if change == .structure || command != nil, repairDepths() { change = .structure }
         if let command {
+            if command.blocks.count != blocks.count { change = .structure }
             self.command = nil
             let before = command.blocks.filter { command.ids.contains($0.id) }
             let after = blocks.filter { command.ids.contains($0.id) }
@@ -169,6 +175,7 @@ public final class EditorState {
             }
         }
         var opened: [Int] = []
+        //a page range can include a closed toggle and its contents without opening it
         if let focus, var i = index(of: focus.blockID) {
             while let toggle = blocks.enclosingToggle(of: i) {
                 if blocks[toggle].props.collapsed == true {
@@ -183,7 +190,7 @@ public final class EditorState {
     }
 
     /// The nearest block above `i` that shows. Hidden ones belong to a closed toggle.
-    private func visibleIndex(before i: Int) -> Int {
+    func visibleIndex(before i: Int) -> Int {
         var target = i - 1
         var j = target
         while let toggle = blocks.enclosingToggle(of: j) {
@@ -206,14 +213,14 @@ public final class EditorState {
         blocks[i].runs = runs
         touch(i)
         focus = Focus(blockID: id, offset: caret, length: selectionLength)
-        record(.blocks([old]), .blocks([blocks[i]]), from: before, edit: edit, delta: runs.utf16Count - old.runs.utf16Count)
+        record(.blocks([old]), .blocks([blocks[i]]), from: PageSelection(before), edit: edit, delta: runs.utf16Count - old.runs.utf16Count)
         return edit == .typing && applyMarkdownShortcut(at: i, previous: old)
     }
 
     public func editTitle(from old: String, to new: String, replacing selection: Focus, after: Focus, edit: TextEdit) {
         guard new != old else { return }
         focus = after
-        record(.title(old), .title(new), from: selection, edit: edit, delta: new.utf16.count - old.utf16.count)
+        record(.title(old), .title(new), from: PageSelection(selection), edit: edit, delta: new.utf16.count - old.utf16.count)
     }
 
     private static let shortcuts: [(prefix: String, type: BlockType)] = [
@@ -457,6 +464,15 @@ public final class EditorState {
         return start..<start + range.count
     }
 
+    private func convert(_ i: Int, to type: BlockType) {
+        blocks[i].type = type
+        let checked = blocks[i].props.checked
+        blocks[i].props = BlockProps()
+        if type == .paragraph { blocks[i].props.checked = checked }
+        if type == .todo { blocks[i].props.checked = checked ?? false }
+        if !type.hasText { blocks[i].runs = [] }
+    }
+
     public func setType(_ type: BlockType, for id: String, removing query: Range<Int>? = nil) {
         guard let i = index(of: id), blocks[i].type != type || query != nil else { return }
         let wasText = blocks[i].type.hasText
@@ -475,12 +491,7 @@ public final class EditorState {
             }
             if type == blocks[i].type { return changed(.rows([i])) }
         }
-        blocks[i].type = type
-        let checked = blocks[i].props.checked
-        blocks[i].props = BlockProps()
-        if type == .paragraph { blocks[i].props.checked = checked }
-        if type == .todo { blocks[i].props.checked = checked ?? false }
-        if !type.hasText { blocks[i].runs = [] }
+        convert(i, to: type)
         touch(i)
         if !type.hasText {
             if i == blocks.count - 1 || !blocks[i + 1].type.hasText {
@@ -660,28 +671,143 @@ public final class EditorState {
         return nil
     }
 
+    // MARK: Selections across blocks
+
+    public func select(from anchor: TextPoint, to end: TextPoint) {
+        guard let a = resolved(anchor), let b = resolved(end) else { return }
+        selection = PageSelection(anchor: a, end: b)
+    }
+
+    public func extendSelection(to end: TextPoint) {
+        guard let selection else { return }
+        select(from: selection.anchor, to: end)
+    }
+
+    public func selectAllBlocks() {
+        guard let first = blocks.first, let last = blocks.last else { return }
+        //use the physical end, even if a single closed toggle fills the page
+        selection = PageSelection(anchor: TextPoint(blockID: first.id, offset: 0),
+                                  end: TextPoint(blockID: last.id, offset: last.runs.utf16Count))
+    }
+
+    private func reconcileSelection() {
+        guard let selection, selection.spansBlocks else { return }
+        let a = resolved(selection.anchor), b = resolved(selection.end)
+        if let a, let b {
+            self.selection = PageSelection(anchor: a, end: b)
+        } else if let point = b ?? a, let i = index(of: point.blockID), blocks[i].type.hasText {
+            focus = Focus(blockID: point.blockID, offset: point.offset)
+        } else {
+            let hidden = blocks.hiddenIndexes
+            let first = blocks.indices.first { !hidden.contains($0) && blocks[$0].type.hasText }
+            focus = Focus(blockID: first.map { blocks[$0].id } ?? "", offset: 0)
+        }
+    }
+
+    /// Delete, Backspace, Cut and Return all join the two unselected ends.
+    public func deleteSelection() {
+        replaceSelection(with: [Block()])
+    }
+
+    /// Replace a page range in one command. For typing, pass a single paragraph with the inserted runs.
+    public func replaceSelection(with drafts: [Block]) {
+        guard let range = selectedBlocks, !drafts.isEmpty else { return }
+        let first = range.rows.startIndex
+        let last = range.rows.endIndex - 1
+        let replaced = range.start..<blocks[first].runs.utf16Count
+        let tail = blocks[last].runs.droppingUTF16Prefix(range.end)
+        beginCommand()
+        if !blocks[first].type.hasText {
+            blocks[first].type = .paragraph
+            blocks[first].props = BlockProps()
+        }
+        blocks[first].runs.append(contentsOf: tail)
+        for i in range.following.reversed() { remove(at: i) }
+        //the existing insertion command finishes this edit and places the caret before the suffix
+        var insertion = drafts
+        if insertion.first?.type.hasText == false { insertion.insert(Block(), at: 0) }
+        if insertion.last?.type.hasText == false { insertion.append(Block()) }
+        replaceText(in: blocks[first].id, range: replaced, with: insertion)
+    }
+
+    public func toggleSelectionMark(_ mark: Marks) {
+        guard let selectedBlocks else { return }
+        let updates = selectedBlocks.markedRuns(mark)
+        guard !updates.isEmpty else { return }
+        beginCommand()
+        for (i, runs) in updates where blocks[i].runs != runs {
+            blocks[i].runs = runs
+            touch(i)
+        }
+        changed(.rows(updates.keys.sorted()))
+    }
+
+    public func indentSelection() { shiftSelection(by: 1) }
+    public func outdentSelection() { shiftSelection(by: -1) }
+
+    private func shiftSelection(by delta: Int) {
+        guard let range = selectedBlocks else { return }
+        let first = range.rows.startIndex
+        let end = movingRange(at: range.rows.endIndex - 1).upperBound
+        let moving = first..<end
+        let limit = first == 0 ? 0 : blocks[first - 1].depth + 1
+        guard blocks[first].depth + delta <= limit,
+              blocks[moving].allSatisfy({ (0...Self.maxDepth).contains($0.depth + delta) }),
+              end == blocks.count || blocks[end].depth <= blocks[end - 1].depth + delta + 1 else { return }
+        beginCommand()
+        for i in moving {
+            blocks[i].depth += delta
+            touch(i)
+        }
+        if delta > 0, let parent = blocks.enclosingToggle(of: first), blocks[parent].props.collapsed == true {
+            setFolded(parent, false)
+            changed(.structure)
+        } else {
+            changed(.rows(Array(moving)))
+        }
+    }
+
+    public func setSelectionType(_ type: BlockType) {
+        guard let range = selectedBlocks else { return }
+        if type == .divider {
+            insertBlock(Block(type: .divider), after: range.rows.last?.id)
+            return
+        }
+        guard type.hasText else { return }
+        let rows = range.indices.filter { blocks[$0].type.hasText && blocks[$0].type != type }
+        guard !rows.isEmpty else { return }
+        beginCommand()
+        for i in rows {
+            convert(i, to: type)
+            touch(i)
+        }
+        changed(.rows(rows))
+    }
+
     // MARK: Undo
 
     public var canUndo: Bool { !undoStack.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
 
     private func beginCommand(at index: Int? = nil) {
+        //range replacement can already have started the insertion command
+        guard command == nil else { return }
         if let index, blocks[index].type.hasText, focus?.blockID != blocks[index].id {
             focus = Focus(blockID: blocks[index].id, offset: 0)
         }
-        command = (blocks, focus, [])
+        command = (blocks, selection, [])
     }
 
-    private func record(_ before: Content, _ after: Content, from selection: Focus?,
+    private func record(_ before: Content, _ after: Content, from selection: PageSelection?,
                         edit: TextEdit? = nil, delta: Int = 0) {
         var typing: Typing?
-        if edit == .typing, let selection, let focus, selection.length == 0, focus.length == 0 {
+        if edit == .typing, let selection = selection?.focus, let focus, selection.length == 0, focus.length == 0 {
             if delta > 0, focus.offset == selection.offset + delta { typing = .insert }
             if delta < 0, focus.offset == selection.offset + delta { typing = .backspace }
             if delta < 0, focus.offset == selection.offset { typing = .delete }
         }
         let now = Date()
-        let end = Revision(content: after, selection: focus)
+        let end = Revision(content: after, selection: self.selection)
         if let typing, let lastTyping, now.timeIntervalSince(lastTyping) < 1.5,
            let last = undoStack.last, last.typing == typing, last.after.selection == selection {
             undoStack[undoStack.count - 1].after = end
@@ -708,7 +834,7 @@ public final class EditorState {
 
     private func restore(_ revision: Revision, replacing previous: Revision) {
         lastTyping = nil
-        focus = revision.selection
+        selection = revision.selection
         switch revision.content {
         case .title(let title):
             changed(.title(title))
@@ -733,8 +859,9 @@ public final class EditorState {
                 dirty.insert(block.id)
                 deleted.remove(block.id)
             }
+            reconcileSelection()
             let target = focus.flatMap { index(of: $0.blockID) }
-            if focus?.isTitle != true, target.map({ blocks[$0].type.hasText }) != true {
+            if selection?.spansBlocks != true, focus?.isTitle != true, target.map({ blocks[$0].type.hasText }) != true {
                 let text = restored.first { $0.type.hasText } ?? blocks.first { $0.type.hasText }
                 focus = Focus(blockID: text?.id ?? "", offset: 0)
             }
@@ -786,6 +913,7 @@ public final class EditorState {
         guard merged != blocks else { return conflicts }
         blocks = merged.isEmpty ? [Block(pageID: pageID, type: .paragraph, position: 1024)] : merged
         if let f = focus, !f.isTitle, index(of: f.blockID) == nil { focus = nil }
+        reconcileSelection()
         var affected = Set(local.keys).subtracting(blocks.map(\.id))
         for block in blocks {
             guard var old = local[block.id] else { continue }
