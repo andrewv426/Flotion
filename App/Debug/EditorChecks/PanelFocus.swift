@@ -1,5 +1,6 @@
 #if DEBUG || SELFTEST
 import AppKit
+import FlotionAI
 import FlotionCore
 import FlotionEditor
 import SwiftUI
@@ -61,6 +62,13 @@ extension SelfTest {
         window.makeFirstResponder(note)
         let caret = NSRange(location: 0, length: 0)
         note.setSelectedRange(caret)
+        ai.applyInspection(AccountInspection(status: .signedOut, models: []), for: ai.selectedModel.service)
+        ai.isPanelOpen = true
+        await update()
+        check(window.firstResponder === note, "opening a signed-out assistant leaves the note focused")
+        ai.isPanelOpen = false
+        await update()
+        await ai.refreshStatus()
         ai.draft = "Draft"
         ai.isPanelOpen = true
         await update()

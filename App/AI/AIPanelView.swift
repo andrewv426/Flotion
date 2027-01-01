@@ -143,8 +143,16 @@ struct AIPanelView: View {
         .overlay(RoundedRectangle(cornerRadius: 8)
             .strokeBorder(Color(nsColor: composerFocused ? Theme.accent : Theme.rule), lineWidth: 1))
         .padding(12)
-        .onAppear { focusComposer() }
-        .onChange(of: ai.composeRequest) { focusComposer() }
+        .onAppear {
+            if ai.isReady || ai.status == nil || ai.composeRequest > 0 { focusComposer() }
+        }
+        .onChange(of: ai.composeRequest) { if ai.composeRequest > 0 { focusComposer() } }
+        .onChange(of: ai.status) { old, status in
+            guard old == nil, status != nil, !ai.isReady, ai.draft.isEmpty, composerFocused,
+                  let editor = model.pageFind.editor else { return }
+            editor.syncPageSelection()
+            editor.applyFocus()
+        }
     }
 
     /// Focuses the composer with the caret after the text, not the whole draft selected, so typing

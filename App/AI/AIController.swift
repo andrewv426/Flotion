@@ -48,6 +48,7 @@ final class AIController {
 
     var isPanelOpen: Bool = AppDefaults.store.bool(forKey: "aiPanelOpen") {
         didSet {
+            if !isPanelOpen { composeRequest = 0 }
             AppDefaults.store.set(isPanelOpen, forKey: "aiPanelOpen")
             prewarm()
         }
