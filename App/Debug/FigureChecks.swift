@@ -269,18 +269,21 @@ enum FigureChecks {
                   if (!hit) return ['no active part'];
                   const key = hit.getAttribute('data-k');
                   const errors = [];
+                  hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
                   hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                   let st = window.flotion.state();
                   if (st.kind !== 'kept' || !st.keys?.includes(key)) errors.push('click did not keep: ' + JSON.stringify(st));
                   if (hit.getAttribute('aria-pressed') !== 'true') errors.push('kept part missing aria-pressed=true');
                   if (isStepped && window.flotion.count >= 2) {
-                    hit.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+                    const target = document.activeElement || fig;
+                    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
                     if (window.flotion.index() !== 1) errors.push('ArrowRight after mouse click did not advance step');
-                    hit.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+                    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
                     if (window.flotion.index() !== 0) errors.push('ArrowLeft after mouse click did not go back');
-                    hit.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+                    target.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
                     if (window.flotion.state().kind !== 'playing') errors.push('Space after mouse click did not start play');
                     document.getElementById('play').click();
+                    hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
                     hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                   }
                   hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));

@@ -227,7 +227,7 @@ extension DiagramTemplate {
             }
           }
 
-          function syncLensHits() {
+          function syncLensHits(resetFocus) {
             if (!L) return;
             const active = [];
             L.parts.forEach((part, idx) => {
@@ -241,7 +241,7 @@ extension DiagramTemplate {
               hit.setAttribute('tabindex', '-1');
             });
             if (active.length) {
-              if (!active.includes(lensFocusIdx)) lensFocusIdx = active[0];
+              if (resetFocus || !active.includes(lensFocusIdx)) lensFocusIdx = active[0];
               lensHits[lensFocusIdx]?.setAttribute('tabindex', '0');
             }
           }
@@ -298,6 +298,11 @@ extension DiagramTemplate {
             if (!L || idx == null || !L.parts[idx] || !isPartOn(L.parts[idx])) return false;
             clearTimeout(lensLeaving); lensLeaving = 0;
             if (lensState.kind === 'playing') stop();
+            if (lensHits[idx]) {
+              lensHits[lensFocusIdx]?.setAttribute('tabindex', '-1');
+              lensFocusIdx = idx;
+              lensHits[idx].setAttribute('tabindex', '0');
+            }
             if (toolObj && toolObj.pick?.(idx)) { applyLens(); return true; }
             if (lensState.kind === 'kept' && lensState.parts.length === 1 && lensState.parts[0] === idx) {
               lensState = { kind: 'rest' };
@@ -386,6 +391,13 @@ extension DiagramTemplate {
                 if (lensState.kind === 'rest') applyLens();
               }
             });
+            // Parts never take focus from the mouse; keep focus on `fig` so arrows and Space control steps.
+            stage.addEventListener('mousedown', e => {
+              if (e.target?.closest?.('[data-part]') || e.target === stage) {
+                e.preventDefault();
+                fig.focus?.({ preventScroll: true });
+              }
+            });
             stage.addEventListener('pointerdown', e => {
               if (!toolObj?.grab) return;
               if (toolObj.grab(svgPoint(e), e)) {
@@ -423,7 +435,7 @@ extension DiagramTemplate {
             });
             stage.addEventListener('focusin', e => {
               const idx = partIndexFromEvent(e);
-              if (idx !== null && e.target.matches?.(':focus-visible')) {
+              if (idx !== null) {
                 lensHits[lensFocusIdx]?.setAttribute('tabindex', '-1');
                 lensFocusIdx = idx;
                 lensHits[idx]?.setAttribute('tabindex', '0');
@@ -440,7 +452,7 @@ extension DiagramTemplate {
               }
               if (toolObj?.key?.(e)) { e.preventDefault(); e.stopPropagation(); return; }
               const idx = partIndexFromEvent(e);
-              if (idx === null || !e.target.matches?.(':focus-visible')) return;
+              if (idx === null) return;
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault(); e.stopPropagation();
                 pickPart(idx);

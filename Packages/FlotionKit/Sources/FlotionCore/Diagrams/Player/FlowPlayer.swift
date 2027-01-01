@@ -364,7 +364,7 @@ extension DiagramTemplate {
               });
               transitionDuration = M.leadIn + maxDuration + Math.max(M.pulse, M.bump);
             }
-            if (typeof syncLensHits === 'function') syncLensHits();
+            if (typeof syncLensHits === 'function') syncLensHits(true);
           }
 
           // A tapering trail follows each message along the actual curve, in either direction. Its length
@@ -445,7 +445,7 @@ extension DiagramTemplate {
           $('play').onclick = () => { timer ? stop() : start(); };
           document.addEventListener('keydown', e => {
             if (!S.stepped) return;
-            if (e.target.closest?.('[data-k]')?.matches?.(':focus-visible')) return;
+            if (e.target.closest?.('[data-k]')) return;
             if (e.key === 'ArrowRight') { seek(index + 1); e.preventDefault(); }
             if (e.key === 'ArrowLeft') { seek(index - 1); e.preventDefault(); }
             if (e.key === ' ' && !e.target.closest?.('button')) { timer ? stop() : start(); e.preventDefault(); }
