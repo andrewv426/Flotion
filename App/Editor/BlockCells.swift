@@ -36,6 +36,7 @@ final class BlockTextView: NSTextView {
     }
 
     override func resignFirstResponder() -> Bool {
+        finishComposition()
         let ok = super.resignFirstResponder()
         needsDisplay = true
         if ok {
@@ -73,9 +74,52 @@ final class BlockTextView: NSTextView {
         if Thread.isMainThread { MainActor.assumeIsolated { delegate = nil } }
     }
 
+    // AppKit can end a marked range without sending a final textDidChange.
+    private(set) var updatingComposition = false
+
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        if !hasMarkedText() {
+            controller?.state?.commitMarkedText = { [weak self] in self?.finishComposition() }
+            NotificationCenter.default.addObserver(self, selector: #selector(windowClosing(_:)),
+                                                   name: NSWindow.willCloseNotification, object: window)
+        }
+        updatingComposition = true
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        updatingComposition = false
+        if !hasMarkedText() { commitComposition() }
         refreshPlaceholder()
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        guard hasMarkedText(), !updatingComposition else { return super.insertText(string, replacementRange: replacementRange) }
+        updatingComposition = true
+        super.insertText(string, replacementRange: replacementRange)
+        updatingComposition = false
+        if !hasMarkedText() { commitComposition() }
+    }
+
+    override func unmarkText() {
+        let commit = hasMarkedText() && !updatingComposition
+        if commit { updatingComposition = true }
+        super.unmarkText()
+        if commit {
+            updatingComposition = false
+            commitComposition()
+        }
+    }
+
+    @objc private func windowClosing(_ notification: Notification) { finishComposition() }
+
+    func finishComposition() {
+        guard hasMarkedText() else { return }
+        unmarkText()
+        inputContext?.discardMarkedText()
+    }
+
+    private func commitComposition() {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
+        controller?.state?.commitMarkedText = nil
+        controller?.commitText(in: self)
     }
 
     private var hasCombiningMarks: Bool { string.rangeOfCharacter(from: .nonBaseCharacters) != nil }

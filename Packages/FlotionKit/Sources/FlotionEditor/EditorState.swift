@@ -43,6 +43,8 @@ public final class EditorState {
         get { selection?.focus }
         set { selection = newValue.map(PageSelection.init) }
     }
+    /// End the view's current input session before saving a departing page.
+    public var commitMarkedText: (() -> Void)?
     public var onChange: ((EditorChange) -> Void)?
     /// Called whenever there is something new to save.
     public var onDirty: (() -> Void)?

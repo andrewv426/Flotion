@@ -415,6 +415,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         let interval = signposter.beginInterval("showPage")
         closeSlashMenu()
         clearDiagramSelection()
+        self.state?.commitMarkedText?()
         self.state?.onChange = nil
         self.state = state
         if table.window?.firstResponder === pageInput { table.window?.makeFirstResponder(table) }
@@ -1100,7 +1101,11 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
 
     func textDidChange(_ notification: Notification) {
-        guard let tv = notification.object as? BlockTextView, !tv.hasMarkedText() else { return }
+        guard let tv = notification.object as? BlockTextView, !tv.hasMarkedText(), !tv.updatingComposition else { return }
+        commitText(in: tv)
+    }
+
+    func commitText(in tv: BlockTextView) {
         let typedSlash = typedSlashAt
         typedSlashAt = nil
         let after = selection(in: tv)

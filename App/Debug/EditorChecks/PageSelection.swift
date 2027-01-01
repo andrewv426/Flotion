@@ -9,7 +9,7 @@ final class SelectionWindow: NSWindow {
     private var hasFocus = true
     override var isKeyWindow: Bool { hasFocus }
 
-    private let editor = EditorController()
+    let editor = EditorController()
     private var table: EditorTableView { editor.table }
     private var scroll: EditorScrollView { editor.scrollView }
 

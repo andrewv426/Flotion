@@ -1,0 +1,84 @@
+#if DEBUG || SELFTEST
+import AppKit
+import FlotionCore
+import FlotionEditor
+
+extension SelectionWindow {
+    func checkSelectionInput(check: (Bool, String) -> Void, snapshot: (String, NSView?, URL?) -> Void) async {
+        defer { orderOut(nil) }
+        checkLeaving(check, snapshot: snapshot)
+        await checkCompositionSaves(check)
+    }
+
+    private func mark(_ view: BlockTextView) {
+        for text in ["に", "にほんご", "日本語"] {
+            view.setMarkedText(text, selectedRange: NSRange(location: 0, length: text.utf16.count),
+                               replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+    }
+
+    private func checkLeaving(_ check: (Bool, String) -> Void, snapshot: (String, NSView?, URL?) -> Void) {
+        let rows = [Block(.paragraph, "alpha beta gamma"), Block(.paragraph, "Next")]
+        let current = show(rows)
+        let first = place(1, 6)
+        mark(first)
+        check(first.hasMarkedText() && first.string == "alpha 日本語beta gamma", "marked text is visible before leaving")
+        drag(point(2, 1), [])
+        check(current.blocks[0].plainText == "alpha 日本語beta gamma", "clicking another block commits marked text to the model")
+        let committed = current.blocks
+        current.undo()
+        check(current.blocks.map(\.plainText) == rows.map(\.plainText) && !current.canUndo, "one Undo removes the entire composition")
+        current.redo()
+        check(current.blocks[0].plainText == "alpha 日本語beta gamma", "Redo restores the committed candidate")
+        show(committed)
+        snapshot("input-composition", editor.scrollView, nil)
+        check(text(1).string == "alpha 日本語beta gamma", "redrawing from the model keeps marked text")
+
+        let unmarked = show(rows)
+        let view = place(1, 6)
+        mark(view)
+        view.unmarkText()
+        check(unmarked.blocks[0].plainText == "alpha 日本語beta gamma", "unmarking commits the final candidate")
+        let same = show(rows)
+        mark(place(1, 6))
+        drag(point(1, 1), [])
+        check(same.blocks[0].plainText == "alpha 日本語beta gamma", "clicking within a block commits marked text")
+
+        let tab = show(rows)
+        mark(place(1, 6))
+        key("\t", 48)
+        check(tab.blocks[0].plainText == "alpha 日本語beta gamma", "Tab commits marked text")
+
+        let other = SelectionWindow.make()
+        other.isReleasedWhenClosed = false
+        let closing = other.show(rows)
+        other.mark(other.place(1, 6))
+        other.close()
+        check(closing.blocks[0].plainText == "alpha 日本語beta gamma", "closing the window commits marked text")
+    }
+
+    private func checkCompositionSaves(_ check: (Bool, String) -> Void) async {
+        let model = AppModel()
+        guard let db = model.workspace else { return check(false, "composition save test needs a workspace") }
+        do {
+            let a = try db.createPage(title: "Route", blocks: [Block(.paragraph, "North")])
+            let b = try db.createPage(title: "Bridge", blocks: [Block(.paragraph, "South")])
+            await model.reloadPages()
+            await model.open(a.id)
+            guard let first = model.editor else { return check(false, "composition needs a page") }
+            editor.show(first, title: model.title, editedAt: nil)
+            mark(place(1, 0))
+            await model.open(b.id)
+            guard let second = model.editor else { return check(false, "composition needs the next page") }
+            editor.show(second, title: model.title, editedAt: nil)
+            check(try db.blocks(pageID: a.id).first?.plainText == "日本語North", "page switch saves marked text to its own page")
+            mark(place(1, 0))
+            model.flushNow()
+            let reopened = try Workspace(url: db.url)
+            check(try reopened.blocks(pageID: b.id).first?.plainText == "日本語South", "quit saves marked text before reopening")
+        } catch {
+            check(false, "saving a composition failed: \(error)")
+        }
+    }
+}
+#endif
