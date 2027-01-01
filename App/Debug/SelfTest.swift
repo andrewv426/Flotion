@@ -1018,6 +1018,18 @@ enum SelfTest {
                         tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
                         key(#selector(NSResponder.deleteBackward(_:)))
                         check(tv.string == originalNote, "Delete edits the note after clicking the figure")
+                        // Order (d): Esc while the web view is NOT first responder goes to the note, not the figure.
+                        _ = try? await web.evaluateJavaScript("window.flotion.go(0); window.flotion.pick('n:client');")
+                        w.makeFirstResponder(tv)
+                        if let kd = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53),
+                           let ku = NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53) {
+                            w.sendEvent(kd)
+                            w.sendEvent(ku)
+                        }
+                        await pause(80)
+                        let afterNonResponderEsc = try? await web.evaluateJavaScript("window.flotion.state().kind") as? String
+                        print("ESC-ORDER (d) webView not firstResponder: state after Esc = \(String(describing: afterNonResponderEsc))")
+                        _ = try? await web.evaluateJavaScript("window.flotion.release();")
                     }
                 }
             } else {

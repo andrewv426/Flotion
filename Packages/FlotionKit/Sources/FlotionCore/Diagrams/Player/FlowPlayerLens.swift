@@ -4,6 +4,7 @@ extension DiagramTemplate {
     static let flowPlayerLens = #"""
           const L = S.lens || null;
           let lensState = { kind: 'rest' };
+          let lensDismissed = null;
           let lensInside = false, lensLeaving = 0, lensTouched = [], lensPressed = [], lensFocusIdx = 0, lensDropped = -999;
           const lensHits = [];
           const partByKey = new Map();
@@ -229,6 +230,7 @@ extension DiagramTemplate {
 
           function syncLensHits(resetFocus) {
             if (!L) return;
+            if (resetFocus) lensDismissed = null;
             const active = [];
             L.parts.forEach((part, idx) => {
               const hit = lensHits[idx];
@@ -268,6 +270,7 @@ extension DiagramTemplate {
 
           function pointPart(idx) {
             if (!L || idx == null || !L.parts[idx] || !isPartOn(L.parts[idx])) return false;
+            lensDismissed = null;
             clearTimeout(lensLeaving); lensLeaving = 0;
             if (lensState.kind === 'playing' || lensState.kind === 'dragging') return false;
             if (lensState.kind === 'kept') {
@@ -296,6 +299,7 @@ extension DiagramTemplate {
 
           function pickPart(idx) {
             if (!L || idx == null || !L.parts[idx] || !isPartOn(L.parts[idx])) return false;
+            lensDismissed = null;
             clearTimeout(lensLeaving); lensLeaving = 0;
             if (lensState.kind === 'playing') stop();
             if (lensHits[idx]) {
@@ -315,6 +319,7 @@ extension DiagramTemplate {
 
           function releaseLens() {
             if (!L) return;
+            lensDismissed = null;
             clearTimeout(lensLeaving); lensLeaving = 0;
             if (lensState.kind === 'playing') { stop(); return; }
             if (lensState.kind === 'rest') {
@@ -327,6 +332,7 @@ extension DiagramTemplate {
 
           function onLensScroll() {
             if (!L) return;
+            lensDismissed = null;
             clearTimeout(lensLeaving); lensLeaving = 0;
             lensInside = false;
             if (lensState.kind === 'pointing') {
@@ -382,6 +388,7 @@ extension DiagramTemplate {
             });
             fig.addEventListener('pointerleave', () => {
               lensInside = false;
+              lensDismissed = null;
               unpointLens();
               if (lensState.kind === 'rest') applyLens();
             });
@@ -416,8 +423,12 @@ extension DiagramTemplate {
               }
               if (e.pointerType === 'touch') return;
               const idx = probeEvent(e);
-              if (idx === null) unpointLens();
-              else pointPart(idx);
+              if (idx === null) {
+                lensDismissed = null;
+                unpointLens();
+              } else if (idx !== lensDismissed) {
+                pointPart(idx);
+              }
             });
             for (const type of ['pointerup', 'pointercancel']) {
               stage.addEventListener(type, () => {
@@ -445,11 +456,15 @@ extension DiagramTemplate {
             stage.addEventListener('focusout', e => {
               if (e.target?.closest?.('[data-part]')) unpointLens();
             });
+            document.addEventListener('keydown', e => {
+              if (e.key !== 'Escape' || lensState.kind === 'rest') return;
+              const cur = shownPart();
+              releaseLens();
+              lensDismissed = cur;
+              e.preventDefault();
+              e.stopPropagation();
+            });
             fig.addEventListener('keydown', e => {
-              if (e.key === 'Escape') {
-                if (lensState.kind !== 'rest') { releaseLens(); e.preventDefault(); e.stopPropagation(); }
-                return;
-              }
               if (toolObj?.key?.(e)) { e.preventDefault(); e.stopPropagation(); return; }
               const idx = partIndexFromEvent(e);
               if (idx === null) return;

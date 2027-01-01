@@ -293,9 +293,34 @@ enum FigureChecks {
                   hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                   fig.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                   if (window.flotion.state().kind !== 'rest') errors.push('empty space click did not release');
+                  hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
                   hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                   fig.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
                   if (window.flotion.state().kind !== 'rest') errors.push('Escape did not release');
+                  // After Esc, a pointermove over the same part stays unlit until leaving or pointing elsewhere.
+                  hit.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse', bubbles: true }));
+                  if (window.flotion.state().kind !== 'rest') errors.push('pointermove on same part right after Esc re-lit it: ' + JSON.stringify(window.flotion.state()));
+                  stage.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse', bubbles: true }));
+                  hit.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse', bubbles: true }));
+                  if (window.flotion.state().kind !== 'pointing') errors.push('moving off and back on after Esc did not re-light');
+                  hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                  hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                  if (window.flotion.state().kind !== 'kept') errors.push('clicking after Esc did not keep at once');
+                  fig.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                  // Clicking directly after Esc (before moving off) also keeps at once.
+                  hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                  hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                  if (window.flotion.state().kind !== 'kept') errors.push('immediate click on dismissed part after Esc did not keep');
+                  fig.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                  // Tab / focusin on the dismissed part still lights immediately.
+                  hit.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+                  if (window.flotion.state().kind !== 'pointing') errors.push('focusin on dismissed part after Esc did not light');
+                  fig.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                  // Scroll clears dismissed part so pointermove lights it again.
+                  window.flotion.onScroll();
+                  hit.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse', bubbles: true }));
+                  if (window.flotion.state().kind !== 'pointing') errors.push('pointermove after Esc + scroll did not light');
+                  fig.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
                   if (!isStepped) {
                     fig.dispatchEvent(new Event('pointerenter'));
                     window.flotion.onScroll();
@@ -485,12 +510,150 @@ enum FigureChecks {
         let toolOK = await runTestToolContract(web: web, win: win)
         record(toolOK.ok, "[tool] full contract (show/release/probe/pick/grab/drag/drop/pointercancel/no-click-after-drop/key)", detail: toolOK.detail)
 
+        // Walk the four Esc event orders on a stepped figure with held clock (orders a, b, c + activeElement=body).
+        let escOrderOK = await runEscOrderWalk(web: web, win: win)
+        record(escOrderOK.ok, "[esc-orders] tab/click/80ms-timer/esc orders", detail: escOrderOK.detail)
+
         // Script + style/layout benchmark on 80 nodes and 200 arrows (batch of 200 point changes).
         let perfOK = await runPointPerfBudget(web: web, win: win)
         record(perfOK.ok, "[perf] 80 nodes / 200 arrows point <= 4 ms (script only)", detail: perfOK.detail)
 
         print("CHECKS: \(passed) passed, \(failed) failed, \(skipped) skipped")
         return failed == 0 ? 0 : 1
+    }
+
+    private static func runEscOrderWalk(web: WKWebView, win: NSWindow) async -> (ok: Bool, detail: String) {
+        let src = """
+            flow right
+            idle: Idle
+            run: Running
+            done: Done
+            idle -> run: start
+            run -> done: finish
+            step Start
+              show idle
+              show run
+              show idle -> run
+            step Run
+              show done
+              show run -> done
+            """
+        guard let scene = try? FlowScene(source: src) else {
+            return (false, "could not build esc order scene")
+        }
+        let html = DiagramTemplate.flowDocument(scene)
+        let doc = html.range(of: "<script>").map { html.replacingCharacters(in: $0, with: "<script>window.__flotionEscSeq = 1;\n\(heldClockScript)\n") } ?? html
+        let w = max(708.0, scene.w)
+        win.setContentSize(NSSize(width: w + 2 * DiagramTemplate.flowBleed, height: max(40, scene.displayHeight(forWidth: w))))
+        web.frame = NSRect(x: 0, y: 0, width: w + 2 * DiagramTemplate.flowBleed, height: max(40, scene.displayHeight(forWidth: w)))
+        web.loadHTMLString(doc, baseURL: nil)
+        for _ in 0..<250 {
+            if (try? await web.evaluateJavaScript("window.__flotionEscSeq === 1 && !!window.flotion") as? Bool) == true { break }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        guard let out = try? await web.evaluateJavaScript("""
+            (() => {
+              const fig = document.getElementById('fig');
+              const stage = document.getElementById('stage');
+              const hit = document.querySelector('.lens-hit[data-k="n:run"]');
+              if (!hit) return { ok: false, report: 'missing n:run hit' };
+              const lines = [];
+              const errors = [];
+              const stateStr = () => {
+                const s = window.flotion.state();
+                return `${s.kind}(lensOn=${stage.hasAttribute('data-lens-on')},active=${document.activeElement?.getAttribute?.('data-k') || document.activeElement?.id || document.activeElement?.tagName || 'none'})`;
+              };
+              const reset = () => {
+                window.flotion.release();
+                stage.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse', bubbles: true }));
+                window.heldClock.advance(200);
+              };
+
+              // (a) Tab to box -> click same box -> Esc -> pointermove -> pointerleave.
+              reset();
+              hit.focus();
+              hit.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+              const a1 = stateStr();
+              hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+              hit.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+              hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+              const a2 = stateStr();
+              fig.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+              const a3 = stateStr();
+              hit.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse', bubbles: true }));
+              const a4 = stateStr();
+              fig.dispatchEvent(new Event('pointerleave'));
+              window.heldClock.advance(200);
+              const a5 = stateStr();
+              lines.push(`(a) tab->click->esc: tab=${a1} click=${a2} esc=${a3} move=${a4} leave=${a5}`);
+              if (!a3.startsWith('rest(') || !a4.startsWith('rest(') || !a5.startsWith('rest(')) errors.push('(a) failed');
+
+              // (b) Already kept -> Tab to same box -> click same box (toggles off) -> Esc -> pointermove.
+              reset();
+              window.flotion.pick('n:run');
+              const b0 = stateStr();
+              hit.focus();
+              hit.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+              const b1 = stateStr();
+              hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+              hit.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+              hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+              const b2 = stateStr();
+              fig.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+              const b3 = stateStr();
+              lines.push(`(b) kept->tab->click->esc: kept=${b0} tab=${b1} click=${b2} esc=${b3}`);
+              if (!b2.startsWith('rest(') || !b3.startsWith('rest(')) errors.push('(b) failed');
+
+              // (c) Tab -> click -> advance 80ms+ (so focusout leave timer fires) -> Esc.
+              reset();
+              hit.focus();
+              hit.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+              hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+              hit.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+              hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+              window.heldClock.advance(120);
+              const c1 = stateStr();
+              fig.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+              const c2 = stateStr();
+              lines.push(`(c) tab->click->120ms->esc: after120=${c1} esc=${c2}`);
+              if (!c1.startsWith('kept(') || !c2.startsWith('rest(')) errors.push('(c) failed');
+
+              // (c2) Tab -> mousedown -> hold >80ms (timer fires before click) -> click -> Esc.
+              reset();
+              hit.focus();
+              hit.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+              hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+              hit.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+              window.heldClock.advance(120);
+              const c2a = stateStr();
+              hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+              const c2b = stateStr();
+              fig.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+              const c2c = stateStr();
+              lines.push(`(c2) tab->mousedown->120ms->click->esc: held=${c2a} click=${c2b} esc=${c2c}`);
+              if (!c2b.startsWith('kept(') || !c2c.startsWith('rest(')) errors.push('(c2) failed');
+
+              // (body) Kept while document.activeElement is document.body, Esc dispatched to body.
+              reset();
+              window.flotion.pick('n:run');
+              document.activeElement?.blur?.();
+              const d0 = stateStr();
+              document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+              const d1 = stateStr();
+              lines.push(`(body) kept->blur->esc-on-body: before=${d0} after=${d1}`);
+              if (!d1.startsWith('rest(')) errors.push('(body) failed');
+
+              return { ok: errors.length === 0, lines };
+            })()
+            """) as? [String: Any],
+              let ok = out["ok"] as? Bool,
+              let lines = out["lines"] as? [String] else {
+            return (false, "js error in esc order walk")
+        }
+        for line in lines {
+            print("ESC-ORDER \(line)")
+        }
+        return (ok, ok ? "" : lines.joined(separator: "; "))
     }
 
     private static func runTestToolContract(web: WKWebView, win: NSWindow) async -> (ok: Bool, detail: String) {
@@ -543,6 +706,15 @@ enum FigureChecks {
               hit.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + 20, clientY: r.top + 20, pointerType: 'mouse', bubbles: true }));
               window.flotion.pick('n:a');
               fig.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
+              window.flotion.release();
+              // Esc dismisses probed part too until moving off or elsewhere.
+              window.flotion.pick('n:a');
+              fig.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+              hit.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + 20, clientY: r.top + 20, pointerType: 'mouse', bubbles: true }));
+              if (window.flotion.state().kind !== 'rest') errors.push('probed pointermove right after Esc re-lit part');
+              stage.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + 2, clientY: r.top + 2, pointerType: 'mouse', bubbles: true }));
+              hit.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + 20, clientY: r.top + 20, pointerType: 'mouse', bubbles: true }));
+              if (window.flotion.state().kind !== 'pointing') errors.push('probed move off and back on after Esc did not re-light');
               window.flotion.release();
               for (const need of ['grab', 'drag', 'drop', 'probe:n:a', 'show:0', 'pick:0', 'release', 'key:x']) {
                 if (!window.__toolLog.includes(need)) errors.push('missing hook call: ' + need);
