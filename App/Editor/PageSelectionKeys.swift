@@ -22,7 +22,17 @@ extension PageSelectionInput {
         if event.charactersIgnoringModifiers == "\r", event.modifierFlags.intersection([.shift, .option, .control, .command]) == .shift {
             doCommand(by: #selector(insertLineBreak(_:)))
         } else if editor?.selectionKey(event) != true {
-            super.keyDown(with: event)
+            // The first key, including a dead key, must reach the same input context as the rest.
+            let modifiers = event.modifierFlags
+            let text = event.charactersIgnoringModifiers ?? ""
+            let printable = text.unicodeScalars.first.map { !CharacterSet.controlCharacters.contains($0) }
+                ?? modifiers.contains(.option)
+            if printable, modifiers.intersection([.command, .control, .function]).isEmpty,
+               event.specialKey == nil, let view = beginTyping() {
+                view.keyDown(with: event)
+            } else {
+                super.keyDown(with: event)
+            }
         }
     }
 

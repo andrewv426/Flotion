@@ -174,7 +174,7 @@ struct FlotionApp: App {
                 Button(showsSidebar ? "Hide Sidebar" : "Show Sidebar") { sidebarHidden.toggle() }
                     .keyboardShortcut("s", modifiers: [.control, .command])
                     .disabled(!sidebarFits)
-                AssistantMenuItem(ai: model.ai)
+                AssistantMenuItem(model: model)
             }
             FormatCommands(model: model)
         }
@@ -193,8 +193,11 @@ private struct FormatCommands: Commands {
     var body: some Commands {
         let canLink = format.selection.canLink
         CommandGroup(after: .toolbar) {
-            Button("Search Pages") { model.showQuickFind.toggle() }
-                .keyboardShortcut(canLink ? nil : KeyboardShortcut("k"))
+            Button("Search Pages") {
+                model.editor?.commitMarkedText?()
+                model.showQuickFind.toggle()
+            }
+            .keyboardShortcut(canLink ? nil : KeyboardShortcut("k"))
         }
         CommandMenu("Format") {
             Button("Link…") { _ = EditorController.editLink(in: NSApp.keyWindow) }
@@ -218,11 +221,14 @@ private struct FormatCommands: Commands {
 
 /// Reads the panel state itself, so only this item updates when the panel opens or closes.
 private struct AssistantMenuItem: View {
-    let ai: AIController?
+    let model: AppModel
 
     var body: some View {
-        Button(ai?.isPanelOpen == true ? "Hide Assistant" : "Show Assistant") { ai?.isPanelOpen.toggle() }
-            .keyboardShortcut("j")
+        Button(model.ai?.isPanelOpen == true ? "Hide Assistant" : "Show Assistant") {
+            model.editor?.commitMarkedText?()
+            model.ai?.isPanelOpen.toggle()
+        }
+        .keyboardShortcut("j")
     }
 }
 

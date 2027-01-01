@@ -120,6 +120,7 @@ extension EditorController {
 
     func showLinkField(in local: Focus? = nil) -> Bool {
         guard let state, let host = table.window?.contentView, let window = table.window else { return false }
+        state.commitMarkedText?()
         let ranges = state.formattingRanges(in: local)
         guard !ranges.isEmpty else { return false }
         let visible = table.rows(in: table.visibleRect)

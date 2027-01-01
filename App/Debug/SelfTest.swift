@@ -463,6 +463,7 @@ enum SelfTest {
         if let window = window() { checkBlockKeys(in: window, check: check, snapshot: snapshot) }
         SelectionWindow.make().checkLinks(check: check, snapshot: snapshot)
         await SelectionWindow.make().checkTypedMarks(check: check, snapshot: snapshot)
+        await SelectionWindow.make().checkCombined(model: model, check: check)
         await SelectionWindow.make().checkSelection(check: check, snapshot: snapshot)
         await checkFind(check: check, snapshot: snapshot)
         if let window = window() { checkClipboard(in: window, check: check, snapshot: snapshot) }
@@ -1872,6 +1873,7 @@ enum SelfTest {
         }
 
         await checkUnsavedEdits(model, findController: findController, output: output, check: check)
+        await SelectionWindow.make().checkSelectionInput(check: check, snapshot: snapshot)
         if TestHost.focusTakenCount > 0 {
             log.append("note macOS made the background app active \(TestHost.focusTakenCount) time(s); it gave focus straight back")
         }

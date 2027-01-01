@@ -13,13 +13,18 @@ extension PageSelectionInput {
         return first.runs.droppingUTF16Prefix(slice.start).first?.marks ?? first.runs.last?.marks ?? []
     }
 
+    func beginTyping() -> BlockTextView? {
+        guard let window, let state = editor?.state, slice != nil else { return nil }
+        let marks = insertionMarks
+        state.replaceSelection(with: [Block()])
+        guard let view = window.firstResponder as? BlockTextView else { return nil }
+        view.typingAttributes = RichText.attributes(style: view.blockStyle, marks: marks)
+        view.replacingPageSelection = true
+        return view
+    }
+
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        //Composition and its candidate window belong to the real text view at the join.
-        let host = window
-        editor?.state?.deleteSelection()
-        guard let view = host?.firstResponder as? BlockTextView else { return }
-        view.setMarkedText(string, selectedRange: selectedRange, replacementRange: NSRange(location: NSNotFound, length: 0))
-        view.composingPageSelection = view.hasMarkedText()
+        beginTyping()?.setMarkedText(string, selectedRange: selectedRange, replacementRange: NSRange(location: NSNotFound, length: 0))
     }
 
     override func doCommand(by selector: Selector) {

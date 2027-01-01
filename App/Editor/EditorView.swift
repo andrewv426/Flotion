@@ -224,6 +224,16 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     /// Where a "/" is about to be typed, recorded before the edit so the menu opens only for a typed slash.
     private var typedSlashAt: Int?
     private var selectionBeforeEdit: Focus?
+    private weak var activeTextView: BlockTextView?
+
+    func activate(_ view: BlockTextView?) {
+        guard activeTextView !== view else { return }
+        if let previous = activeTextView, previous.selectedRange().length > 0 {
+            previous.setSelectedRange(NSRange(location: previous.selectedRange().location, length: 0))
+        }
+        activeTextView = view
+    }
+
     fileprivate var isPasting = false
     private var insertingBreak = false
     var verticalColumn: CGFloat?
@@ -424,6 +434,7 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
         closeSlashMenu()
         clearDiagramSelection()
         linkField?.close(restore: false)
+        self.state?.commitMarkedText?()
         self.state?.onChange = nil
         self.state = state
         if table.window?.firstResponder === pageInput { table.window?.makeFirstResponder(table) }
@@ -1115,18 +1126,30 @@ final class EditorController: NSObject, NSTableViewDataSource, NSTableViewDelega
     }
 
     func textDidChange(_ notification: Notification) {
-        guard let tv = notification.object as? BlockTextView, !tv.hasMarkedText() else { return }
+        guard let tv = notification.object as? BlockTextView, !tv.hasMarkedText(), !tv.updatingComposition else { return }
+        commitText(in: tv)
+    }
+
+    func commitText(in tv: BlockTextView) {
         defer { find?.update(afterEdit: true) }
         let typedSlash = typedSlashAt
         typedSlashAt = nil
         let after = selection(in: tv)
-        let before = selectionBeforeEdit ?? after
+        // The input method selects the current candidate while converting it.
+        let before = tv.compositionStart.map { Focus(blockID: tv.blockID, offset: $0.location, length: $0.length) }
+            ?? selectionBeforeEdit ?? after
         //formatting updates the text storage directly and calls didChangeText
         let edit: TextEdit
-        if tv.composingPageSelection {
-            tv.composingPageSelection = false
-            edit = .commitPageComposition
-        } else if insertingBreak { edit = .lineBreak }
+        // A dead key can send an empty edit before setting marked text.
+        if tv.replacingPageSelection {
+            if let state, let i = state.index(of: tv.blockID), state.blocks[i].plainText == tv.string {
+                selectionBeforeEdit = nil
+                return
+            }
+            tv.replacingPageSelection = false
+            edit = .finishRangeReplacement
+        } else if tv.compositionStart != nil { edit = .composition }
+        else if insertingBreak { edit = .lineBreak }
         else if isPasting { edit = .paste }
         else { edit = selectionBeforeEdit == nil ? .formatting : .typing }
         selectionBeforeEdit = nil

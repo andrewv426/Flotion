@@ -30,7 +30,10 @@ final class AppModel {
     /// Not observed: the AppKit editor listens to it directly.
     @ObservationIgnored private(set) var editor: EditorState? {
         // The outgoing editor can still accept keystrokes while the next page loads.
-        willSet { collectChanges(from: editor) }
+        willSet {
+            editor?.commitMarkedText?()
+            collectChanges(from: editor)
+        }
     }
     /// Bumped whenever `editor` is replaced, so the editor view knows to rebind.
     var editorGeneration = 0
@@ -173,6 +176,7 @@ final class AppModel {
         guard pageID != selectedPageID || editor == nil else { return }
         let state = signposter.beginInterval("openPage")
         defer { signposter.endInterval("openPage", state) }
+        editor?.commitMarkedText?()
         await flush()
         guard request == openRequest, let page = await loadPage(pageID), request == openRequest else { return }
         diagrams = page.diagrams
@@ -208,7 +212,10 @@ final class AppModel {
 
     func archive(_ pageID: String) async {
         guard let workspace else { return }
-        if pageID == selectedPageID { await flush() }
+        if pageID == selectedPageID {
+            editor?.commitMarkedText?()
+            await flush()
+        }
         _ = try? await Task.detached { try workspace.archivePage(id: pageID) }.value
         await reloadPages()
         if !pages.contains(where: { $0.id == selectedPageID }) {
@@ -333,6 +340,7 @@ final class AppModel {
     /// Termination cannot wait for the next timer. Only an explicit choice abandons a failed write.
     func flushNow(retry: @MainActor (NSAlert) -> Bool = { $0.runModal() == .alertFirstButtonReturn }) {
         guard let workspace else { return }
+        editor?.commitMarkedText?()
         saveTask?.cancel()
         while true {
             collectChanges(from: editor)

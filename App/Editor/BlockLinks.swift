@@ -34,7 +34,8 @@ extension BlockTextView {
     }
 
     func beginLink() -> Bool {
-        guard !isTitle, !hasMarkedText(), let controller else { return false }
+        finishComposition()
+        guard !isTitle, let controller else { return false }
         let range = selectedRange()
         controller.state?.focus = Focus(blockID: blockID, offset: range.location, length: range.length)
         if range.length > 0 { return controller.showLinkField() }
@@ -71,8 +72,8 @@ extension BlockTextView {
         controller?.state?.setLink(nil, in: label)
     }
 
-    override func insertText(_ string: Any, replacementRange: NSRange) {
-        if !isTitle, !hasMarkedText(), let storage = textStorage {
+    func prepareLinkForInsertion(_ replacementRange: NSRange) {
+        if !isTitle, let storage = textStorage {
             let range = replacementRange.location == NSNotFound ? selectedRange() : replacementRange
             let address = storage.interiorLink(at: range)
             let attrs = typingAttributes
@@ -80,13 +81,6 @@ extension BlockTextView {
                 let marks = Marks(rawValue: attrs[RichText.marksKey] as? Int ?? 0)
                 typingAttributes = RichText.attributes(style: blockStyle, marks: marks, link: address)
             }
-        }
-        // Check composition before insertText commits it. Pasting and multi-character input stay literal.
-        let canConvert = allowsMarks
-        super.insertText(string, replacementRange: replacementRange)
-        if canConvert, let typed = string as? String, typed.utf8.count == 1, "*_`~)".contains(typed),
-           controller?.state?.convertTypedInline(in: blockID, at: selectedRange().location) == true {
-            typingAttributes = RichText.attributes(style: blockStyle)
         }
     }
 }

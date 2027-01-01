@@ -4,6 +4,7 @@ import FlotionEditor
 
 extension BlockTextView {
     override func mouseDown(with event: NSEvent) {
+        finishComposition()
         selectedEmptyBlock = false
         if isTitle, let editor = controller, editor.pageInput.rows != nil {
             editor.state?.focus = nil
@@ -20,8 +21,8 @@ extension BlockTextView {
                 state.focus = nil
                 editor.syncPageSelection()
             }
-            // AppKit handles dragging text that was already selected.
-            if pressed == nil && event.clickCount == 1 && NSLocationInRange(index, selectedRange()) {
+            // Only a live, single-block selection can start AppKit's text drag.
+            if pressed == nil, event.clickCount == 1, window.firstResponder === self, NSLocationInRange(index, selectedRange()) {
                 return super.mouseDown(with: event)
             }
         }

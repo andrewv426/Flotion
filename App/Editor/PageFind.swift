@@ -29,7 +29,8 @@ final class PageFind: NSObject, NSTextFieldDelegate {
     }
 
     func open(moving direction: Int = 0) {
-        guard let editor, editor.state != nil else { return }
+        guard let editor, let state = editor.state else { return }
+        state.commitMarkedText?()
         if isOpen {
             guard let text = editor.table.window?.firstResponder as? BlockTextView,
                   text.controller === editor, text.selectedRange().length > 0 else {
@@ -37,18 +38,13 @@ final class PageFind: NSObject, NSTextFieldDelegate {
                 return
             }
         }
-        // AppKit keeps a gray selection in each text view after focus moves to another row.
-        // Leave page selections alone and keep the real caret in the model for Escape.
-        editor.table.enumerateAvailableRowViews { row, _ in
-            let cell = row.view(atColumn: 0)
-            guard let text = (cell as? TextBlockCell)?.blockTextView ?? (cell as? TitleCell)?.textView else { return }
+        // Keep the range for Escape while handing its highlight to Find.
+        if let text = editor.table.window?.firstResponder as? BlockTextView, text.controller === editor {
             let range = text.selectedRange()
-            if range.length > 0 { text.setSelectedRange(NSRange(location: range.location, length: 0)) }
-            if text.window?.firstResponder === text {
-                editor.state?.focus = Focus(blockID: text.blockID, offset: range.location, length: range.length)
-                if range.length > 0, direction == 0 || self.field.stringValue.isEmpty {
-                    self.field.stringValue = (text.string as NSString).substring(with: range)
-                }
+            editor.activate(nil)
+            state.focus = Focus(blockID: text.blockID, offset: range.location, length: range.length)
+            if range.length > 0, direction == 0 || field.stringValue.isEmpty {
+                field.stringValue = (text.string as NSString).substring(with: range)
             }
         }
         editor.clearSelection()

@@ -44,7 +44,12 @@ struct FormatSelection: Equatable {
     var canLink = false
 
     @MainActor init(in window: NSWindow? = nil) {
-        if let view = window?.firstResponder as? BlockTextView, view.allowsMarks {
+        if let view = window?.firstResponder as? BlockTextView {
+            if !view.isTitle, !view.isCodeBlock, view.hasMarkedText() {
+                canLink = view.textStorage?.interiorLink(at: view.markedRange()) != nil
+                return
+            }
+            guard view.allowsMarks else { return }
             let range = view.selectedRange()
             if range.length == 0 {
                 include(Marks(rawValue: view.typingAttributes[RichText.marksKey] as? Int ?? 0))

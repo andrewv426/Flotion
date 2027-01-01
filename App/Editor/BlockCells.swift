@@ -8,7 +8,7 @@ final class BlockTextView: NSTextView {
     var isTitle = false
     var isCodeBlock = false
     var selectedEmptyBlock = false
-    var composingPageSelection = false
+    var replacingPageSelection = false
     var blockStyle = Theme.style(for: .paragraph)
     var placeholder: String = ""
     weak var controller: EditorController?
@@ -34,16 +34,18 @@ final class BlockTextView: NSTextView {
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
+        if ok { controller?.activate(self) }
         needsDisplay = true
         return ok
     }
 
     override func resignFirstResponder() -> Bool {
+        finishComposition()
         let ok = super.resignFirstResponder()
         needsDisplay = true
         if ok {
             selectedEmptyBlock = false
-            composingPageSelection = false
+            replacingPageSelection = false
             controller?.closeSlashMenu()
         }
         return ok
@@ -76,9 +78,79 @@ final class BlockTextView: NSTextView {
         if Thread.isMainThread { MainActor.assumeIsolated { delegate = nil } }
     }
 
+    // AppKit can end a marked range without sending a final textDidChange.
+    private(set) var updatingComposition = false
+    private(set) var compositionStart: NSRange?
+    private var compositionStyle: (start: Int, outside: Int, attributes: [NSAttributedString.Key: Any])?
+
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        if !hasMarkedText() {
+            prepareLinkForInsertion(replacementRange)
+            compositionStart = self.selectedRange()
+            if !isTitle, let storage = textStorage {
+                let range = replacementRange.location == NSNotFound ? self.selectedRange() : replacementRange
+                compositionStyle = (range.location, storage.length - range.length, typingAttributes)
+            }
+            controller?.state?.commitMarkedText = { [weak self] in self?.finishComposition() }
+            NotificationCenter.default.addObserver(self, selector: #selector(windowClosing(_:)),
+                                                   name: NSWindow.willCloseNotification, object: window)
+        }
+        updatingComposition = true
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        updatingComposition = false
+        if !hasMarkedText() { commitComposition() }
         refreshPlaceholder()
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        let composing = hasMarkedText() || updatingComposition
+        let committing = composing && !updatingComposition
+        if !updatingComposition { prepareLinkForInsertion(committing ? markedRange() : replacementRange) }
+        if committing { updatingComposition = true }
+        super.insertText(string, replacementRange: replacementRange)
+        if committing {
+            updatingComposition = false
+            if !hasMarkedText() { commitComposition() }
+        }
+        guard !composing else { return }
+        if allowsMarks, let typed = string as? String, typed.utf8.count == 1, "*_`~)".contains(typed),
+           controller?.state?.convertTypedInline(in: blockID, at: selectedRange().location) == true {
+            typingAttributes = RichText.attributes(style: blockStyle)
+        }
+    }
+
+    override func unmarkText() {
+        let commit = hasMarkedText() && !updatingComposition
+        let mark = markedRange()
+        if commit { updatingComposition = true }
+        super.unmarkText()
+        if commit {
+            setSelectedRange(NSRange(location: NSMaxRange(mark), length: 0))
+            updatingComposition = false
+            commitComposition()
+        }
+    }
+
+    @objc private func windowClosing(_ notification: Notification) { finishComposition() }
+
+    func finishComposition() {
+        guard hasMarkedText() else { return }
+        unmarkText()
+        inputContext?.discardMarkedText()
+    }
+
+    private func commitComposition() {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
+        controller?.state?.commitMarkedText = nil
+        // AppKit can reuse the previous composition's link, even in another row.
+        // Leave candidate styling to the input method until the text is committed.
+        if let style = compositionStyle, let storage = textStorage, storage.length > style.outside {
+            let range = NSRange(location: style.start, length: storage.length - style.outside)
+            if NSMaxRange(range) <= storage.length { storage.setAttributes(style.attributes, range: range) }
+        }
+        compositionStyle = nil
+        controller?.commitText(in: self)
+        compositionStart = nil
     }
 
     private var hasCombiningMarks: Bool { string.rangeOfCharacter(from: .nonBaseCharacters) != nil }
@@ -167,6 +239,12 @@ final class BlockTextView: NSTextView {
 class FlippedCell: NSTableCellView {
     var pageSelection: RowSelection? {
         didSet { if oldValue != pageSelection { needsDisplay = true } }
+    }
+
+    override func layout() {
+        super.layout()
+        // The text and markers can move while the selection offsets stay the same.
+        if pageSelection != nil { needsDisplay = true }
     }
 
     override func draw(_ dirtyRect: NSRect) {
