@@ -454,6 +454,7 @@ enum SelfTest {
 
         await waitFor { model.editor != nil && window() != nil }
         await pause(300)
+        checkWheelEvent(check)
         SelfTest.checkEditorSpacing(check)
         if let window = window() { checkBlockGaps(in: window, check: check) }
         snapshot("01-launch")

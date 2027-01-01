@@ -85,6 +85,13 @@ enum TestHost {
         // position is given the numbers of the point inside the window. Core Graphics measures from the top.
         let inWindow = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
         event.location = CGPoint(x: inWindow.x, y: primary.frame.height - inWindow.y)
+        return unmodifiedWheelEvent(event)
+    }
+
+    static func unmodifiedWheelEvent(_ event: CGEvent) -> NSEvent? {
+        // Core Graphics copies held keys from the session. Shift lets AppKit combine
+        // turns that the wheel test measures one at a time.
+        event.flags = []
         return NSEvent(cgEvent: event)
     }
 
