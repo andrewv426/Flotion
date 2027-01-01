@@ -203,6 +203,20 @@ extension SelfTest {
         editor.scrollView.layoutSubtreeIfNeeded()
         snapshot("paste-steps", editor.scrollView, nil)
 
+        let docs = show()
+        load("Plan the route\nCheck the weather\nPack water\nMeet at the trailhead")
+        board.setString("""
+            <b id="docs-internal-guid-1234" style="font-weight:normal">
+            <ol><li><p>Plan the route</p></li>
+                <ul><li><p>Check the weather</p></li><li><p>Pack water</p></li></ul>
+                <li><p>Meet at the trailhead</p></li></ol></b>
+            """, forType: .html)
+        paste(place())
+        check(docs.blocks.map(\.depth) == [0, 1, 1, 0] && docs.listNumber(at: 3) == 2,
+              "Docs paste indents bullets and resumes numbering at 2")
+        editor.scrollView.layoutSubtreeIfNeeded()
+        snapshot("paste-docs", editor.scrollView, nil)
+
         let big = show()
         let lines = (1...5000).map { "line\($0)" }.joined(separator: "\n")
         load(lines)

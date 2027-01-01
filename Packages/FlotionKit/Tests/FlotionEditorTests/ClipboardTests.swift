@@ -4,6 +4,39 @@ import Foundation
 import Testing
 
 @MainActor @Suite struct ClipboardTests {
+    @Test func nestedListsInsideListsAndItems() throws {
+        let bullets = "<ul><li><p>A</p></li><ul><li><p>B</p></li></ul></ul><p>After</p>"
+        #expect(HTMLPaste.blocks(bullets, hasPlainText: true)?.map(\.depth) == [0, 1, 0])
+
+        let docs = """
+            <!DOCTYPE html><html><head><meta charset="utf-8"></head><body>
+            <b id="docs-internal-guid-6aef73a0-1234-4567-89ab-0123456789ab" style="font-weight:normal">
+            <ul><li><p><span>A</span></p></li>
+                <ol><li><p>B</p></li>
+                    <ul><li data-checked="true"><p>C</p></li></ul>
+                    <li><p>D</p></li></ol>
+                <li><p>E</p></li></ul>
+            <p>After</p></b></body></html>
+            """
+        let insideItems = """
+            <ul><li><p>A</p>
+                <ol><li><p>B</p>
+                    <ul><li data-checked="true"><p>C</p></li></ul></li>
+                    <li><p>D</p></li></ol></li>
+                <li><p>E</p></li></ul>
+            <p>After</p>
+            """
+        for html in [docs, insideItems] {
+            let blocks = try #require(HTMLPaste.blocks(html, hasPlainText: true))
+            try #require(blocks.map(\.plainText) == ["A", "B", "C", "D", "E", "After"])
+            #expect(blocks.map(\.depth) == [0, 1, 2, 1, 0, 0])
+            #expect(blocks.map(\.type) == [.bullet, .numbered, .todo, .numbered, .bullet, .paragraph])
+            #expect(blocks[2].props.checked == true)
+            let state = EditorState(pageID: "p", blocks: blocks)
+            #expect(state.listNumber(at: 3) == 2)
+        }
+    }
+
     @Test func nestedWebBlocksKeepListNumbering() throws {
         let children = [
             ("<pre><code>x\ny</code></pre>", "```\n   x\n   y\n   ```"),

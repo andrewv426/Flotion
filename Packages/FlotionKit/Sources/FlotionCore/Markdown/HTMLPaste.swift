@@ -250,7 +250,7 @@ private final class HTMLReader {
         }
     }
 
-    func visit(_ element: HTMLNode, _ parent: Context = Context()) {
+    func visit(_ element: HTMLNode, _ parent: Context = Context(), parentTag: String? = nil) {
         if let text = element.text { append(text, parent); return }
         let tag = element.name
         let children = element.children
@@ -278,6 +278,8 @@ private final class HTMLReader {
         case "h3", "h4", "h5", "h6": context.type = .heading3
         case "blockquote": context.type = .quote
         case "ul", "ol":
+            // Docs puts a sublist beside the item. Lists inside an item already gained a level above.
+            if parentTag == "ul" || parentTag == "ol" { context.depth = min(6, parent.depth + 1) }
             context.type = tag == "ul" ? .bullet : .numbered
             context.checked = nil
             context.itemStart = nil
@@ -337,7 +339,7 @@ private final class HTMLReader {
                 }
             }
         }
-        for child in children { visit(child, context) }
+        for child in children { visit(child, context, parentTag: tag) }
         if block { flush() }
     }
 
