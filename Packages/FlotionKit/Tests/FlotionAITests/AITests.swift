@@ -226,31 +226,44 @@ private func tempDirectory() throws -> URL {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: readyNonZero.path)
         #expect(await ClaudeCLI.probeStatus(executable: readyNonZero) == nil)
 
-        let stalled = dir.appendingPathComponent("claude-stalled")
-        let pidFile = dir.appendingPathComponent("pid")
-        try "#!/bin/bash\necho $$ > '\(pidFile.path)'\nexec /bin/sleep 30\n".write(to: stalled, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stalled.path)
-
         let clock = ContinuousClock()
-        let start = clock.now
-        #expect(await ClaudeCLI.probeStatus(executable: stalled, timeout: .milliseconds(300)) == nil)
-        #expect(start.duration(to: clock.now) < .seconds(5))
-        // The timed-out child is terminated rather than left running.
-        let pid = try #require(Int32(String(decoding: Data(contentsOf: pidFile), as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)))
-        var alive = true
-        for _ in 0..<50 where alive {
-            alive = kill(pid, 0) == 0
-            if alive { try await Task.sleep(for: .milliseconds(20)) }
+        func stalledCLI(_ name: String) throws -> URL {
+            let url = dir.appendingPathComponent(name)
+            try "#!/bin/bash\necho $$ > \"$0.pid\"\nexec /bin/sleep 30\n".write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            return url
         }
-        #expect(!alive)
+        func childPID(_ cli: URL) -> Int32? {
+            guard let text = try? String(contentsOf: cli.appendingPathExtension("pid"), encoding: .utf8) else { return nil }
+            return Int32(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        func expectExit(_ pid: Int32) async throws {
+            let deadline = clock.now + .seconds(3)
+            while kill(pid, 0) == 0 && clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(kill(pid, 0) == -1 && errno == ESRCH)
+        }
 
+        let stalled = try stalledCLI("timeout")
+        let start = clock.now
+        let timeout = Duration.milliseconds(300)
+        #expect(await ClaudeCLI.probeStatus(executable: stalled, timeout: timeout) == nil)
+        let elapsed = start.duration(to: clock.now)
+        #expect(elapsed >= timeout && elapsed < .seconds(5))
+        // The deadline can expire before the shell runs its first command.
+        if let pid = childPID(stalled) { try await expectExit(pid) }
+
+        let cancellable = try stalledCLI("cancel")
+        let task = Task { await ClaudeCLI.probeStatus(executable: cancellable) }
+        defer { task.cancel() }
+        let deadline = clock.now + .seconds(5)
+        while childPID(cancellable) == nil && clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        let pid = try #require(childPID(cancellable))
+        #expect(kill(pid, 0) == 0)
         let cancelStart = clock.now
-        let task = Task { await ClaudeCLI.probeStatus(executable: stalled) }
-        try await Task.sleep(for: .milliseconds(50))
         task.cancel()
         #expect(await task.value == nil)
         #expect(cancelStart.duration(to: clock.now) < .seconds(5))
+        try await expectExit(pid)
     }
 
     @Test func aProcessThatDiesMidReplyEndsTheStreamWithAFailure() async throws {
