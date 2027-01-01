@@ -566,51 +566,57 @@ public final class EditorState {
         changed(.structure)
     }
 
-    /// Replaces a UTF-16 range with pasted blocks or an accepted edit as a single step.
-    /// One replacement block is spliced into the text; several become following blocks,
-    /// with whatever came after the range attached to the last of them.
-    public func replaceText(in id: String, range: Range<Int>, with drafts: [Block]) {
+    /// A paste or accepted edit is one command. Keep the two sides of the selection
+    /// in their original runs, with the caret immediately before the suffix.
+    public func replaceText(in id: String, range: Range<Int>, with drafts: [Block], pasting: Bool = false) {
         guard let i = index(of: id), blocks[i].type.hasText, let first = drafts.first else { return }
         focus = Focus(blockID: id, offset: range.lowerBound, length: range.count)
         beginCommand()
-        let (head, rest) = blocks[i].runs.splitUTF16(at: range.lowerBound)
-        let tail = rest.droppingUTF16Prefix(range.upperBound - range.lowerBound)
-        let wholeBlock = head.isEmpty && tail.isEmpty
-        if drafts.count == 1 {
-            blocks[i].runs = (head + first.runs + tail).normalized()
-            if wholeBlock, first.type != .paragraph, first.type.hasText { blocks[i].type = first.type; blocks[i].props = first.props }
+        let original = blocks[i]
+        let (head, rest) = original.runs.splitUTF16(at: range.lowerBound)
+        let tail = rest.droppingUTF16Prefix(range.count)
+        let toggle = original.type == .toggle
+        let closed = pasting && toggle && original.props.collapsed == true
+        let at = closed ? blocks.contents(at: i).upperBound : i + 1
+        let depth = min(6, original.depth + (toggle && !closed ? 1 : 0))
+        let whole = head.isEmpty && tail.isEmpty && !toggle
+        let reuse = first.type.hasText || whole
+        blocks[i].runs = (head + (reuse ? first.runs : [])).normalized()
+        if whole, first.type != .paragraph || (!pasting && drafts.count > 1) {
+            blocks[i].type = first.type
+            blocks[i].props = first.props
+        }
+        var following = Array(drafts.dropFirst(reuse ? 1 : 0))
+        // Non-text rows have nowhere to put the suffix or the insertion point.
+        if !(following.last ?? blocks[i]).type.hasText { following.append(Block()) }
+        if following.isEmpty {
+            focus = Focus(blockID: id, offset: blocks[i].runs.utf16Count)
+            blocks[i].runs = (blocks[i].runs + tail).normalized()
             touch(i)
-            focus = Focus(blockID: id, offset: (head + first.runs).utf16Count)
             changed(.rows([i]))
             return
         }
-        blocks[i].runs = (head + first.runs).normalized()
-        // Plain text for a toggle's title leaves it a toggle, or what it holds would be left over.
-        if wholeBlock, first.type.hasText, blocks[i].type != .toggle || first.type != .paragraph { blocks[i].type = first.type; blocks[i].props = first.props }
+        // Allocate the entire interval once. Repeated bisection can renumber the
+        // page many times when a long list is pasted between existing blocks.
+        if at < blocks.count, blocks[at].position - blocks[at - 1].position < 1e-6 * Double(following.count + 1) {
+            renumber()
+        }
+        let start = blocks[at - 1].position
+        let step = at == blocks.count ? 1024 : (blocks[at].position - start) / Double(following.count + 1)
+        var previous = blocks[at - 1].depth
+        for j in following.indices {
+            following[j].id = newID()
+            following[j].pageID = pageID
+            following[j].position = start + Double(j + 1) * step
+            following[j].depth = min(6, previous + 1, depth + min(6, max(0, following[j].depth)))
+            previous = following[j].depth
+        }
+        blocks.insert(contentsOf: following, at: at)
+        let end = at + following.count - 1
+        focus = Focus(blockID: blocks[end].id, offset: blocks[end].runs.utf16Count)
+        blocks[end].runs = (blocks[end].runs + tail).normalized()
         touch(i)
-        // In a toggle's title, the following blocks go inside it.
-        let depth = blocks[i].depth + (blocks[i].type == .toggle ? 1 : 0)
-        var at = i
-        for draft in drafts.dropFirst() {
-            var block = draft
-            block.id = newID()
-            block.pageID = pageID
-            block.depth += depth
-            block.position = position(after: at)
-            blocks.insert(block, at: at + 1)
-            at += 1
-            touch(at)
-        }
-        if !tail.isEmpty {
-            if blocks[at].type.hasText {
-                blocks[at].runs = (blocks[at].runs + tail).normalized()
-            } else {
-                blocks.insert(Block(pageID: pageID, type: .paragraph, depth: depth, position: position(after: at), runs: tail), at: at + 1)
-                at += 1
-            }
-            touch(at)
-        }
-        focus = blocks[at].type.hasText ? Focus(blockID: blocks[at].id, offset: blocks[at].runs.utf16Count - tail.utf16Count) : nil
+        for j in at...end { touch(j) }
         changed(.structure)
     }
 

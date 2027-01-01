@@ -1,0 +1,76 @@
+import AppKit
+import FlotionCore
+import FlotionEditor
+
+@MainActor
+enum Clipboard {
+    static let blocksType = NSPasteboard.PasteboardType("app.flotion.blocks")
+
+    static func matchStyle(in window: NSWindow?, from board: NSPasteboard) {
+        if let view = window?.firstResponder as? BlockTextView {
+            _ = view.paste(from: board, matchingStyle: true)
+        } else {
+            NSApp.sendAction(#selector(NSTextView.pasteAsPlainText(_:)), to: nil, from: nil)
+        }
+    }
+
+    static func write(_ blocks: [Block], to board: NSPasteboard) -> Bool {
+        guard let first = blocks.first, let data = try? JSONEncoder().encode(blocks) else { return false }
+        let text = blocks.count == 1 ? first.plainText : MarkdownCodec.render(blocks)
+        let rich = NSMutableAttributedString()
+        for block in blocks {
+            if rich.length > 0 { rich.append(NSAttributedString(string: "\n")) }
+            rich.append(RichText.attributed(block))
+        }
+        let range = NSRange(location: 0, length: rich.length)
+        rich.enumerateAttribute(RichText.linkKey, in: range) { value, part, _ in
+            if let link = value as? String { rich.addAttribute(.link, value: link, range: part) }
+        }
+        guard let rtf = rich.rtf(from: range, documentAttributes: [:]) else { return false }
+        board.declareTypes([blocksType, .string, .rtf], owner: nil)
+        return board.setData(data, forType: blocksType) && board.setString(text, forType: .string)
+            && board.setData(rtf, forType: .rtf)
+    }
+
+    static func blocks(from board: NSPasteboard, startingAt number: Int, literal: Bool,
+                       marks: Marks, link: String?) -> [Block]? {
+        if !literal, let data = board.data(forType: blocksType),
+           let blocks = try? JSONDecoder().decode([Block].self, from: data), !blocks.isEmpty {
+            return blocks
+        }
+        guard let text = board.string(forType: .string), !text.isEmpty else { return nil }
+        if !literal, board.types?.contains(where: { $0.rawValue.localizedCaseInsensitiveContains("vscode") }) != true {
+            if let blocks = MarkdownCodec.pastedMarkdown(text, startingAt: number), !blocks.isEmpty { return blocks }
+            if let blocks = Block.pastedParagraphs(text, marks: marks, link: link) { return blocks }
+        }
+        return [Block(runs: [TextRun(text, marks: marks, link: link)])]
+    }
+}
+
+extension BlockTextView {
+    override func writeSelection(to board: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        let range = selectedRange()
+        guard range.length > 0 else { return false }
+        if isTitle {
+            return Clipboard.write([Block(.paragraph, (string as NSString).substring(with: range))], to: board)
+        }
+        guard let state = controller?.state, let i = state.index(of: blockID) else { return false }
+        return Clipboard.write(state.blocks[i...i].copiedBlocks(from: range.location, to: NSMaxRange(range)), to: board)
+    }
+
+    override func copy(_ sender: Any?) {
+        _ = writeSelection(to: .general, types: writablePasteboardTypes)
+    }
+
+    override func cut(_ sender: Any?) { cut(to: .general) }
+
+    func cut(to board: NSPasteboard) {
+        guard isEditable, writeSelection(to: board, types: writablePasteboardTypes) else { return }
+        let range = selectedRange()
+        if isTitle {
+            insertText("", replacementRange: range)
+        } else {
+            controller?.state?.replaceText(in: blockID, range: range.location..<NSMaxRange(range), with: [Block()])
+        }
+    }
+}
