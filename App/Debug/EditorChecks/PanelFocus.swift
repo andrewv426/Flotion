@@ -71,6 +71,27 @@ extension SelfTest {
         ai.isPanelOpen = false
         await update()
         check(window.firstResponder === note && note.selectedRange() == caret, "closing the assistant returns the note caret")
+        ai.isPanelOpen = true
+        await update()
+        table.scrollRowToVisible(0)
+        guard let title = (table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? TitleCell)?.textView else {
+            return check(false, "the page title is available")
+        }
+        window.makeFirstResponder(title)
+        title.setSelectedRange(NSRange(location: 4, length: 0))
+        ai.isPanelOpen = false
+        await update()
+        check(window.firstResponder === title && title.selectedRange().location == 4, "closing chat leaves the title caret alone")
+        ai.isPanelOpen = true
+        await update()
+        model.pageFind.open()
+        await update()
+        let findEditor = model.pageFind.field.currentEditor()
+        ai.isPanelOpen = false
+        await update()
+        check(findEditor != nil && window.firstResponder === findEditor, "closing chat leaves Find in charge of the keyboard")
+        model.pageFind.finish()
+        await update()
         controller.selectPageRange(from: TextPoint(blockID: state.blocks[0].id, offset: 1),
                                    to: TextPoint(blockID: state.blocks[1].id, offset: 2))
         let saved = state.selection
@@ -84,11 +105,16 @@ extension SelfTest {
                   "closing \(search ? "search" : "the assistant") returns the selection across blocks")
         }
 
-        // Returning to the open page still expands its parent, so the chosen result is observable.
-        guard var page = model.pages.first(where: { $0.id == model.selectedPageID }) else { return }
-        let parent = Page(title: "North", updatedAt: .distantFuture)
-        page.parentID = parent.id
-        model.pages = [parent, page, Page(title: "South", updatedAt: .distantPast)]
+        // The loaded page is the second result. Give the outgoing note its own identity
+        // so Return must load the page from the workspace, even with just one saved page.
+        guard let page = model.pages.first(where: { $0.id == model.selectedPageID }) else {
+            return check(false, "page search needs a recent page")
+        }
+        let other = Page(title: "North", updatedAt: .distantFuture)
+        model.selectedPageID = other.id
+        model.pages = [other, page, Page(title: "South", updatedAt: .distantPast)]
+        window.makeFirstResponder(note)
+        note.setSelectedRange(range)
         model.showQuickFind = true
         await update()
         if fieldEditor() != nil {
@@ -98,7 +124,9 @@ extension SelfTest {
             window.key("\r", 36)
         }
         await update()
-        check(!model.showQuickFind && model.expanded.contains(parent.id), "arrows and Return open the chosen page")
+        check(!model.showQuickFind && model.selectedPageID == page.id && model.editor !== state,
+              "arrows and Return open the chosen page")
+        check(window.firstResponder !== note && model.editor?.selection == nil, "opening another page leaves the old selection behind")
     }
 }
 #endif

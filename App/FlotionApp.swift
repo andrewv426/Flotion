@@ -246,9 +246,14 @@ struct RootView: View {
     let showsSidebar: Bool
 
     private func restoreEditorFocus() {
-        guard !model.showQuickFind, let editor = model.pageFind.editor else { return }
-        editor.syncPageSelection()
-        editor.applyFocus()
+        // SwiftUI calls onDisappear before AppKit removes the field editor.
+        guard let editor = model.pageFind.editor else { return }
+        DispatchQueue.main.async { [weak state = editor.state] in
+            guard !model.showQuickFind, editor.state === state, let window = editor.table.window,
+                  window.firstResponder == nil || window.firstResponder === window else { return }
+            editor.syncPageSelection()
+            editor.applyFocus()
+        }
     }
 
     var body: some View {
@@ -285,8 +290,7 @@ struct RootView: View {
                         Color.black.opacity(0.12)
                             .contentShape(Rectangle())
                             .onTapGesture { model.showQuickFind = false }
-                        QuickFindView(model: model).padding(.top, 110)
-                            .onDisappear(perform: restoreEditorFocus)
+                        QuickFindView(model: model, restoreFocus: restoreEditorFocus).padding(.top, 110)
                     }
                 }
             }
