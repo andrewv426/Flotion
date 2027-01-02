@@ -127,6 +127,9 @@ public struct FlowState: Sendable, Equatable {
         public var label: String
         public var tag: String
         public var tone: FlowTone?
+        /// The step is about this node: it sends or receives, changes, or is in focus. When a step is
+        /// about no visible node in particular, every node counts as active.
+        public var active: Bool
     }
     public struct Edge: Sendable, Equatable {
         public var visible: Bool
@@ -170,6 +173,8 @@ public extension FlowDiagram {
         }
 
         var out: [FlowState] = []
+        // What each node looked like before the step, starting from how it was declared.
+        var before = nodes.map { FlowState.Node(visible: $0.enter < 0, dim: false, label: $0.label, tag: "", tone: nil, active: false) }
         for i in 0..<max(1, steps.count) {
             var focus: Set<String>?
             var sends: [(edge: Int, against: Bool, label: String?, to: String)] = []
@@ -192,11 +197,22 @@ public extension FlowDiagram {
                 }
             }
 
-            let nodeStates = nodes.map { node in
+            var nodeStates = nodes.map { node in
                 FlowState.Node(visible: node.enter <= i && !hiddenNodes.contains(node.id),
                                dim: focus.map { !$0.contains(node.id) } ?? false,
-                               label: label[node.id] ?? node.label, tag: tag[node.id] ?? "", tone: tone[node.id])
+                               label: label[node.id] ?? node.label, tag: tag[node.id] ?? "", tone: tone[node.id], active: false)
             }
+            var involved = focus ?? []
+            for send in sends { involved.insert(edges[send.edge].from); involved.insert(edges[send.edge].to) }
+            for k in nodeStates.indices {
+                let now = nodeStates[k], old = before[k]
+                let changed = now.visible != old.visible || now.label != old.label || now.tag != old.tag || now.tone != old.tone
+                nodeStates[k].active = !steps.isEmpty && (changed || involved.contains(nodes[k].id))
+            }
+            if !nodeStates.contains(where: { $0.visible && $0.active }) {
+                for k in nodeStates.indices { nodeStates[k].active = true }
+            }
+            before = nodeStates
             let visible = Dictionary(uniqueKeysWithValues: zip(nodes.map(\.id), nodeStates.map(\.visible)))
             let edgeStates = edges.enumerated().map { index, edge in
                 let send = sends.last { $0.edge == index }

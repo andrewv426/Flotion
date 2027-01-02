@@ -1,13 +1,14 @@
+import AppKit
 import FlotionCore
 import SwiftUI
 
 /// ⌘K: jump to any page by title or content. Results update on every keystroke.
 struct QuickFindView: View {
     let model: AppModel
+    @State private var changingPage = false
     @State private var query = ""
     @State private var hits: [SearchHit] = []
     @State private var index = 0
-    @FocusState private var focused: Bool
 
     /// With nothing typed, offer the most recently edited pages.
     private var rows: [SearchHit] {
@@ -17,51 +18,110 @@ struct QuickFindView: View {
         }
     }
 
+    private var isRecent: Bool { query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    /// The page above a hit's page, shown on the right of its row.
+    private func parentTitle(of pageID: String) -> String? {
+        guard let parentID = model.pages.first(where: { $0.id == pageID })?.parentID else { return nil }
+        return model.title(of: parentID)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Color(nsColor: Theme.secondary))
-                TextField("Search pages…", text: $query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 16))
-                    .focused($focused)
-                    .onSubmit { open(index) }
-                    .accessibilityIdentifier("quick-find-field")
-            }
-            .padding(14)
+            Input(search: self)
+                .padding(.bottom, 1)
+                .padding(.horizontal, 16)
+                .frame(height: 48)
 
             if !rows.isEmpty {
-                Rectangle().fill(Color(nsColor: Theme.divider)).frame(height: 1)
-                VStack(spacing: 1) {
+                Rectangle().fill(Color(nsColor: Theme.rule)).frame(height: 1)
+                VStack(alignment: .leading, spacing: 0) {
+                    if isRecent {
+                        Text("Recent")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color(nsColor: Theme.secondary))
+                            .padding(.horizontal, 10)
+                            .padding(.top, 4)
+                            .padding(.bottom, 4)
+                    }
                     ForEach(Array(rows.enumerated()), id: \.offset) { i, hit in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(hit.pageTitle.isEmpty ? "Untitled" : hit.pageTitle).font(.system(size: 14, weight: .medium)).lineLimit(1)
-                            if !hit.snippet.isEmpty {
-                                Text(hit.snippet).font(.system(size: 12)).foregroundStyle(Color(nsColor: Theme.secondary)).lineLimit(1)
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(hit.pageTitle.isEmpty ? "Untitled" : hit.pageTitle)
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(Color(nsColor: Theme.ink))
+                                    .lineLimit(1)
+                                if !hit.snippet.isEmpty {
+                                    Text(hit.snippet).font(.system(size: 12)).foregroundStyle(Color(nsColor: Theme.secondary)).lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                            if let parent = parentTitle(of: hit.pageID) {
+                                Text(parent).font(.system(size: 12)).foregroundStyle(Color(nsColor: Theme.secondary)).lineLimit(1)
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: i == index ? Theme.hover : .clear)))
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: i == index ? Theme.accentWash : .clear)))
                         .contentShape(Rectangle())
                         .onTapGesture { open(i) }
                     }
                 }
                 .padding(6)
             } else if !query.isEmpty {
-                Text("No pages match").font(.system(size: 13)).foregroundStyle(Color(nsColor: Theme.secondary)).padding(14)
+                Rectangle().fill(Color(nsColor: Theme.rule)).frame(height: 1)
+                Text("No pages match").font(.system(size: 13)).foregroundStyle(Color(nsColor: Theme.secondary))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
             }
         }
-        .foregroundStyle(Color(nsColor: Theme.text))
         .frame(width: 560)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: Theme.page)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: Theme.divider), lineWidth: 1))
-        .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
-        .onAppear { focused = true }
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: Theme.raised)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: Theme.rule), lineWidth: 1))
+        .menuShadow()
+        .modifier(RestoreEditorFocus(model: model, changingPage: $changingPage))
         .onChange(of: query) { search() }
-        .onKeyPress(.downArrow) { index = min(index + 1, max(0, rows.count - 1)); return .handled }
-        .onKeyPress(.upArrow) { index = max(index - 1, 0); return .handled }
-        .onKeyPress(.escape) { model.showQuickFind = false; return .handled }
+    }
+
+    private struct Input: NSViewRepresentable {
+        let search: QuickFindView
+
+        func makeCoordinator() -> Coordinator { Coordinator(search) }
+
+        func makeNSView(context: Context) -> NSTextField {
+            let field = FindInput(placeholder: "Search pages", size: 16)
+            field.setAccessibilityLabel("Search pages")
+            field.setAccessibilityIdentifier("quick-find-field")
+            field.delegate = context.coordinator
+            return field
+        }
+
+        func updateNSView(_ field: NSTextField, context: Context) {
+            context.coordinator.search = search
+        }
+
+        final class Coordinator: NSObject, NSTextFieldDelegate {
+            var search: QuickFindView
+
+            init(_ search: QuickFindView) { self.search = search }
+
+            func controlTextDidChange(_ notification: Notification) {
+                guard let field = notification.object as? NSTextField,
+                      (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+                search.query = field.stringValue
+            }
+
+            func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+                guard !textView.hasMarkedText() else { return false }
+                switch selector {
+                case #selector(NSResponder.moveDown(_:)): search.index = min(search.index + 1, max(0, search.rows.count - 1))
+                case #selector(NSResponder.moveUp(_:)): search.index = max(search.index - 1, 0)
+                case #selector(NSResponder.insertNewline(_:)): search.open(search.index)
+                case #selector(NSResponder.cancelOperation(_:)): search.model.showQuickFind = false
+                default: return false
+                }
+                return true
+            }
+        }
     }
 
     private func search() {
@@ -82,6 +142,7 @@ struct QuickFindView: View {
     private func open(_ i: Int) {
         guard rows.indices.contains(i) else { return }
         let pageID = rows[i].pageID
+        changingPage = pageID != model.selectedPageID
         model.showQuickFind = false
         Task { await model.reveal(pageID) }
     }

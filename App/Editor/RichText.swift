@@ -21,25 +21,32 @@ enum RichText {
         if marks.contains(.code) {
             font = .monospacedSystemFont(ofSize: (style.font.pointSize * 0.85).rounded(), weight: .regular)
         }
-        if marks.contains(.bold) { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
+        if marks.contains(.bold) {
+            // AppKit already considers semibold headings bold.
+            let heading = marks.contains(.code) ? nil : style.boldFont
+            font = heading ?? NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+        }
         if marks.contains(.italic) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
         var attrs: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: dimmed ? Theme.secondary : Theme.text,
+            .foregroundColor: dimmed ? Theme.secondary : Theme.ink,
             .paragraphStyle: paragraphStyle(style),
             // Centre glyphs in the taller line box instead of sitting on its floor.
-            .baselineOffset: (style.lineHeight - (font.ascender - font.descender + font.leading)) / 2,
+            .baselineOffset: style.baselineOffset,
             marksKey: marks.rawValue,
         ]
-        if marks.contains(.code) {
-            attrs[.foregroundColor] = Theme.codeText
-            attrs[.backgroundColor] = Theme.codeBackground
-        }
+        if marks.contains(.code) { attrs[.backgroundColor] = Theme.wash }
         if marks.contains(.strike) || dimmed { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         if let link {
             attrs[linkKey] = link
+            if let url = LinkAddress.url(link) {
+                attrs[.link] = url
+                attrs[.cursor] = NSCursor.pointingHand
+            }
+            attrs[.toolTip] = link
             attrs[.foregroundColor] = Theme.accent
             attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            attrs[.underlineColor] = Theme.accent.withAlphaComponent(0.4)
         }
         return attrs
     }

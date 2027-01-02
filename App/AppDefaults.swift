@@ -7,8 +7,12 @@ enum AppDefaults {
     nonisolated(unsafe) static let store: UserDefaults = {
         #if DEBUG || SELFTEST
         let environment = ProcessInfo.processInfo.environment
-        if ["FLOTION_SELFTEST", "FLOTION_PERFTEST", "FLOTION_MEMTEST"].contains(where: { environment[$0] != nil }),
-           let tests = UserDefaults(suiteName: TestHost.defaultsSuite) {
+        if ["FLOTION_SELFTEST", "FLOTION_PERFTEST", "FLOTION_MEMTEST"].contains(where: { environment[$0] != nil }) {
+            guard let tests = UserDefaults(suiteName: TestHost.defaultsSuite) else {
+                preconditionFailure("Cannot open test preferences")
+            }
+            // The app model reads preferences before the app delegate receives willFinishLaunching.
+            tests.removePersistentDomain(forName: TestHost.defaultsSuite)
             return tests
         }
         #endif

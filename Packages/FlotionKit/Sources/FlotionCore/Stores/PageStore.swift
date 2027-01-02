@@ -131,7 +131,9 @@ public extension Workspace {
         try pool.write { db in try Self.restore(db, id) }
     }
 
-    func deletePagePermanently(id: String) throws {
+    /// Returns the IDs removed by this transaction, including archived descendants.
+    @discardableResult
+    func deletePagePermanently(id: String) throws -> [String] {
         try pool.write { db in
             let ids = try String.fetchAll(db, sql: """
                 WITH RECURSIVE tree(id) AS (
@@ -142,6 +144,7 @@ public extension Workspace {
                 try db.execute(sql: "DELETE FROM blocks WHERE page_id = ?", arguments: [pid])
                 try db.execute(sql: "DELETE FROM pages WHERE id = ?", arguments: [pid])
             }
+            return ids
         }
     }
 }

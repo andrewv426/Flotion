@@ -30,9 +30,12 @@ enum TestHost {
     private static var activity: NSObjectProtocol?
 
     static func willFinishLaunching() {
-        guard isActive else { return }
-        // Each run starts from empty preferences, like a first launch.
-        UserDefaults.standard.removePersistentDomain(forName: defaultsSuite)
+        // FLOTION_APPEARANCE=light|dark renders a run in that appearance, whatever the system's.
+        switch environment["FLOTION_APPEARANCE"] {
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        default: break
+        }
         guard isBackground else { return }
         NSApp.setActivationPolicy(.accessory)
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical],
@@ -82,6 +85,13 @@ enum TestHost {
         // position is given the numbers of the point inside the window. Core Graphics measures from the top.
         let inWindow = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
         event.location = CGPoint(x: inWindow.x, y: primary.frame.height - inWindow.y)
+        return unmodifiedWheelEvent(event)
+    }
+
+    static func unmodifiedWheelEvent(_ event: CGEvent) -> NSEvent? {
+        // Core Graphics copies held keys from the session. Shift lets AppKit combine
+        // turns that the wheel test measures one at a time.
+        event.flags = []
         return NSEvent(cgEvent: event)
     }
 

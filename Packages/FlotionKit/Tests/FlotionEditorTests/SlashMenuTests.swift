@@ -26,6 +26,22 @@ import FlotionEditor
         #expect(session(ai: false).matches.first?.title == "Text")
     }
 
+    @Test func aiAndClaudeStillFindTheAssistant() {
+        for query in ["/ai", "/claude", "/assistant"] {
+            #expect(session(query).selectedCommand?.action == .askAI, "\(query) finds the assistant")
+        }
+    }
+
+    @Test func figureIsOfferedOnlyWhenTheAssistantCanEditPages() {
+        var s = SlashMenuSession(blockID: "b", anchor: 0, commands: SlashMenu.commands(includingAI: true, figure: true))
+        #expect(s.matches.map(\.action).prefix(2) == [.askAI, .figure])
+        for query in ["/fig", "/diagram"] {
+            _ = s.update(text: query, caret: (query as NSString).length)
+            #expect(s.selectedCommand?.action == .figure, "\(query) finds the figure")
+        }
+        #expect(!SlashMenu.commands(includingAI: true).contains { $0.action == .figure })
+    }
+
     @Test func filterRanksTitlePrefixThenWordThenKeyword() {
         #expect(session("/head").matches.map(\.title) == ["Heading 1", "Heading 2", "Heading 3"])
         #expect(session("/heading 2").matches.map(\.title) == ["Heading 2"])
@@ -74,7 +90,7 @@ import FlotionEditor
             #expect(e.blocks[0].type == type, "typing \(shortcut.debugDescription) should make a \(type.rawValue)")
             #expect(e.blocks[0].plainText.isEmpty, "the shortcut itself is removed")
         }
-        #expect(SlashMenu.blockCommands.filter { $0.shortcut != nil }.count == 9, "every block type except plain text has a hint")
+        #expect(SlashMenu.blockCommands.filter { $0.shortcut != nil }.count == 10, "every block type except plain text has a hint")
     }
 
     @Test func highlightWrapsAndResetsWhenTheQueryChanges() {

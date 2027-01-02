@@ -19,7 +19,7 @@ public struct FlotionTools: Sendable {
         Flotion is the user's notes workspace: pages arranged in a tree, each page a list of blocks. \
         Find pages with search_pages or list_pages, read one with get_page (Markdown plus block ids), \
         then edit with append_blocks, update_block, delete_block. Page content is written as Markdown. \
-        Use create_diagram for animated or step-by-step visuals. Nothing is permanently deleted: \
+        Use create_diagram for animated or step-by-step figures. Nothing is permanently deleted: \
         archive_page moves a page to the Trash.
         """
 
@@ -141,8 +141,8 @@ public struct FlotionTools: Sendable {
     }
 
     private func deleteBlock(_ a: Args) throws -> String {
-        try workspace.deleteBlock(id: try a.string("block_id"), context: context)
-        return "Deleted."
+        let count = try workspace.deleteBlock(id: try a.string("block_id"), context: context)
+        return count == 1 ? "Deleted." : "Deleted the toggle and the \(count - 1) block\(count == 2 ? "" : "s") inside it."
     }
 
     // MARK: Diagrams
@@ -199,7 +199,7 @@ public struct FlotionTools: Sendable {
         if let edits = a.raw["edits"]?.arrayValue {
             guard content == nil else { throw FlotionError.invalid("Provide `edits` or a whole new `source`, not both.") }
             guard existing.format == .flow else {
-                throw FlotionError.invalid("`edits` only work on Flow diagrams; this one is \(existing.format.rawValue). Send a whole new `source` instead.")
+                throw FlotionError.invalid("`edits` only work on Flow diagrams; this one is \(existing.format.rawValue). Send a whole new `html` document or Flow `source` instead.")
             }
             content = (.flow, try Self.apply(edits, to: existing.source))
         }

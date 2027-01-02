@@ -31,9 +31,9 @@ enum AssistantService: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var signInHelp: String {
         switch self {
-        case .claude: "Sign in through Claude Code to use chat, inline edits, and workspace tools."
+        case .claude: "Sign in with your Claude account through Claude Code."
         case .openAI: "Sign in with your ChatGPT account through Codex CLI."
-        case .antigravity: "Sign in with Google through Antigravity CLI to use your available models."
+        case .antigravity: "Sign in with your Google account through Antigravity CLI."
         }
     }
 }

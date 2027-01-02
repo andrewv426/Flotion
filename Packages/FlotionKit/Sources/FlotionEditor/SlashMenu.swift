@@ -5,6 +5,8 @@ import Foundation
 public enum SlashAction: Equatable, Sendable {
     /// Open the inline AI prompt at the slash.
     case askAI
+    /// Open the assistant with a request for a figure, to finish and send.
+    case figure
     /// Turn the block into this type (or, for a divider in a line that has text, add one below).
     case turnInto(BlockType)
 }
@@ -31,8 +33,11 @@ public struct SlashCommand: Equatable, Sendable, Identifiable {
 }
 
 public enum SlashMenu {
-    public static let askAI = SlashCommand(title: "Ask AI to write", detail: "Draft new text here with Claude",
+    public static let askAI = SlashCommand(title: "Ask the assistant to write", detail: "Draft new text here",
                                            keywords: ["ai", "claude", "write", "generate"], action: .askAI)
+
+    public static let figure = SlashCommand(title: "Figure", detail: "Ask the assistant to draw one",
+                                            keywords: ["fig", "diagram"], action: .figure)
 
     public static let blockCommands: [SlashCommand] = [
         SlashCommand(title: "Text", detail: "Plain paragraph", keywords: ["paragraph", "plain"], action: .turnInto(.paragraph)),
@@ -42,14 +47,16 @@ public enum SlashMenu {
         SlashCommand(title: "Bulleted list", detail: "List with bullet points", keywords: ["bullet", "ul", "unordered"], shortcut: "- ", action: .turnInto(.bullet)),
         SlashCommand(title: "Numbered list", detail: "List with numbers", keywords: ["ol", "ordered", "number"], shortcut: "1. ", action: .turnInto(.numbered)),
         SlashCommand(title: "To-do list", detail: "Checklist of tasks", keywords: ["todo", "task", "checkbox", "check"], shortcut: "[] ", action: .turnInto(.todo)),
+        SlashCommand(title: "Toggle", detail: "Title that hides what is inside", keywords: ["collapse", "fold", "details", "dropdown"], shortcut: ">> ", action: .turnInto(.toggle)),
         SlashCommand(title: "Quote", detail: "Quoted passage", keywords: ["blockquote", "citation"], shortcut: "> ", action: .turnInto(.quote)),
         SlashCommand(title: "Code", detail: "Monospaced code snippet", keywords: ["snippet", "pre"], shortcut: "```", action: .turnInto(.code)),
         SlashCommand(title: "Divider", detail: "Line between blocks", keywords: ["hr", "rule", "separator", "line"], shortcut: "---", action: .turnInto(.divider)),
     ]
 
-    /// The entries offered, with "Ask AI" first when an assistant is available.
-    public static func commands(includingAI: Bool) -> [SlashCommand] {
-        includingAI ? [askAI] + blockCommands : blockCommands
+    /// The entries offered, with "Ask the assistant to write" first when an assistant is available, then "Figure" when
+    /// it can also edit pages.
+    public static func commands(includingAI: Bool, figure: Bool = false) -> [SlashCommand] {
+        (includingAI ? [askAI] : []) + (includingAI && figure ? [Self.figure] : []) + blockCommands
     }
 
     /// True when a "/" just typed at `location` (UTF-16) should open the menu: it must start

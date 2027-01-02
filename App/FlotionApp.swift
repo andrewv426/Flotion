@@ -19,6 +19,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
     }
 
+    func applicationDidUpdate(_ notification: Notification) {
+        if NSApp.isActive { FormatMenu.shared.update(in: NSApp.keyWindow) }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         #if DEBUG || SELFTEST
         if TestHost.isBackground { return false }
@@ -113,10 +117,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct FlotionApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
+    @State private var sidebarHidden = false
+    @State private var fitsBothPanels = true
+
+    private var sidebarFits: Bool { fitsBothPanels || model.ai?.isPanelOpen != true }
+    private var showsSidebar: Bool { sidebarFits && !sidebarHidden }
 
     var body: some Scene {
+        let minimum = Theme.minimumWidthForBothPanels
         Window("Flotion", id: "main") {
-            RootView(model: model)
+            RootView(model: model, showsSidebar: showsSidebar)
+                .onGeometryChange(for: Bool.self) { $0.size.width >= minimum } action: { fitsBothPanels = $0 }
                 .frame(minWidth: 820, minHeight: 520)
                 .modifier(MainWindowOpener(delegate: delegate))
                 .task {
@@ -131,7 +142,8 @@ struct FlotionApp: App {
                     } else if let dir = ProcessInfo.processInfo.environment["FLOTION_PERFTEST"] {
                         await SelfTest.runPerformance(model: model, output: URL(fileURLWithPath: dir))
                     } else if let dir = ProcessInfo.processInfo.environment["FLOTION_SELFTEST"] {
-                        await SelfTest.run(model: model, output: URL(fileURLWithPath: dir))
+                        //the Dock test closes this window, which cancels its SwiftUI task
+                        Task { await SelfTest.run(model: model, output: URL(fileURLWithPath: dir)) }
                     }
                     #endif
                 }
@@ -147,35 +159,95 @@ struct FlotionApp: App {
                 Button("Export Page as Markdown…") { model.exportMarkdown() }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
             }
-            CommandGroup(after: .toolbar) {
-                Button("Quick Find") { model.showQuickFind.toggle() }
-                    .keyboardShortcut("k")
-            }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { model.editor?.undo() }
+                Button("Undo") { model.undo(in: NSApp.keyWindow) }
                     .keyboardShortcut("z")
-                Button("Redo") { model.editor?.redo() }
+                Button("Redo") { model.redo(in: NSApp.keyWindow) }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
             }
-            CommandGroup(after: .sidebar) {
-                Button("Toggle Assistant") { model.ai?.isPanelOpen.toggle() }
-                    .keyboardShortcut("j")
+            CommandGroup(after: .pasteboard) {
+                Button("Paste and Match Style") { Clipboard.matchStyle(in: NSApp.keyWindow, from: .general) }
+                    .keyboardShortcut("v", modifiers: [.command, .option, .shift])
+                FindCommands(find: model.pageFind).disabled(model.selectedPageID == nil)
             }
-            CommandMenu("Format") {
-                Button("Bold") { NSApp.sendAction(#selector(BlockTextView.toggleBold(_:)), to: nil, from: nil) }
-                    .keyboardShortcut("b")
-                Button("Italic") { NSApp.sendAction(#selector(BlockTextView.toggleItalic(_:)), to: nil, from: nil) }
-                    .keyboardShortcut("i")
-                Button("Inline Code") { NSApp.sendAction(#selector(BlockTextView.toggleCode(_:)), to: nil, from: nil) }
-                    .keyboardShortcut("e")
-                Button("Strikethrough") { NSApp.sendAction(#selector(BlockTextView.toggleStrike(_:)), to: nil, from: nil) }
-                    .keyboardShortcut("s", modifiers: [.command, .shift])
+            CommandGroup(replacing: .sidebar) {
+                Button(showsSidebar ? "Hide Sidebar" : "Show Sidebar") { sidebarHidden.toggle() }
+                    .keyboardShortcut("s", modifiers: [.control, .command])
+                    .disabled(!sidebarFits)
+                AssistantMenuItem(model: model)
             }
+            FormatCommands(model: model)
         }
 
         Settings {
             SettingsView(model: model)
         }
+    }
+}
+
+extension AppModel {
+    // A field editor owns its entire undo history, including the empty stack.
+    func undo(in window: NSWindow?) {
+        if let text = window?.firstResponder as? NSTextView, text.isFieldEditor {
+            text.undoManager?.undo()
+        } else {
+            editor?.undo()
+        }
+    }
+
+    func redo(in window: NSWindow?) {
+        if let text = window?.firstResponder as? NSTextView, text.isFieldEditor {
+            text.undoManager?.redo()
+        } else {
+            editor?.redo()
+        }
+    }
+}
+
+/// Keep selection changes local to the menus that share Command-K.
+private struct FormatCommands: Commands {
+    let model: AppModel
+    @ObservedObject private var format = FormatMenu.shared
+
+    var body: some Commands {
+        let canLink = format.selection.canLink
+        CommandGroup(after: .toolbar) {
+            Button("Search Pages") {
+                model.editor?.markedText?.commit()
+                model.showQuickFind.toggle()
+            }
+            .keyboardShortcut(canLink ? nil : KeyboardShortcut("k"))
+        }
+        CommandMenu("Format") {
+            Button("Link…") { _ = EditorController.editLink(in: NSApp.keyWindow) }
+                .keyboardShortcut(canLink ? KeyboardShortcut("k") : nil)
+                .disabled(!canLink)
+            Divider()
+            format.item("Bold", .bold, #selector(BlockTextView.toggleBold(_:)))
+                .keyboardShortcut("b")
+            format.item("Italic", .italic, #selector(BlockTextView.toggleItalic(_:)))
+                .keyboardShortcut("i")
+            format.item("Inline Code", .code, #selector(BlockTextView.toggleCode(_:)))
+                .keyboardShortcut("e")
+            format.item("Strikethrough", .strike, #selector(BlockTextView.toggleStrike(_:)))
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+            Divider()
+            Button("Open or Close Toggle") { NSApp.sendAction(#selector(BlockTextView.toggleFolding(_:)), to: nil, from: nil) }
+                .keyboardShortcut(.return)
+        }
+    }
+}
+
+/// Reads the panel state itself, so only this item updates when the panel opens or closes.
+private struct AssistantMenuItem: View {
+    let model: AppModel
+
+    var body: some View {
+        Button(model.ai?.isPanelOpen == true ? "Hide Assistant" : "Show Assistant") {
+            model.editor?.markedText?.commit()
+            model.ai?.isPanelOpen.toggle()
+        }
+        .keyboardShortcut("j")
     }
 }
 
@@ -190,16 +262,20 @@ private struct MainWindowOpener: ViewModifier {
 
 struct RootView: View {
     let model: AppModel
+    let showsSidebar: Bool
 
     var body: some View {
         if let error = model.startupError {
             Text(error).padding(40)
         } else {
             HStack(spacing: 0) {
-                SidebarView(model: model)
-                    .frame(width: Theme.sidebarWidth)
-                Rectangle().fill(Color(nsColor: Theme.divider)).frame(width: 1)
-                Group {
+                if showsSidebar {
+                    SidebarView(model: model)
+                        .frame(width: Theme.sidebarWidth)
+                    Rectangle().fill(Color(nsColor: Theme.rule)).frame(width: 1)
+                }
+                VStack(spacing: 0) {
+                    PageBar(model: model, showsSidebar: showsSidebar)
                     if model.selectedPageID != nil {
                         EditorView(model: model, generation: model.editorGeneration, diagramGeneration: model.diagramGeneration)
                     } else {
@@ -209,38 +285,66 @@ struct RootView: View {
                     }
                 }
                 .background(Color(nsColor: Theme.page))
-                .overlay(alignment: .topTrailing) {
-                    if let ai = model.ai, !ai.isPanelOpen {
-                        Button { ai.isPanelOpen = true } label: {
-                            Label("Assistant", systemImage: "sparkles").font(.system(size: 12, weight: .medium))
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color(nsColor: Theme.secondary))
-                        .padding(10)
-                        .help("Open the assistant (⌘J)")
-                    }
-                }
                 if let ai = model.ai, ai.isPanelOpen {
-                    Rectangle().fill(Color(nsColor: Theme.divider)).frame(width: 1)
+                    Rectangle().fill(Color(nsColor: Theme.rule)).frame(width: 1)
                     AIPanelView(model: model, ai: ai)
-                        .frame(width: 360)
+                        .frame(width: Theme.assistantWidth)
+                        .modifier(RestoreEditorFocus(model: model))
                 }
             }
             .overlay(alignment: .top) {
                 if model.showQuickFind {
                     ZStack(alignment: .top) {
-                        Color.black.opacity(0.18)
+                        Color.black.opacity(0.12)
                             .contentShape(Rectangle())
                             .onTapGesture { model.showQuickFind = false }
                         QuickFindView(model: model).padding(.top, 110)
                     }
                 }
             }
-            // An opaque base, so the translucent divider blends with the page and not the bare window.
             .background(Color(nsColor: Theme.page))
+            .tint(Color(nsColor: Theme.accent))
             .ignoresSafeArea()
         }
+    }
+}
+
+struct RestoreEditorFocus: ViewModifier {
+    let model: AppModel
+    var changingPage: Binding<Bool> = .constant(false)
+    @State private var panel = NSView()
+
+    func body(content: Content) -> some View {
+        content
+            .background(PanelBounds(view: panel).allowsHitTesting(false))
+            .onDisappear {
+                guard !changingPage.wrappedValue, !model.showQuickFind, let editor = model.pageFind.editor,
+                      let window = editor.table.window else { return }
+                if let responder = window.firstResponder, responder !== window,
+                   !owns(responder, editor: editor) { return }
+                editor.syncPageSelection()
+                editor.applyFocus()
+            }
+    }
+
+    // The field editor can disappear one turn after the panel. Check its control now.
+    private func owns(_ responder: NSResponder, editor: EditorController) -> Bool {
+        let control: NSView?
+        if let text = responder as? NSTextView, text.isFieldEditor {
+            control = text.delegate as? NSControl
+        } else {
+            control = responder as? NSView
+        }
+        // Search can cover the title or note while either still has the keyboard.
+        guard let control, let window = panel.window, control.window === window,
+              !control.isDescendant(of: editor.scrollView), control !== model.pageFind.field else { return false }
+        let center = NSPoint(x: control.bounds.midX, y: control.bounds.midY)
+        return panel.bounds.contains(panel.convert(center, from: control))
+    }
+
+    private struct PanelBounds: NSViewRepresentable {
+        let view: NSView
+        func makeNSView(context: Context) -> NSView { view }
+        func updateNSView(_ nsView: NSView, context: Context) {}
     }
 }

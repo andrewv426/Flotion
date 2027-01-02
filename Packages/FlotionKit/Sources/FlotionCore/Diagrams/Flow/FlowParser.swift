@@ -180,7 +180,7 @@ private struct Reader {
 
     private mutating func targets(_ list: String, _ line: Int, allowEdges: Bool) -> [FlowTarget] {
         let parts = Self.splitTopLevel(list, by: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        if parts.isEmpty { fail(line, "name at least one node") }
+        if parts.isEmpty { fail(line, allowEdges ? "name at least one node, group or edge" : "name at least one node or group") }
         var out: [FlowTarget] = []
         for part in parts {
             let block = Self.attributeBlock(part)

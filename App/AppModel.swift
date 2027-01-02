@@ -16,16 +16,25 @@ final class AppModel {
 
     var pages: [Page] = []
     var trash: [Page] = []
-    var selectedPageID: String?
+    var selectedPageID: String? {
+        didSet { if oldValue != selectedPageID { pageFind.dismiss() } }
+    }
     var title: String = ""
     var expanded: Set<String> = []
     var showQuickFind = false
-    /// Text selected in the editor; the AI panel and "Edit with AI" act on it.
+    let pageFind = PageFind()
+    /// Text selected in the editor; the AI panel and "Edit with assistant" act on it.
     var selection: EditorSelection?
     @ObservationIgnored private(set) var ai: AIController?
 
     /// Not observed: the AppKit editor listens to it directly.
-    @ObservationIgnored private(set) var editor: EditorState?
+    @ObservationIgnored private(set) var editor: EditorState? {
+        // The outgoing editor can still accept keystrokes while the next page loads.
+        willSet {
+            editor?.markedText?.commit()
+            collectChanges(from: editor)
+        }
+    }
     /// Bumped whenever `editor` is replaced, so the editor view knows to rebind.
     var editorGeneration = 0
     /// Diagrams used by the open page, and a counter bumped when any of them changes.
@@ -33,7 +42,12 @@ final class AppModel {
     var diagramGeneration = 0
 
     @ObservationIgnored private var saveTask: Task<Void, Never>?
-    @ObservationIgnored private var titleTask: Task<Void, Never>?
+    @ObservationIgnored private var pending: [String: PendingPage] = [:]
+    private var saveFailures = 0
+    var isSaveFailing: Bool { saveFailures >= 2 }
+    @ObservationIgnored private var saveGeneration = 0
+    @ObservationIgnored private var openRequest = 0
+    private let writes = DispatchQueue(label: "app.flotion.editor.saves")
     @ObservationIgnored private var changeToken: ChangeNotifier.ObservationToken?
 
     init() {
@@ -89,7 +103,7 @@ final class AppModel {
         ai.send(text, context: pageContext())
     }
 
-    /// Opens the panel and sends (used by "Turn into a diagram").
+    /// Opens the panel and sends (used by "Turn into a figure").
     func askChat(_ text: String) {
         ai?.isPanelOpen = true
         Task { await sendChat(text) }
@@ -126,28 +140,58 @@ final class AppModel {
 
     func reloadPages() async {
         guard let workspace else { return }
-        let result = try? await Task.detached { (try workspace.pages(), try workspace.archivedPages()) }.value
-        if let result {
-            pages = result.0
-            trash = result.1
+        while true {
+            let generation = saveGeneration
+            guard var (live, archived) = try? await Task.detached(operation: {
+                (try workspace.pages(), try workspace.archivedPages())
+            }).value else { return }
+            guard generation == saveGeneration else { continue }
+            for i in live.indices {
+                if let title = pending[live[i].id]?.title { live[i].title = title }
+            }
+            for i in archived.indices {
+                if let title = pending[archived[i].id]?.title { archived[i].title = title }
+            }
+            pages = live
+            trash = archived
+            return
+        }
+    }
+
+    /// If a save committed during a read, its pending overlay may already be gone.
+    private func loadPage(_ id: String) async -> (blocks: [Block], diagrams: [String: Diagram])? {
+        guard let workspace else { return nil }
+        while true {
+            let generation = saveGeneration
+            guard let blocks = try? await Task.detached(operation: { try workspace.blocks(pageID: id) }).value else { return nil }
+            let diagrams = await loadDiagrams(for: blocks)
+            guard generation == saveGeneration else { continue }
+            return (pending[id]?.applying(to: blocks) ?? blocks, diagrams)
         }
     }
 
     func open(_ pageID: String) async {
-        guard let workspace, pageID != selectedPageID || editor == nil else { return }
+        openRequest += 1
+        let request = openRequest
+        guard pageID != selectedPageID || editor == nil else { return }
         let state = signposter.beginInterval("openPage")
+        defer { signposter.endInterval("openPage", state) }
+        editor?.markedText?.commit()
         await flush()
-        guard let blocks = try? await Task.detached(operation: { try workspace.blocks(pageID: pageID) }).value else { return }
-        diagrams = await loadDiagrams(for: blocks)
-        let editor = EditorState(pageID: pageID, blocks: blocks)
-        editor.onDirty = { [weak self] in self?.scheduleSave() }
+        guard request == openRequest, let page = await loadPage(pageID), request == openRequest else { return }
+        diagrams = page.diagrams
+        let editor = EditorState(pageID: pageID, blocks: page.blocks)
+        editor.onDirty = { [weak self, weak editor] in
+            guard let self else { return }
+            if self.editor !== editor { self.collectChanges(from: editor) }
+            self.scheduleSave()
+        }
         self.editor = editor
         selectedPageID = pageID
-        title = pages.first { $0.id == pageID }?.title ?? ""
+        title = pending[pageID]?.title ?? pages.first { $0.id == pageID }?.title ?? ""
         editorGeneration += 1
         AppDefaults.store.set(pageID, forKey: "lastPageID")
         if editor.hasPendingChanges { scheduleSave() }
-        signposter.endInterval("openPage", state)
     }
 
     func newPage(under parentID: String? = nil) async {
@@ -159,20 +203,19 @@ final class AppModel {
     }
 
     func setTitle(_ newTitle: String) {
-        guard let workspace, let id = selectedPageID, newTitle != title else { return }
+        guard let id = selectedPageID, newTitle != title else { return }
         title = newTitle
         if let i = pages.firstIndex(where: { $0.id == id }) { pages[i].title = newTitle }
-        titleTask?.cancel()
-        titleTask = Task {
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            _ = try? await Task.detached { try workspace.updatePage(id: id, title: newTitle) }.value
-        }
+        pending[id, default: PendingPage()].title = newTitle
+        scheduleSave()
     }
 
     func archive(_ pageID: String) async {
         guard let workspace else { return }
-        if pageID == selectedPageID { await flush() }
+        if pageID == selectedPageID {
+            editor?.markedText?.commit()
+            await flush()
+        }
         _ = try? await Task.detached { try workspace.archivePage(id: pageID) }.value
         await reloadPages()
         if !pages.contains(where: { $0.id == selectedPageID }) {
@@ -192,42 +235,131 @@ final class AppModel {
 
     func deleteForever(_ pageID: String) async {
         guard let workspace else { return }
-        _ = try? await Task.detached { try workspace.deletePagePermanently(id: pageID) }.value
+        guard let deleted = try? await Task.detached(operation: { try workspace.deletePagePermanently(id: pageID) }).value else { return }
+        if let selectedPageID, deleted.contains(selectedPageID) {
+            editor = nil
+            self.selectedPageID = nil
+            editorGeneration += 1
+        }
+        for id in deleted { pending[id] = nil }
+        if pending.isEmpty && editor?.hasPendingChanges != true { saveFailures = 0 }
         await reloadPages()
     }
 
     // MARK: Saving
 
-    private func scheduleSave() {
-        saveTask?.cancel()
-        saveTask = Task {
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            await flush()
+    /// A page keeps its latest value for each block until SQLite commits that revision.
+    /// A deletion replaces an upsert and undoing the deletion replaces it again.
+    private struct PendingPage: Sendable {
+        var title: String? { didSet { revision = UUID() } }
+        var upserts: [String: Block] = [:]
+        var deletes: Set<String> = []
+        var isEdit = false
+        var revision = UUID()
+
+        @MainActor mutating func collect(_ editor: EditorState) {
+            let changes = editor.takePendingChanges()
+            for block in changes.upserts {
+                deletes.remove(block.id)
+                upserts[block.id] = block
+            }
+            for id in changes.deletes {
+                upserts[id] = nil
+                deletes.insert(id)
+            }
+            isEdit = isEdit || changes.isEdit
+            revision = UUID()
+        }
+
+        func applying(to blocks: [Block]) -> [Block] {
+            guard !upserts.isEmpty || !deletes.isEmpty else { return blocks }
+            var result = blocks.filter { upserts[$0.id] == nil && !deletes.contains($0.id) }
+            result.append(contentsOf: upserts.values)
+            return result.sorted { $0.position < $1.position }
         }
     }
 
-    /// Writes everything pending for the open page. Safe to call at any time.
+    private func collectChanges(from editor: EditorState?) {
+        guard let editor, editor.hasPendingChanges else { return }
+        pending[editor.pageID, default: PendingPage()].collect(editor)
+    }
+
+    private func scheduleSave(after delay: Duration = .milliseconds(300)) {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            await self?.flush()
+        }
+    }
+
+    nonisolated private static func write(_ batch: [String: PendingPage], to workspace: Workspace) -> Set<String> {
+        var resolved = Set<String>()
+        for (id, page) in batch {
+            do {
+                try workspace.saveEditorChanges(pageID: id, upserts: Array(page.upserts.values), deletes: Array(page.deletes),
+                                                isEdit: page.isEdit, title: page.title)
+            } catch FlotionError.notFound {
+                // A permanent deletion by another writer ends retries for this page.
+            } catch {
+                continue
+            }
+            resolved.insert(id)
+        }
+        return resolved
+    }
+
+    private func finish(_ batch: [String: PendingPage], resolved: Set<String>, quitting: Bool = false) {
+        if !resolved.isEmpty { saveGeneration += 1 }
+        for id in resolved where pending[id]?.revision == batch[id]?.revision {
+            pending[id] = nil
+        }
+        guard !pending.isEmpty else {
+            if editor?.hasPendingChanges != true { saveFailures = 0 }
+            return
+        }
+        guard batch.keys.contains(where: { pending[$0] != nil && !resolved.contains($0) }) else { return }
+        if !isSaveFailing { saveFailures += 1 }
+        guard !quitting else { return }
+        scheduleSave(after: .seconds(1))
+    }
+
+    /// Submit in main-actor order, including when quit overtakes an asynchronous save.
     func flush() async {
-        guard let workspace, let editor, editor.hasPendingChanges else { return }
-        let (upserts, deletes) = editor.takePendingChanges()
-        let pageID = editor.pageID
+        guard let workspace else { return }
+        collectChanges(from: editor)
+        guard !pending.isEmpty else { return }
+        let batch = pending
         let state = signposter.beginInterval("save")
-        _ = try? await Task.detached { try workspace.saveEditorChanges(pageID: pageID, upserts: upserts, deletes: deletes) }.value
+        let resolved: Set<String> = await withCheckedContinuation { continuation in
+            writes.async { continuation.resume(returning: Self.write(batch, to: workspace)) }
+        }
+        finish(batch, resolved: resolved)
         signposter.endInterval("save", state)
     }
 
-    /// Synchronous flush for app termination, when there is no time to await.
-    func flushNow() {
-        guard let workspace, let editor, editor.hasPendingChanges else { return }
-        let (upserts, deletes) = editor.takePendingChanges()
-        try? workspace.saveEditorChanges(pageID: editor.pageID, upserts: upserts, deletes: deletes)
+    /// Termination cannot wait for the next timer. Only an explicit choice abandons a failed write.
+    func flushNow(retry: @MainActor (NSAlert) -> Bool = { $0.runModal() == .alertFirstButtonReturn }) {
+        guard let workspace else { return }
+        editor?.markedText?.commit()
+        saveTask?.cancel()
+        while true {
+            collectChanges(from: editor)
+            guard !pending.isEmpty else { return }
+            let batch = pending
+            let resolved = writes.sync { Self.write(batch, to: workspace) }
+            finish(batch, resolved: resolved, quitting: true)
+            guard !pending.isEmpty else { return }
+            let alert = NSAlert()
+            alert.messageText = "Changes couldn’t be saved."
+            alert.addButton(withTitle: "Try Again")
+            alert.addButton(withTitle: "Quit Without Saving").hasDestructiveAction = true
+            if !retry(alert) { return }
+        }
     }
 
     // MARK: Changes made by another process (MCP clients, the in-app AI)
 
     func refreshFromDisk() async {
-        guard let workspace else { return }
         await reloadPages()
         guard let editor, let pageID = selectedPageID else { return }
         guard pages.contains(where: { $0.id == pageID }) else {
@@ -237,11 +369,10 @@ final class AppModel {
             return
         }
         title = pages.first { $0.id == pageID }?.title ?? title
-        if let fresh = try? await Task.detached(operation: { try workspace.blocks(pageID: pageID) }).value {
-            let updated = await loadDiagrams(for: fresh)
-            let diagramsChanged = updated != diagrams
-            diagrams = updated
-            editor.applyRemote(fresh)
+        if let fresh = await loadPage(pageID), self.editor === editor {
+            let diagramsChanged = fresh.diagrams != diagrams
+            diagrams = fresh.diagrams
+            editor.applyRemote(fresh.blocks)
             if diagramsChanged { diagramGeneration += 1 }
         }
     }
@@ -261,22 +392,22 @@ final class AppModel {
 
     nonisolated static func createWelcome(in workspace: Workspace) throws {
         let markdown = """
-            Flotion is a quiet place for notes. A few things to try:
+            A few things to try:
 
-            - Type `/` on an empty line to pick a block type
+            - Type `/` to pick a block type
             - Or use Markdown: `#` for a heading, `-` for a list, `[]` for a to-do, `>` for a quote
             - **Tab** and **Shift-Tab** indent and outdent list items
             - Drag a block by the space to its left to reorder it
 
-            ## Connect an AI
+            ## Connect the assistant
 
-            - [ ] Open Settings and connect an Assistant model
-            - [ ] Ask it to add a step-by-step diagram to a page
+            - [ ] Open Settings and sign in to Claude, ChatGPT or Antigravity
+            - [ ] Ask the assistant to add a figure to a page, or type `/figure`
 
             ---
 
             Everything is saved as you type.
             """
-        try workspace.createPage(title: "Getting Started", icon: "👋", blocks: MarkdownCodec.parse(markdown))
+        try workspace.createPage(title: "Getting started", blocks: MarkdownCodec.parse(markdown))
     }
 }
